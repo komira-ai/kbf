@@ -1,6 +1,6 @@
 //! A job whose host ran out of memory, ended by the job service once it gave up placing it
-//! again (reason host-memory): the farm's fault, an ordinary rerun, never the action's own
-//! out-of-memory.
+//! again (reason host-memory): the farm's fault, answered at once and never run again here,
+//! and never the action's own out-of-memory.
 
 use js_proto::v1::{Job, JobResult, JobState, ResultReason};
 use tonic::Code;
@@ -29,11 +29,12 @@ fn host_memory(state: JobState) -> JobResult {
 }
 
 /// Catches the job service's host-memory reason being read as a reason this server does not
-/// know, or as the action's own memory kill: a failed job with it is an `infra` ending whose
-/// message names the reason and the host and says it is not the action's limit, answered
-/// `UNAVAILABLE` with no `ACTION_OUT_OF_MEMORY` detail, and run again.
+/// know, as the action's own memory kill, or as an ending to run again: a failed job with it is
+/// `host-memory`, naming the job's host, never retried (the job service placed it again itself
+/// and gave up), and answered `UNAVAILABLE` with a message naming the reason and the host and
+/// saying it is not the action's limit, with no `ACTION_OUT_OF_MEMORY` detail.
 #[test]
-fn a_job_its_host_ran_out_of_memory_for_is_a_farm_fault_naming_the_host() {
+fn a_job_its_host_ran_out_of_memory_for_is_a_farm_fault_answered_at_once() {
     let verdict = judge(
         &job(JobState::Failed, "host-a"),
         &host_memory(JobState::Failed),
@@ -41,17 +42,15 @@ fn a_job_its_host_ran_out_of_memory_for_is_a_farm_fault_naming_the_host() {
     let Verdict::Settled(settled) = verdict else {
         panic!("not settled: {verdict:?}");
     };
-    assert_eq!(
-        settled,
-        Settled::Infra(
-            "the job's host ran out of memory (host-memory, last on host host-a), and the job \
-             service placed it again until it gave up (not the action's own memory limit)"
-                .to_owned()
-        )
-    );
-    assert!(settled.retried());
+    assert_eq!(settled, Settled::HostMemory("host-a".to_owned()));
+    assert!(!settled.retried());
     let status = settled.status();
     assert_eq!(status.code, Code::Unavailable as i32);
+    assert_eq!(
+        status.message,
+        "the job's host ran out of memory (host-memory, last on host host-a), and the job \
+         service placed it again until it gave up (not the action's own memory limit)"
+    );
     assert!(status.details.is_empty(), "{status:?}");
 }
 
@@ -59,13 +58,18 @@ fn a_job_its_host_ran_out_of_memory_for_is_a_farm_fault_naming_the_host() {
 /// the message says "its host".
 #[test]
 fn a_host_memory_ending_with_no_host_says_its_host() {
+    let verdict = judge(&job(JobState::Failed, ""), &host_memory(JobState::Failed));
     assert_eq!(
-        judge(&job(JobState::Failed, ""), &host_memory(JobState::Failed)),
-        Verdict::Settled(Settled::Infra(
-            "the job's host ran out of memory (host-memory, last on its host), and the job \
-             service placed it again until it gave up (not the action's own memory limit)"
-                .to_owned()
-        ))
+        verdict,
+        Verdict::Settled(Settled::HostMemory(String::new()))
+    );
+    let Verdict::Settled(settled) = verdict else {
+        panic!("not settled");
+    };
+    assert_eq!(
+        settled.status().message,
+        "the job's host ran out of memory (host-memory, last on its host), and the job \
+         service placed it again until it gave up (not the action's own memory limit)"
     );
 }
 

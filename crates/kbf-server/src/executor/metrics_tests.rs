@@ -9,6 +9,7 @@ fn each_settled_run_is_counted_under_its_own_ending() {
         RunEnd::of(&Settled::Infra("x".to_owned())),
         RunEnd::of(&Settled::Timeout),
         RunEnd::of(&Settled::OutOfMemory),
+        RunEnd::of(&Settled::HostMemory("h".to_owned())),
         RunEnd::of(&Settled::Lost("gone")),
         RunEnd::of(&Settled::Invalid("x".to_owned())),
         RunEnd::of(&Settled::InputFailed(InputFailure {
@@ -22,6 +23,7 @@ fn each_settled_run_is_counted_under_its_own_ending() {
             RunEnd::Infra,
             RunEnd::Timeout,
             RunEnd::OutOfMemory,
+            RunEnd::HostMemory,
             RunEnd::Lost,
             RunEnd::Invalid,
             RunEnd::InputFailed,
@@ -32,6 +34,7 @@ fn each_settled_run_is_counted_under_its_own_ending() {
     assert_eq!(labels.len(), RunEnd::ALL.len());
     assert!(labels.contains("ran"));
     assert!(labels.contains("input_failed"));
+    assert!(labels.contains("host_memory"));
 }
 
 /// Catches a counter that lands in another's row: every ending and every ingest result has a

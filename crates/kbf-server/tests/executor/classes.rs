@@ -27,25 +27,32 @@ fn code(finished: &Finished) -> Code {
     }
 }
 
-/// Catches a job killed at its memory limit being answered as the action's failure: it is the
-/// farm's, so the action runs again as the operation's next attempt, and the caller sees only
-/// the second job's result.
+/// Catches a job killed at its own memory limit being answered as an infrastructure failure,
+/// or run again here: the job service runs such a job again itself with a larger booking and
+/// ends it only once it gives up, so the caller is answered FAILED_PRECONDITION naming the
+/// out-of-memory reason, which a client tells from a flake, at once and with no second job.
 #[tokio::test]
-async fn an_out_of_memory_job_is_run_again_and_the_caller_sees_the_second_result() {
+async fn an_out_of_memory_job_is_answered_at_once_and_not_run_again() {
     let rig = Rig::start(&[HOST], |_| {}).await;
     let mut caller = rig.submit(1);
     let first = rig.first_job(1).await;
     rig.host_runs(first.id(), HOST);
     rig.script_failed(first.id(), ResultReason::Memory, 137);
-    let second = rig.until_jobs(1, 2).await.remove(1);
-    assert!(caller.finished().is_none(), "answered at the first kill");
-    rig.host_finishes(second.id(), HOST, 0);
-    assert_eq!(exit_code(&caller.done().await), 0);
+    let Finished::Failed(status) = caller.done().await else {
+        panic!("not a failure");
+    };
+    assert_eq!(Code::from_i32(status.code), Code::FailedPrecondition);
+    let detail = String::from_utf8_lossy(&status.details[0].value).into_owned();
+    assert!(
+        detail.contains(kbf_server::executor::OUT_OF_MEMORY_REASON),
+        "{detail}"
+    );
+    assert_eq!(rig.jobs_of(1).len(), 1);
+    let counted = rig.counted();
     for row in [
         "kbf_executor_runs_total{outcome=\"out_of_memory\"} 1\n",
-        "kbf_executor_runs_total{outcome=\"ran\"} 1\n",
+        "kbf_executor_attempts_resubmitted_total 0\n",
     ] {
-        let counted = rig.counted();
         assert!(counted.contains(row), "{row} in {counted}");
     }
 }
@@ -62,46 +69,17 @@ fn script_host_memory(rig: &Rig, id: &str) {
     );
 }
 
-/// Catches a job whose host ran out of memory being read as the action's own memory kill, a
-/// step up the memory ladder, or answered to the caller: it is the farm's, counted `infra` and
-/// never `out_of_memory`, and the action runs again once, as the next attempt, whose result the
-/// caller sees.
+/// Catches a job whose host ran out of memory being read as the action's own memory kill, or
+/// run again here: the job service placed it again itself and gave up, so the caller is
+/// answered `UNAVAILABLE` naming host memory, with no `ACTION_OUT_OF_MEMORY` detail, at once and
+/// with no second job; it is counted `host_memory`, neither `infra` nor `out_of_memory`.
 #[tokio::test]
-async fn a_host_memory_ending_is_run_again_as_a_farm_fault_not_a_memory_step() {
+async fn a_host_memory_ending_is_answered_unavailable_at_once_and_not_run_again() {
     let rig = Rig::start(&[HOST], |_| {}).await;
     let mut caller = rig.submit(1);
     let first = rig.first_job(1).await;
     rig.host_runs(first.id(), HOST);
     script_host_memory(&rig, first.id());
-    let second = rig.until_jobs(1, 2).await.remove(1);
-    assert!(caller.finished().is_none(), "answered at the host's kill");
-    rig.host_finishes(second.id(), HOST, 0);
-    assert_eq!(exit_code(&caller.done().await), 0);
-    let counted = rig.counted();
-    for row in [
-        "kbf_executor_runs_total{outcome=\"infra\"} 1\n",
-        "kbf_executor_runs_total{outcome=\"out_of_memory\"} 0\n",
-        "kbf_executor_runs_total{outcome=\"ran\"} 1\n",
-        "kbf_executor_attempts_resubmitted_total 1\n",
-    ] {
-        assert!(counted.contains(row), "{row} in {counted}");
-    }
-    assert_eq!(rig.jobs_of(1).len(), 2);
-}
-
-/// Catches a job whose host ran out of memory at every attempt being answered as the action's
-/// out-of-memory, or run again past the operation's attempts: each host-memory ending spends one
-/// rerun, so after the third the caller is answered `UNAVAILABLE` naming host memory, with no
-/// `ACTION_OUT_OF_MEMORY` detail, and no fourth job is made.
-#[tokio::test]
-async fn a_host_memory_ending_at_every_attempt_is_answered_unavailable_not_out_of_memory() {
-    let rig = Rig::start(&[HOST], |_| {}).await;
-    let mut caller = rig.submit(1);
-    for attempt in 0..3 {
-        let job = rig.until_jobs(1, attempt + 1).await.remove(attempt);
-        rig.host_runs(job.id(), HOST);
-        script_host_memory(&rig, job.id());
-    }
     let Finished::Failed(status) = caller.done().await else {
         panic!("not a failure");
     };
@@ -118,8 +96,51 @@ async fn a_host_memory_ending_at_every_attempt_is_answered_unavailable_not_out_o
             "{detail}"
         );
     }
-    assert_eq!(rig.jobs_of(1).len(), 3);
-    assert_eq!(rig.counter("kbf_executor_runs_total{outcome=\"infra\"}"), 3);
+    assert_eq!(rig.jobs_of(1).len(), 1);
+    let counted = rig.counted();
+    for row in [
+        "kbf_executor_runs_total{outcome=\"host_memory\"} 1\n",
+        "kbf_executor_runs_total{outcome=\"infra\"} 0\n",
+        "kbf_executor_runs_total{outcome=\"out_of_memory\"} 0\n",
+        "kbf_executor_attempts_resubmitted_total 0\n",
+    ] {
+        assert!(counted.contains(row), "{row} in {counted}");
+    }
+}
+
+/// Catches a memory ending being run again because an attempt is left, or a farm rerun before it
+/// changing how it is answered: after an infrastructure ending is run again, a second job killed
+/// at its own memory, or ended for its host's memory, is answered at once with its own code, and
+/// no third job is made.
+#[tokio::test]
+async fn a_memory_ending_after_a_farm_rerun_is_answered_at_once() {
+    for (host_memory, code) in [(false, Code::FailedPrecondition), (true, Code::Unavailable)] {
+        let rig = Rig::start(&[HOST], |_| {}).await;
+        let mut caller = rig.submit(1);
+        let first = rig.first_job(1).await;
+        rig.host_finishes(first.id(), HOST, 12);
+        let second = rig.until_jobs(1, 2).await.remove(1);
+        rig.host_runs(second.id(), HOST);
+        if host_memory {
+            script_host_memory(&rig, second.id());
+        } else {
+            rig.script_failed(second.id(), ResultReason::Memory, 137);
+        }
+        let Finished::Failed(status) = caller.done().await else {
+            panic!("host memory {host_memory}: not a failure");
+        };
+        assert_eq!(
+            Code::from_i32(status.code),
+            code,
+            "host memory {host_memory}"
+        );
+        assert_eq!(rig.jobs_of(1).len(), 2, "host memory {host_memory}");
+        assert_eq!(
+            rig.counter("kbf_executor_attempts_resubmitted_total"),
+            1,
+            "host memory {host_memory}"
+        );
+    }
 }
 
 /// Catches a job that passed its wall limit being run again or called the farm's fault: the
@@ -271,30 +292,6 @@ async fn a_refused_pack_is_run_again_under_a_new_key() {
         assert_eq!(keys.len(), 2);
         assert_ne!(keys[0], keys[1], "the second read was of the first key");
     }
-}
-
-/// Catches a job that is killed at its memory limit at every attempt being answered as an
-/// infrastructure failure: after the third kill the caller is answered FAILED_PRECONDITION
-/// naming the out-of-memory reason, which a client tells from a flake, and no fourth job is made.
-#[tokio::test]
-async fn a_job_killed_for_memory_at_every_attempt_is_answered_out_of_memory() {
-    let rig = Rig::start(&[HOST], |_| {}).await;
-    let mut caller = rig.submit(1);
-    for attempt in 0..3 {
-        let job = rig.until_jobs(1, attempt + 1).await.remove(attempt);
-        rig.host_runs(job.id(), HOST);
-        rig.script_failed(job.id(), ResultReason::Memory, 137);
-    }
-    let Finished::Failed(status) = caller.done().await else {
-        panic!("not a failure");
-    };
-    assert_eq!(Code::from_i32(status.code), Code::FailedPrecondition);
-    let detail = String::from_utf8_lossy(&status.details[0].value).into_owned();
-    assert!(
-        detail.contains(kbf_server::executor::OUT_OF_MEMORY_REASON),
-        "{detail}"
-    );
-    assert_eq!(rig.jobs_of(1).len(), 3);
 }
 
 /// The SHA-256 of a manifest the store lost, as tierstore names it.
