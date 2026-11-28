@@ -278,13 +278,17 @@ again. A token the job service no longer accepts so holds the frontend's Execute
 failing, until it is fixed: `/readyz` reports the frontend unready meanwhile, and a caller's
 cancel or its own deadline ends an Execute. `CancelOperation` is a cancel of the job, sent again until the service answers it. How a job ends is mapped to
 failure classes as the table in `crates/kbf-server/src/executor/outcome.rs` says: a job
-stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; one
-killed for memory, a lost job (the host's fault) and any other ending of the farm's are submitted again as
+stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; a
+memory ending is the job service's to retry (it runs a job killed at its own memory again with a
+larger booking, and places a job whose host ran out of memory again), so once it gives up the
+callers are answered at once, spending no attempt: `FAILED_PRECONDITION` with reason
+`ACTION_OUT_OF_MEMORY` for the job's own memory, `UNAVAILABLE` naming the host for host memory; a
+lost job (the host's fault) and any other ending of the farm's are submitted again as
 the next attempt, a new job and a new key, at most 2 times, each after a wait (8 polls before the first,
 doubling, at most 80 polls: 2 s and 20 s at the default `--executor-poll-ms`; each lengthened by
 up to half again by jitter) that must end before the
 action's deadline, after which the callers are answered
-`UNAVAILABLE` (`FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY` for memory). A job its
+`UNAVAILABLE`. A job its
 host would not start now (no room, `no-capacity`, the agent's or the job service's own, its queue
 wait run out; the host held while it is drained for an update,
 `host-held`; or tainted, `host-tainted`) is not the action's failure: it is submitted again after a
