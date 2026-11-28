@@ -183,6 +183,17 @@ fn cases() -> Vec<(&'static str, Case)> {
             judged(ended(JobState::Failed), result(ResultReason::Memory, None)),
         ),
         (
+            "failed, reason host-memory (the job service placed it again after its host ran out of memory, and gave up)",
+            judged(
+                ended(JobState::Failed),
+                JobResult {
+                    reason: super::HOST_MEMORY,
+                    exit_code: Some(137),
+                    ..JobResult::default()
+                },
+            ),
+        ),
+        (
             "failed, reason exit",
             judged(
                 ended(JobState::Failed),

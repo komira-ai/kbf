@@ -611,6 +611,16 @@ impl Rig {
             Option<i32>,
         ),
     ) {
+        self.script_ending_numbered(id, (job_state, result_state, reason.into(), exit_code));
+    }
+
+    /// As [`Rig::script_ending`], with the result's reason given as its number on the wire, so a
+    /// reason the `js-proto` of this build has no name for can be scripted.
+    pub fn script_ending_numbered(
+        &self,
+        id: &str,
+        (job_state, result_state, reason, exit_code): (JobState, JobState, i32, Option<i32>),
+    ) {
         let job = GetJobResponse {
             job: Some(Job {
                 id: id.to_owned(),
@@ -622,7 +632,7 @@ impl Rig {
             result: Some(JobResult {
                 state: result_state.into(),
                 exit_code,
-                reason: reason.into(),
+                reason,
                 ..JobResult::default()
             }),
         };

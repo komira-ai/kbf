@@ -6,7 +6,7 @@
 //! replaced by ones that say how it ended. The table of every ending is held to the code by
 //! the unit tests of the outcome.
 
-use js_proto::v1::{ResultReason, StartFailureCode};
+use js_proto::v1::{JobState, ResultReason, StartFailureCode};
 use kbf_front::Finished;
 use kbf_server::executor::{Ingested, LostObject, MintError, RejectReason};
 use tonic::Code;
@@ -48,6 +48,78 @@ async fn an_out_of_memory_job_is_run_again_and_the_caller_sees_the_second_result
         let counted = rig.counted();
         assert!(counted.contains(row), "{row} in {counted}");
     }
+}
+
+/// The number of the job service's `RESULT_REASON_HOST_MEMORY`: the job's host ran out of memory,
+/// and the job service placed the job again until it gave up.
+const HOST_MEMORY: i32 = 6;
+
+/// As [`Rig::script_failed`], for the job service's host-memory reason, exit code 137.
+fn script_host_memory(rig: &Rig, id: &str) {
+    rig.script_ending_numbered(
+        id,
+        (JobState::Failed, JobState::Failed, HOST_MEMORY, Some(137)),
+    );
+}
+
+/// Catches a job whose host ran out of memory being read as the action's own memory kill, a
+/// step up the memory ladder, or answered to the caller: it is the farm's, counted `infra` and
+/// never `out_of_memory`, and the action runs again once, as the next attempt, whose result the
+/// caller sees.
+#[tokio::test]
+async fn a_host_memory_ending_is_run_again_as_a_farm_fault_not_a_memory_step() {
+    let rig = Rig::start(&[HOST], |_| {}).await;
+    let mut caller = rig.submit(1);
+    let first = rig.first_job(1).await;
+    rig.host_runs(first.id(), HOST);
+    script_host_memory(&rig, first.id());
+    let second = rig.until_jobs(1, 2).await.remove(1);
+    assert!(caller.finished().is_none(), "answered at the host's kill");
+    rig.host_finishes(second.id(), HOST, 0);
+    assert_eq!(exit_code(&caller.done().await), 0);
+    let counted = rig.counted();
+    for row in [
+        "kbf_executor_runs_total{outcome=\"infra\"} 1\n",
+        "kbf_executor_runs_total{outcome=\"out_of_memory\"} 0\n",
+        "kbf_executor_runs_total{outcome=\"ran\"} 1\n",
+        "kbf_executor_attempts_resubmitted_total 1\n",
+    ] {
+        assert!(counted.contains(row), "{row} in {counted}");
+    }
+    assert_eq!(rig.jobs_of(1).len(), 2);
+}
+
+/// Catches a job whose host ran out of memory at every attempt being answered as the action's
+/// out-of-memory, or run again past the operation's attempts: each host-memory ending spends one
+/// rerun, so after the third the caller is answered `UNAVAILABLE` naming host memory, with no
+/// `ACTION_OUT_OF_MEMORY` detail, and no fourth job is made.
+#[tokio::test]
+async fn a_host_memory_ending_at_every_attempt_is_answered_unavailable_not_out_of_memory() {
+    let rig = Rig::start(&[HOST], |_| {}).await;
+    let mut caller = rig.submit(1);
+    for attempt in 0..3 {
+        let job = rig.until_jobs(1, attempt + 1).await.remove(attempt);
+        rig.host_runs(job.id(), HOST);
+        script_host_memory(&rig, job.id());
+    }
+    let Finished::Failed(status) = caller.done().await else {
+        panic!("not a failure");
+    };
+    assert_eq!(Code::from_i32(status.code), Code::Unavailable);
+    assert_eq!(
+        status.message,
+        "the job's host ran out of memory (host-memory, last on its host), and the job service \
+         placed it again until it gave up (not the action's own memory limit)"
+    );
+    for detail in &status.details {
+        let detail = String::from_utf8_lossy(&detail.value).into_owned();
+        assert!(
+            !detail.contains(kbf_server::executor::OUT_OF_MEMORY_REASON),
+            "{detail}"
+        );
+    }
+    assert_eq!(rig.jobs_of(1).len(), 3);
+    assert_eq!(rig.counter("kbf_executor_runs_total{outcome=\"infra\"}"), 3);
 }
 
 /// Catches a job that passed its wall limit being run again or called the farm's fault: the

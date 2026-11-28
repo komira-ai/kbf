@@ -63,7 +63,10 @@ An ending of the farm's (the host lost, the job unknown to the service, failed a
 ingest refuses, killed at its memory limit) runs the operation again as its next attempt, a new job and a new key, at most
 **2** times (`RESUBMITS`), each after a wait that grows from 8 polls (2 s at the default), doubling, at most 80 polls, jittered up by up to half,
 and ends before the action's deadline (`executor/rerun.rs`); then the callers are answered `UNAVAILABLE` (or, for memory, `FAILED_PRECONDITION` with
-`ACTION_OUT_OF_MEMORY`). The action's own timeout is `DEADLINE_EXCEEDED`, and an action that cannot run here
+`ACTION_OUT_OF_MEMORY`). A job whose host ran out of memory, which the job service places again itself and ends failed
+with reason host-memory only once it gives up, is not the memory ending: it is an ordinary ending of the farm's, spends
+one of those attempts, and its last attempt is answered `UNAVAILABLE` naming the host (`HOST_MEMORY` in
+`executor/outcome.rs`). The action's own timeout is `DEADLINE_EXCEEDED`, and an action that cannot run here
 `INVALID_ARGUMENT`, at once (a Mac action on an executor with no Macs is one). A start its host would not make now (`no-capacity`, the agent's or the job service's own, `host-held` while the host is drained for
 an update, `host-tainted`) spends no attempt: the job is submitted again after a wait (the poll, doubling up to 30 s) while
 the next job would be submitted before the action's deadline (its timeout, from when it was asked for) and at most 100 times
