@@ -153,7 +153,7 @@ struct Waiter {
 
 /// Holds a run's place in [`Callbacks`] while it watches its job; dropped, the reference and
 /// its key are gone.
-pub(super) struct Armed {
+pub(crate) struct Armed {
     callbacks: Callbacks,
     reference: String,
     wake: Arc<Notify>,

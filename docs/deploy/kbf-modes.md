@@ -197,7 +197,9 @@ kbf does not schedule. The job is submitted at once, with no count, queue or cap
 many jobs run, where and when is the job service's. The frontend reads each job back as soon as it
 is submitted; while the job is queued, placed or starting, again after 10 ms, then 20, 40 and so on,
 doubling up to `--executor-poll-ms` (250 ms; 100 to 10000); once it runs, every `--executor-poll-ms`
-until it ends, and answers the operation. With `--executor-callback-origin` (unset by default) each
+until it ends, and answers the operation. Once a job's reads are a poll apart, they are one `ListJobs` a poll for
+every live job the process submitted (its `kbf-instance` label), not a `GetJob` for each; a job missing from it is
+read once with `GetJob`. With `--executor-callback-origin` (unset by default) each
 job also asks the job service to call `<origin>/js-done/<reference>` when it ends, signed with a key
 the frontend minted for the job and keeps only in memory; kbf-proxy forwards that path, POST only, to
 the operator API, and a call that verifies makes the frontend read the job back at once instead of

@@ -49,7 +49,12 @@ sequenceDiagram
 - **Watching.** The pinned job service has no watch call; each operation's task reads its job as soon as it is submitted,
   then, while the job is queued, placed or starting, after 10 ms, doubling up to `--executor-poll-ms` (250 ms by default), so a
   job that starts at once is not seen a poll late; once it runs, every `--executor-poll-ms` until it ends, then reads its
-  result once. A job read running is read at the poll from then on. While the service is busy or cannot be reached (no answer
+  result once. A job read running is read at the poll from then on. Once a job's reads are a poll apart, the process
+  reads all of its jobs that have not ended with one `ListJobs` a poll (the four live states and its `kbf-instance` label,
+  `crates/kbf-server/src/executor/follow.rs`), not a `GetJob` each; a job not in a listing that started after it was handed
+  over is read once with `GetJob`; when a listing fails other than for the service's load, each job it followed is read with
+  `GetJob` from then on, as before. Each page of a listing has the limit of one call. A job taken up
+  from another process carries that process's label and is read with `GetJob` each poll until it ends. While the service is busy or cannot be reached (no answer
   within the call timeout, a reset connection, `RESOURCE_EXHAUSTED` and the other codes of its load, or `UNAUTHENTICATED`,
   `PERMISSION_DENIED` and `UNIMPLEMENTED`, a service that will not serve this frontend now), every operation waits
   longer between its calls, from the poll doubling to 40 polls (10 s at the default), one level for the whole frontend; no
@@ -62,7 +67,8 @@ sequenceDiagram
   a resend of the submit sends the same spec. kbf-proxy forwards `/js-done/<reference>`, POST only and with no credential, to
   the operator API, where the call is answered 204 when its Standard Webhooks signature is the key's and its timestamp within
   5 minutes, 401 when it is not (nothing changes), and 404 for a reference the frontend does not hold. A call that verifies
-  wakes the run's read at once; the read, not the call, says how the job ended. The reads above stay as they are and end every
+  wakes the run's read at once, a `GetJob` of the job also while the follower's listing follows it; the read, not the call,
+  says how the job ended. The reads above stay as they are and end every
   run whose call never comes: a call lost or refused at every try, a frontend restarted (it holds no reference any more), an
   operation taken up from another frontend (it polls only), and a job service that does not know the field. A job asks the
   service for no retry policy: kbf reruns a job itself, under a new id (below).

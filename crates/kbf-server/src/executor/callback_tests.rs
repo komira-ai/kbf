@@ -566,3 +566,23 @@ async fn the_key_and_the_reference_are_in_no_log_line() {
         ]
     );
 }
+
+/// Asserts that a run's own wait between two reads, however long, ends as soon as its call
+/// has verified, and not before: a wait of an hour is still pending with no call and done at
+/// its first look after one; with no call held at all it is only the pause. Catches a wake that
+/// reaches a followed job's wait but not a wait of the job's own (a job that has not started).
+#[tokio::test(start_paused = true)]
+async fn a_verified_call_ends_a_runs_own_wait() {
+    let key = [4_u8; 32];
+    let (callbacks, armed) = holding("r", &key);
+    let mut context = Context::from_waker(Waker::noop());
+    let hour = Some(std::time::Duration::from_secs(3600));
+    let mut quiet = pin!(waited(hour, Some(&armed)));
+    assert!(quiet.as_mut().poll(&mut context).is_pending());
+    let at = NOW.to_string();
+    let signed = call(&key, "msg_1", &at, b"");
+    assert_eq!(callbacks.called("r", &signed, b""), StatusCode::NO_CONTENT);
+    assert!(quiet.as_mut().poll(&mut context).is_ready());
+    let mut none = pin!(waited(None, None));
+    assert!(none.as_mut().poll(&mut context).is_ready());
+}
