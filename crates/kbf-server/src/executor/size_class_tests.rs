@@ -507,7 +507,7 @@ fn a_target_and_kind_the_client_sent_name_the_key_when_both_make_one() {
 fn unit_step(cell: &str, pkg: &str, name: &str) -> SizeClass {
     let out = format!("buck-out/v2/art/{cell}/{CFG}/crates/{pkg}/__{name}__/out/diag.json");
     let busybox = format!("buck-out/v2/art/toolchains/{CFG}/__busybox_pin__/busybox");
-    SizeClass::of_action(&shape(&[&busybox, "sh", "-c", "x"], &[&out]))
+    SizeClass::of_action(&shape(&[&busybox], &[&out]))
 }
 
 /// Asserts that buildrules' Rust target names, as the job store holds them, lose their cargo
