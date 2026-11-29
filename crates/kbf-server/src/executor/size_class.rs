@@ -16,11 +16,27 @@
 //! writes a target's name: `rustc` building `root//crates/kbf-server:kbf-server` is
 //! `root.crates.kbf-server.kbf-server.rustc.build`. Every word of the class is free of
 //! configuration and content hashes, so one action of one target names one class in every
-//! build. A class longer than 63 bytes is cut (see `written`): it keeps its last words, the kind
+//! build: buck2's hashes are in the paths, which [`Shape::target`] drops, and the one hash a
+//! target's name holds, buildrules' cargo unit hash, is dropped here (`unit_named`, below). A
+//! class longer than 63 bytes is cut (see `written`): it keeps its last words, the kind
 //! words and the mode, and the hash of the whole name stands for the rest. A test run whose
 //! program is the test binary its target built has that binary's `buck-out` pattern as its
 //! kind words, which repeat the target, so its class is nearly always cut
 //! (`crates.kbf-server.__kbf-server__.test.test-<16 hex>`).
+//!
+//! **The cargo unit hash.** buildrules names a Rust unit's target after its cargo unit id,
+//! `<crate>-<version>:<10 hex>` with `_` for `:`, the hex the hash of the unit's body, and adds
+//! the step after it (`_lint`, `_typecheck`, `_flycheck`, `_cov`, and `__bin` for a binary):
+//! `kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint`. Any change to a unit's sources,
+//! features or dependencies changes the hex, so each commit would make every unit above the
+//! change a new class and a new key, with a run or two each. The target is read without it
+//! (`kbf//crates/kbf-front:kbf-front-0.1.0_lint`), the step kept, so a crate's lint, its
+//! binaries, its typecheck and its coverage build stay kinds of their own. A name is read so
+//! only when its last `_<10 lowercase hex>` stands after `-` and a version that starts with a
+//! digit, and before the end of the name or a step of `_`s and lowercase letters; every other
+//! name is kept as it is. The units of one crate and version (its library, each binary, each test
+//! target, its build script) differ only in the hex, so they share one class and one key: the
+//! history of a crate's compile, not of each of its units.
 //!
 //! The words are joined as written, so a target whose name ends in what reads as a kind word
 //! (`root//a:b.cc` built by a program with no kind words) writes the class of another target's
@@ -56,22 +72,24 @@
 //!
 //! **The history key** ([`SizeClass::history_key`]), sent as the job's own field
 //! `JobSpec.history_key` (jobscheduler's `docs/design/sizing.md`, section 7.7): the key the job
-//! service keeps the action's usage history under, which it takes ahead of the `size-class`
-//! label. It is `<target> <action kind>` as they are, never lowered, cut or hashed, so a booking
-//! names the target it belongs to (`komira//src/json:json mojo_compile`). The target and the kind
-//! are the client's when its Execute's `RequestMetadata` names both (`target_id`,
-//! `action_mnemonic`); Buck2 names neither (it sends its build id and its own name and version
-//! alone), so for Buck2 they are always the action's own paths': the target's label as
-//! [`Shape::target`] reads it, the kind's words above, and `test` after them for a test run, so
-//! a target's test run is a key of its own. A key must be 1 to 512 bytes of printable ASCII
-//! (`js_types::HistoryKey`): a client's pair that is not one leaves the paths' key, and an action
-//! with no target, no program, or a target that is not printable ASCII has no key of its own (the
-//! job is sent none, and its `size-class` label sizes it). An operation taken up from the state
-//! store has no Execute, so its key is always the paths'.
+//! service keeps the action's usage history under, which it takes ahead of the `size-class` label.
+//! It is `<target> <action kind>` as they are (the target without its cargo unit hash, above),
+//! never lowered, cut or hashed, so a booking names the target it belongs to
+//! (`komira//src/json:json mojo_compile`). The target and the kind are the client's when its
+//! Execute's `RequestMetadata` names both (`target_id`, `action_mnemonic`); Buck2 names neither (it
+//! sends its build id and its own name and version alone), so for Buck2 they are always the
+//! action's own paths': the target's label as [`Shape::target`] reads it, the kind's words above,
+//! and `test` after them for a test run, so a target's test run is a key of its own. A key must be
+//! 1 to 512 bytes of printable ASCII (`js_types::HistoryKey`): a client's pair that is not one
+//! leaves the paths' key, and an action with no target, no program, or a target that is not
+//! printable ASCII has no key of its own (the job is sent none, and its `size-class` label sizes
+//! it). An operation taken up from the state store has no Execute, so its key is always the paths'.
 //!
 //! The words are written as `js_types::SizeClass::of_target` writes them, byte for byte, by a
 //! copy of its rule here (`written`), which the tests hold to jobscheduler's own examples and
 //! hashes.
+
+use std::borrow::Cow;
 
 use js_types::HistoryKey;
 use kbf_front::ActionLabel;
@@ -119,17 +137,21 @@ impl SizeClass {
     pub fn of_action(shape: &Shape) -> Self {
         let test = if shape.test { "test" } else { "build" };
         let words = kind_words(&shape.program);
-        let class = match (&shape.target, &words) {
+        let target = shape
+            .target
+            .as_ref()
+            .map(|target| unit_named(&target.label));
+        let class = match (&target, &words) {
             // Never empty: the test-or-build word is a word.
-            (Some(target), Some(words)) => written(&format!("{} {words} {test}", target.label)),
-            (Some(target), None) => written(&format!("{} {test}", target.label)),
+            (Some(target), Some(words)) => written(&format!("{target} {words} {test}")),
+            (Some(target), None) => written(&format!("{target} {test}")),
             (None, _) => format!("shape.{}", shape.key),
         };
-        let history_key = match (&shape.target, &words) {
+        let history_key = match (&target, &words) {
             (Some(target), Some(words)) if shape.test => {
-                history_key(&format!("{} {words} test", target.label))
+                history_key(&format!("{target} {words} test"))
             }
-            (Some(target), Some(words)) => history_key(&format!("{} {words}", target.label)),
+            (Some(target), Some(words)) => history_key(&format!("{target} {words}")),
             _ => None,
         };
         Self {
@@ -141,14 +163,16 @@ impl SizeClass {
 
     /// The key the job service keeps the action's usage history under (its `JobSpec.history_key`,
     /// jobscheduler's `docs/design/sizing.md`, section 7.7): `<target> <action kind>`, as they
-    /// are, never lowered, cut or hashed. The target and the kind are the ones the client `sent`
-    /// in the Execute's `RequestMetadata` (`target_id`, `action_mnemonic`) when it sent both and
-    /// they make a [`HistoryKey`], else the ones the action's own paths give (its target's label,
-    /// the kind's words, and `test` for a test run); `None` when neither makes one (see the
-    /// module docs).
+    /// are (the target without its cargo unit hash), never lowered, cut or hashed. The target and
+    /// the kind are the ones the client `sent` in the Execute's `RequestMetadata` (`target_id`,
+    /// `action_mnemonic`) when it sent both and they make a [`HistoryKey`], else the ones the
+    /// action's own paths give (its target's label, the kind's words, and `test` for a test run);
+    /// `None` when neither makes one (see the module docs).
     pub(crate) fn history_key(&self, sent: &ActionLabel) -> Option<String> {
         let from_client = match (&sent.target, &sent.mnemonic) {
-            (Some(target), Some(mnemonic)) => history_key(&format!("{target} {mnemonic}")),
+            (Some(target), Some(mnemonic)) => {
+                history_key(&format!("{} {mnemonic}", unit_named(target)))
+            }
             _ => None,
         };
         from_client.or_else(|| self.history_key.clone())
@@ -173,6 +197,50 @@ fn history_key(text: &str) -> Option<String> {
     HistoryKey::parse(text)
         .ok()
         .map(|key| key.as_str().to_owned())
+}
+
+/// `label` without buildrules' cargo unit hash (see the module docs): the `_<10 lowercase hex>`
+/// of its name (after its last `:`) that stands after `-` and a version (a digit, then digits,
+/// letters, `.`, `+` and `-`) and before the end or a step of `_`s and lowercase letters, the
+/// last such when there are more; `label` as it is when its name holds none.
+/// `kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b__bin` is
+/// `kbf//crates/kbf-front:kbf-front-0.1.0__bin`.
+fn unit_named(label: &str) -> Cow<'_, str> {
+    const HEX_LEN: usize = 10;
+    let name_at = label.rfind(':').map_or(0, |colon| colon + 1);
+    let name = &label[name_at..];
+    let is_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let is_step = |b: u8| b == b'_' || b.is_ascii_lowercase();
+    let found = name.match_indices('_').map(|(at, _)| at).rev().find(|&at| {
+        let (before, rest) = name.split_at(at);
+        // `rest` starts with the `_` found, one byte.
+        let Some((hex, step)) = rest[1..].split_at_checked(HEX_LEN) else {
+            return false;
+        };
+        hex.bytes().all(is_hex)
+            && (step.is_empty() || step.starts_with('_'))
+            && step.bytes().all(is_step)
+            && is_versioned(before)
+    });
+    match found {
+        Some(at) => Cow::Owned(format!(
+            "{}{}",
+            &label[..name_at + at],
+            &name[at + 1 + HEX_LEN..]
+        )),
+        None => Cow::Borrowed(label),
+    }
+}
+
+/// Whether `text` ends in `-` and a version after something: a digit, then only digits, ASCII
+/// letters, `.`, `+` and `-` (`kbf-front-0.1.0`, `serde-1.0.0-rc.1+meta`).
+fn is_versioned(text: &str) -> bool {
+    let is_version = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-');
+    text.match_indices('-').any(|(at, _)| {
+        at > 0
+            && text.as_bytes().get(at + 1).is_some_and(u8::is_ascii_digit)
+            && text[at + 1..].bytes().all(is_version)
+    })
 }
 
 /// The words that name the kind of an action whose shape's program words are `program` (see

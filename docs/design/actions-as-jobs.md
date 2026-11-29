@@ -281,7 +281,10 @@ name no target. The job's `history_key`, which the job service keeps the class's
 the same class written as it is, never lowered, cut or hashed: `<target> <action kind>` (`komira//src/json:json
 mojo_compile`; a test run's kind ends in `test`). The target and the kind are the client's when its Execute's
 `RequestMetadata` names both (`target_id`, `action_mnemonic`); Buck2 names neither, so for Buck2 they are the action's own
-paths'. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
+paths'. One hash a target's name can hold is dropped from the target of both the class and the key: buildrules names a
+Rust unit after its cargo unit id (`kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint`), whose 10 hex digits change
+with every change to the unit or what it depends on, so the target is read as `kbf//crates/kbf-front:kbf-front-0.1.0_lint`,
+the step after the hex kept, and one crate's compiles share a history across commits. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
 none. A `whole_machine` job books a whole host and carries no class and no key. A Mac job names the farm's booking (the
 hard cap a daemon would set) beside its class: the cold size of a class is taken from the largest host the job service
 knows. `disk_bytes` is dropped (D4): O4, and while kbf books

@@ -1,6 +1,6 @@
 use kbf_front::ActionLabel;
 
-use super::{SizeClass, fnv1a, written};
+use super::{SizeClass, fnv1a, unit_named, written};
 use crate::action_usage::Shape;
 
 /// A configuration hash buck2 puts after the cell.
@@ -500,4 +500,151 @@ fn a_target_and_kind_the_client_sent_name_the_key_when_both_make_one() {
         assert_eq!(built.history_key(&half), own, "{half:?}");
     }
     assert_eq!(no_target.history_key(&sent(Some("//a:b"), None)), None);
+}
+
+/// A buildrules Rust unit's step under `buck-out`: `<cell>//crates/<pkg>:<name>` run by the
+/// pinned busybox, as buildrules runs its lint and binary steps.
+fn unit_step(cell: &str, pkg: &str, name: &str) -> SizeClass {
+    let out = format!("buck-out/v2/art/{cell}/{CFG}/crates/{pkg}/__{name}__/out/diag.json");
+    let busybox = format!("buck-out/v2/art/toolchains/{CFG}/__busybox_pin__/busybox");
+    SizeClass::of_action(&shape(&[&busybox, "sh", "-c", "x"], &[&out]))
+}
+
+/// Asserts that buildrules' Rust target names, as the job store holds them, lose their cargo
+/// unit hash and keep the step after it, and that every other name is kept as it is: a hash of
+/// another length or case, one not after a crate's `-<version>`, one followed by more than a
+/// step of lowercase words, one in the package rather than the name, a label with no `:` (a
+/// client's), and names such as `csv_skip3_test_py312` or `owner_embedded` that hold no unit
+/// hash. Catches a name whose hash is kept (one class per commit), a step dropped with it (a
+/// crate's lint sharing its compile's history), and another target's name cut short.
+#[test]
+fn a_targets_cargo_unit_hash_is_dropped_and_its_step_kept() {
+    let dropped = [
+        (
+            "kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b",
+            "kbf//crates/kbf-front:kbf-front-0.1.0",
+        ),
+        (
+            "hostkeeper//crates/hostkeeper-daemon:hostkeeper-daemon-0.1.0_08e791dcab_lint",
+            "hostkeeper//crates/hostkeeper-daemon:hostkeeper-daemon-0.1.0_lint",
+        ),
+        (
+            "hostkeeper//crates/hostkeeper-daemon:hostkeeper-daemon-0.1.0_d2ef34af02__bin",
+            "hostkeeper//crates/hostkeeper-daemon:hostkeeper-daemon-0.1.0__bin",
+        ),
+        (
+            "kbf//crates/kbf-server:kbf-server-0.1.0_0123456789_typecheck",
+            "kbf//crates/kbf-server:kbf-server-0.1.0_typecheck",
+        ),
+        (
+            "tierstore//crates/tierstore:tierstore-0.3.0_c6bd1dadd8_cov__bin",
+            "tierstore//crates/tierstore:tierstore-0.3.0_cov__bin",
+        ),
+        (
+            "kbf//crates/kbf-cli:kbf-cli-0.1.0_abcdefabcd_flycheck",
+            "kbf//crates/kbf-cli:kbf-cli-0.1.0_flycheck",
+        ),
+        (
+            "jobscheduler//third_party/buildrules:serde_json-1.0.140_7e5eb54bd5",
+            "jobscheduler//third_party/buildrules:serde_json-1.0.140",
+        ),
+        (
+            "x//third_party:base64-0.22.1-rc.1+meta_aaaaaaaaaa",
+            "x//third_party:base64-0.22.1-rc.1+meta",
+        ),
+        ("a-1.0_ef71487f6b", "a-1.0"),
+        // The last of two: the first is part of the crate's name.
+        (
+            "x//p:a-1.0_ef71487f6b_b-2.0_0123456789",
+            "x//p:a-1.0_ef71487f6b_b-2.0",
+        ),
+    ];
+    for (label, want) in dropped {
+        assert_eq!(unit_named(label), want, "{label:?}");
+    }
+    for kept in [
+        "kbf//crates/kbf-server:kbf-server",
+        "x//p:a-1.0_ef71487f6",
+        "x//p:a-1.0_ef71487f6b1",
+        "x//p:a-1.0_EF71487F6B",
+        "x//p:a-1.0_ef71487g6b",
+        "x//p:a-1.0_ef71487f6b_Lint",
+        "x//p:a-1.0_ef71487f6b_lint2",
+        "x//p:a-1.0_ef71487f6b_é",
+        "x//p:target_ef71487f6b",
+        "x//p:-1.0_ef71487f6b",
+        "x//p:foo-bar_ef71487f6b",
+        "x//p:a-1.0~x_ef71487f6b",
+        "x//p:a-_ef71487f6b",
+        "x//pkg-1.0_ef71487f6b:t",
+        "komira//python/tests:csv_skip3_test_py312",
+        "tests//negative/shared_lib:owner_embedded",
+        "",
+        "x//p:",
+    ] {
+        assert_eq!(unit_named(kept), kept, "{kept:?}");
+    }
+}
+
+/// Asserts that two commits' builds of one buildrules Rust unit step, whose target names differ
+/// only in the cargo unit hash, have one history key, one class and one kind, the key the name
+/// without the hash (`kbf//crates/kbf-front:kbf-front-0.1.0_lint
+/// toolchains/__busybox_pin__/busybox`), and that the crate's lint, binary and plain unit stay
+/// three keys. Catches the hash kept in the key or the class, which gave every commit's build a
+/// key of its own that never gathered the runs a curve needs.
+#[test]
+fn two_commits_of_one_rust_unit_step_are_one_key_and_one_class() {
+    let lint = unit_step("kbf", "kbf-front", "kbf-front-0.1.0_ef71487f6b_lint");
+    let next = unit_step("kbf", "kbf-front", "kbf-front-0.1.0_d2ef34af02_lint");
+    assert_eq!(
+        lint.history_key(&none_sent()).as_deref(),
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0_lint toolchains/__busybox_pin__/busybox")
+    );
+    assert_eq!(next, lint);
+    // `kbf.crates.kbf-front.kbf-front-0.1.0_lint.toolchains.__busybox_pin__.busybox.build`, cut.
+    assert_eq!(
+        lint.as_str(),
+        "toolchains.__busybox_pin__.busybox.build-4557f0c7a9c0a22e"
+    );
+    assert_eq!(
+        lint.kind(),
+        Some("toolchains.__busybox_pin__.busybox.build.kind")
+    );
+    let bin = unit_step("kbf", "kbf-front", "kbf-front-0.1.0_ef71487f6b__bin");
+    let unit = unit_step("kbf", "kbf-front", "kbf-front-0.1.0_ef71487f6b");
+    let keys = [&lint, &bin, &unit].map(|step| step.history_key(&none_sent()));
+    assert_eq!(
+        keys.iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "kbf//crates/kbf-front:kbf-front-0.1.0_lint toolchains/__busybox_pin__/busybox",
+            "kbf//crates/kbf-front:kbf-front-0.1.0__bin toolchains/__busybox_pin__/busybox",
+            "kbf//crates/kbf-front:kbf-front-0.1.0 toolchains/__busybox_pin__/busybox",
+        ]
+    );
+    let test_run = SizeClass::of_action(&Shape {
+        test: true,
+        ..shape(
+            &[&format!(
+                "buck-out/v2/art/toolchains/{CFG}/__busybox_pin__/busybox"
+            )],
+            &[&format!(
+                "buck-out/v2/art/kbf/{CFG}/crates/kbf-front/__kbf-front-0.1.0_ef71487f6b_cov__/o"
+            )],
+        )
+    });
+    assert_eq!(
+        test_run.history_key(&none_sent()).as_deref(),
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0_cov toolchains/__busybox_pin__/busybox test")
+    );
+    let sent_unit = sent(
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint"),
+        Some("clippy"),
+    );
+    assert_eq!(
+        unit.history_key(&sent_unit).as_deref(),
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0_lint clippy")
+    );
 }
