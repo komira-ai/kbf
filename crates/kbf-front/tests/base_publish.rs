@@ -505,9 +505,10 @@ async fn an_object_of_the_wrong_length_at_its_key_fails() {
     assert!(!store.state().puts.contains(failed), "not replaced");
 }
 
-/// Asserts that objects are written in the bundle's order: every file, then each manifest after
-/// the manifests it names, the root's last. Catches: a root written before what it names, which
-/// a reader of a half-published tree would follow into a missing object.
+/// Asserts that every object of the bundle is written and the root once, last: its write is the
+/// last one begun and the last one ended. The objects are written several at a time, so the
+/// order among the others is the store's. Catches: a root written before what it names,
+/// which a reader of a half-published tree would follow into a missing object.
 #[tokio::test]
 async fn the_writes_have_the_root_last() {
     let dir = scratch("base-publish-order");
@@ -517,9 +518,16 @@ async fn the_writes_have_the_root_last() {
 
     run(&dir, &store).await.expect("published");
 
-    let want: Vec<String> = release.objects.iter().map(|(hex, _)| key(hex)).collect();
-    assert_eq!(store.writes(), want);
-    assert_eq!(store.writes().last(), Some(&key(&release.built.root)));
+    let root = key(&release.built.root);
+    let mut want: Vec<String> = release.objects.iter().map(|(hex, _)| key(hex)).collect();
+    want.sort();
+    let mut writes = store.writes();
+    assert_eq!(writes.last(), Some(&root));
+    writes.sort();
+    assert_eq!(writes, want);
+    let puts = store.state().puts.clone();
+    assert_eq!(puts.last(), Some(&root));
+    assert_eq!(puts.iter().filter(|put| **put == root).count(), 1);
 }
 
 /// Asserts that a bundle the sums file does not list is refused by name before anything is read

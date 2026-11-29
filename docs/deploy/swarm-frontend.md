@@ -60,11 +60,14 @@ at once) does not fail its start for that: its calls to the store before it serv
 that the store refuses to replace an object, and the writes of the kbf base tree) are made again
 while the store answers 503 `SlowDown`, a 5xx or refuses the connection, for
 `--pack-store-start-wait-secs` (default 120 s), and the task serves once they are done. Until then
-it answers nothing, so its health check of `/readyz` does not pass and no traffic is sent to it.
-The health check's `start_period` and retries must cover the waits a start can take: up to
-`--state-store-wait-secs` (default 300 s) for a state store that is not up, then up to
-`--pack-store-start-wait-secs` for each call to a pack store that keeps failing. A call still
-failing at the bound exits 1, and Swarm's restart policy starts the task again.
+it answers nothing, `/healthz` included (a probe's connection is taken and waits), so its health
+check does not pass and no traffic is sent to it. The health check's `start_period` and retries
+must cover the waits a start can take: up to `--state-store-wait-secs` (default 300 s) for a state
+store that is not up, then up to `--pack-store-start-wait-secs` for each call to a pack store that
+keeps failing, and the publish of the kbf base tree: a length check for each of its objects (some
+two thousand), sixteen at a time, so a store that takes a second to answer each adds about two
+minutes. A call still failing at the bound exits 1, and Swarm's restart policy starts the task
+again.
 
 With an `s3://` `--history-objects` (`conditional-put=true`, the key pair in
 `--history-credentials-file`) the old and the new task write the

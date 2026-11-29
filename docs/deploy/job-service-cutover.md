@@ -89,8 +89,9 @@ publishes it itself, at its start, and no workflow or operator writes the store 
 **What the start does.** Under `--executor js-agent`, after the pack store's create-only check and
 before the executor is spawned, the frontend takes the bundle of `linux-` and `executor-arch`
 (`x86_64` or `arm64`) from its cache, fetching it as above when the cache lacks it, and checks it against `SHA256SUMS`. It writes each object the store does not
-hold to `cas/l/<sha256>` (one length check each; an object already there is held, and a key that
-another writer takes meanwhile is held too), the root manifest last, and logs one line:
+hold to `cas/l/<sha256>` (one length check each, sixteen objects at a time; an object already
+there is held, and a key that another writer takes meanwhile is held too), the root manifest last,
+once every other object is in the store, and logs one line:
 `published the kbf base tree` with the root digest, the numbers written and held, and the tree's
 entries and depth. A second release on the same base image writes three objects: its `kbf-task`,
 its `.kbf-tools` manifest and its root manifest. A frontend with no `--executor` reads and writes
