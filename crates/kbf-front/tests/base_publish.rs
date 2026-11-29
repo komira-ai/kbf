@@ -27,6 +27,8 @@ use tierstore::{EntryKind, TreeDigest, flatten};
 
 #[path = "base_publish/busy.rs"]
 mod busy;
+#[path = "base_publish/in_flight.rs"]
+mod in_flight;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLATFORM: &str = "linux-x86_64";
