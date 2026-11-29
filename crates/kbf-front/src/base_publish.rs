@@ -69,7 +69,9 @@ use crate::start_retry::{Ended, GaveUp, StartRetry, retriable};
 pub const SUMS: &str = "SHA256SUMS";
 
 /// The objects a reader hands the writer ahead of it: one waiting, so besides the objects being
-/// written ([`IN_FLIGHT`]) and the root held back, at most two are in memory (read, waiting).
+/// written ([`IN_FLIGHT`]), the root held back and the manifests kept to list it, at most two
+/// are in memory (read, waiting). The bound is a number of objects, not bytes: a base tree's
+/// largest objects are a few megabytes, and the whole bundle tens of megabytes.
 const CHANNEL: usize = 1;
 
 /// How many objects' length checks and writes are made at once. A base tree is thousands of

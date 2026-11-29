@@ -450,8 +450,8 @@ async fn a_failing_length_check_fails_by_name_with_the_key() {
     );
 }
 
-/// Asserts that a failing write refuses the publish, naming the key and the call, and writes no
-/// object after it. Catches: a write failure that is skipped, and objects written past it.
+/// Asserts that a failing write refuses the publish, naming the key and the call, and the root
+/// is not written. Catches: a write failure that is skipped, and a root named over it.
 #[tokio::test]
 async fn a_failing_write_fails_by_name_with_the_key() {
     let dir = scratch("base-publish-put-fails");
