@@ -638,9 +638,10 @@ mod tests {
     use kbf_tree_bundle::{Facts, Item};
     use kbf_types::{Digest, DigestFunction};
     use sha2::{Digest as _, Sha256};
+    use tierstore::MAX_MANIFEST_BYTES;
     use tokio::sync::mpsc;
 
-    use super::{IN_FLIGHT, PublishError, blocking, write_all};
+    use super::{IN_FLIGHT, MANIFEST_HEAD, PublishError, Taking, blocking, write_all};
     use crate::large_backfill::LargeStore;
     use crate::start_retry::StartRetry;
 
@@ -739,5 +740,47 @@ mod tests {
             panic!("not a task error: {stopped:?}");
         };
         assert!(why.contains("panic"), "{why}");
+    }
+
+    /// Asserts that, listing, an object that begins as a manifest does is kept to list the tree
+    /// from up to the length a manifest may be and not one byte past it, and either is handed on
+    /// to be written. Catches: a bound that keeps an object no manifest can be (which holds it in
+    /// memory for nothing), or one that drops a manifest of the largest length.
+    #[test]
+    fn a_manifest_like_object_is_kept_up_to_the_manifest_limit_only() {
+        let facts = Facts {
+            commit: "c".to_owned(),
+            platform: "p".to_owned(),
+            root: "ab".repeat(32),
+            entries: 0,
+            depth: 0,
+            normalised: Vec::new(),
+        };
+        let mut taking = Taking {
+            facts: &facts,
+            path: Path::new("bundle"),
+            list: true,
+            manifests: std::collections::BTreeMap::new(),
+            root: None,
+        };
+        let like = |len: usize| {
+            let mut bytes = MANIFEST_HEAD.to_vec();
+            bytes.resize(len, b' ');
+            bytes
+        };
+        let (small, large) = ("01".repeat(32), "02".repeat(32));
+
+        let kept = taking.take(&small, like(MANIFEST_HEAD.len() + 1));
+        let passed_over = taking.take(&large, like(MAX_MANIFEST_BYTES + 1));
+
+        assert!(matches!(kept, Ok(Some(_))), "{kept:?}");
+        let Ok(Some((digest, bytes))) = passed_over else {
+            panic!("not handed on: {passed_over:?}");
+        };
+        assert_eq!(digest.size_bytes, MAX_MANIFEST_BYTES as u64 + 1);
+        assert_eq!(bytes.len(), MAX_MANIFEST_BYTES + 1);
+        let names: Vec<&String> = taking.manifests.keys().collect();
+        assert_eq!(names, [&small]);
+        assert!(taking.root.is_none());
     }
 }
