@@ -9,23 +9,26 @@
 //!    the file's SHA-256 is the listed one. The file is hashed as a stream on a blocking
 //!    thread, never held;
 //! 2. **reads it** on a blocking thread, one object at a time, handing each over a channel of
-//!    one place: an object being read, one waiting and one being written are all of it that is in
-//!    memory, besides what step 5 keeps. Every object is checked against its name as it is read. The facts must be of the
+//!    one place: an object being read, one waiting, the objects being written (up to
+//!    [`IN_FLIGHT`]) and the root held back are all of it that is in memory, besides what step 5
+//!    keeps. Every object is checked against its name as it is read. The facts must be of the
 //!    asked commit and platform;
-//! 3. **writes each object the store lacks** to `cas/l/<sha256>` ([`large_key`]), in the
-//!    bundle's order, which has every object after the ones it names and the root manifest
-//!    last: the length of the key is asked first (an object of its length is held, nothing is
-//!    sent; one of another length is refused, not replaced), and an absent key gets a
-//!    create-only write, where an existing key ([`ObjectStoreError::AlreadyExists`]) is success,
-//!    since the key is bound to its content. The length check and the write of an object are one
-//!    call of the start to the store, made again as [`StartRetry`] says while the store answers
-//!    that it is busy or restarting (a 503 `SlowDown`, a 5xx, a refused connection), up to its
-//!    bound: a retry asks the length again, so a write an earlier attempt did store is held;
-//! 4. **checks the root**: the object the facts name is read by [`BaseTree::new`] before it is
-//!    written, so a root tierstore cannot read or that holds a name an action tree keeps
-//!    ([`BaseTreeError::Reserved`]) is never written, and a bundle with no such object is
-//!    refused. The tree is named by the root alone, so none of the objects written before it
-//!    is reachable from anything;
+//! 3. **writes each object the store lacks** to `cas/l/<sha256>` ([`large_key`]), up to
+//!    [`IN_FLIGHT`] objects at once, taken in the bundle's order, and the root manifest last,
+//!    once every other object is in the store: the length of the key is asked first (an object
+//!    of its length is held, nothing is sent; one of another length is refused, not replaced),
+//!    and an absent key gets a create-only write, where an existing key
+//!    ([`ObjectStoreError::AlreadyExists`]) is success, since the key is bound to its content.
+//!    The length check and the write of an object are one call of the start to the store, made
+//!    again as [`StartRetry`] says while the store answers that it is busy or restarting (a 503
+//!    `SlowDown`, a 5xx, a refused connection), up to its bound: a retry asks the length again,
+//!    so a write an earlier attempt did store is held. The first call that fails ends the
+//!    publish; the calls in flight beside it are dropped, and the root is not written;
+//! 4. **checks the root**: the object the facts name is read by [`BaseTree::new`] when the
+//!    bundle reaches it, before it is written, so a root tierstore cannot read or that holds a
+//!    name an action tree keeps ([`BaseTreeError::Reserved`]) is never written, and a bundle with
+//!    no such object is refused. The tree is named by the root alone, so none of the objects
+//!    written before it is reachable from anything;
 //! 5. **lists the tree** when it is asked to (`list`, for the tree lists of jobs:
 //!    `--executor-input-tree provider`, or a frontend with Macs; [`BaseTree::listed`]): every
 //!    object that begins as a tree manifest does (`{"v":1,`) and is no longer than a manifest
@@ -50,7 +53,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
-use futures::stream;
+use futures::stream::{self, FuturesUnordered};
 use kbf_objstore::ObjectStoreError;
 use kbf_tree_bundle::{BundleError, Facts, Item, ReadError, file_name};
 use kbf_types::{Digest, DigestFunction};
@@ -65,9 +68,16 @@ use crate::start_retry::{Ended, GaveUp, StartRetry, retriable};
 /// The release's sums file, in the directory of its bundles: `sha256sum`'s lines.
 pub const SUMS: &str = "SHA256SUMS";
 
-/// The objects a reader hands the writer ahead of it: one waiting, so at most three objects are
-/// in memory (read, waiting, written).
+/// The objects a reader hands the writer ahead of it: one waiting, so besides the objects being
+/// written ([`IN_FLIGHT`]), the root held back and the manifests kept to list it, at most two
+/// are in memory (read, waiting). The bound is a number of objects, not bytes: a base tree's
+/// largest objects are a few megabytes, and the whole bundle tens of megabytes.
 const CHANNEL: usize = 1;
+
+/// How many objects' length checks and writes are made at once. A base tree is thousands of
+/// objects; made one at a time, each a round trip to a store that may be busy, they held a
+/// frontend's start (and so its health check) for tens of minutes.
+const IN_FLIGHT: usize = 16;
 
 /// How every tree manifest begins (tierstore's `tree_manifest`, version 1): the objects kept to
 /// list the base tree from.
@@ -438,48 +448,47 @@ async fn write_all(
         });
     }
     let (mut written, mut held) = (0, 0);
-    let mut root = None;
-    let mut manifests: BTreeMap<String, Bytes> = BTreeMap::new();
-    while let Some(Item::Object { sha256, bytes }) = items.recv().await {
-        let digest = Digest::new(DigestFunction::Sha256, hash_of(&sha256), bytes.len() as u64);
-        let bytes = Bytes::from(bytes);
-        if list && bytes.len() <= MAX_MANIFEST_BYTES && bytes.starts_with(MANIFEST_HEAD) {
-            manifests.insert(sha256.clone(), bytes.clone());
-        }
-        if sha256 == facts.root {
-            // Before it is written: a root that is no base tree is never named in the store.
-            let facts = BaseFacts {
-                entries: facts.entries,
-                // A depth no platform's `usize` holds is one no tree passes the limits with.
-                depth: usize::try_from(facts.depth).unwrap_or(usize::MAX),
-            };
-            let base = BaseTree::new(&bytes, facts)
-                .and_then(|base| match list {
-                    true => base.listed(|manifest| match manifests.get(&manifest.to_string()) {
-                        Some(bytes) => Ok(bytes.to_vec()),
-                        None => Err("not in the bundle"),
-                    }),
-                    false => Ok(base),
-                })
-                .map_err(|source| PublishError::Base {
-                    path: path.to_owned(),
-                    source,
-                })?;
-            manifests.clear();
-            root = Some((base, digest));
-        }
-        if put_new(store, retry, &digest, bytes).await? {
-            written += 1;
-        } else {
-            held += 1;
+    let mut count = |was_written: bool| match was_written {
+        true => written += 1,
+        false => held += 1,
+    };
+    let mut taking = Taking {
+        facts: &facts,
+        path,
+        list,
+        manifests: BTreeMap::new(),
+        root: None,
+    };
+    // Each object is taken in the bundle's order; its length check and write run beside those
+    // of up to `IN_FLIGHT - 1` others. The root is held back, and written below once every other
+    // object is in the store. A loop rather than stream combinators: a closure that returns a
+    // future borrowing the store makes `publish`'s future one that is `Send` for no lifetime the
+    // frontend can box it with.
+    let mut in_flight = FuturesUnordered::new();
+    let mut read_all = false;
+    loop {
+        tokio::select! {
+            // Taken first, so the calls in flight are filled before any is waited on.
+            biased;
+            item = items.recv(), if !read_all && in_flight.len() < IN_FLIGHT => match item {
+                Some(Item::Object { sha256, bytes }) => {
+                    if let Some((digest, bytes)) = taking.take(&sha256, bytes)? {
+                        in_flight.push(put_owned(store, retry, digest, bytes));
+                    }
+                }
+                _ => read_all = true,
+            },
+            Some(done) = in_flight.next(), if !in_flight.is_empty() => count(done?),
+            else => break,
         }
     }
-    let Some((base, root)) = root else {
+    let Some((base, root, bytes)) = taking.root else {
         return Err(PublishError::NoRoot {
             path: path.to_owned(),
             root: facts.root,
         });
     };
+    count(put_new(store, retry, &root, bytes).await?);
     Ok(Published {
         base,
         root,
@@ -487,6 +496,68 @@ async fn write_all(
         written,
         held,
     })
+}
+
+/// What [`write_all`] keeps of the bundle as it takes each object in the bundle's order: the
+/// objects that may be manifests (to list the tree from), and the root, checked and held back.
+struct Taking<'a> {
+    facts: &'a Facts,
+    path: &'a Path,
+    list: bool,
+    manifests: BTreeMap<String, Bytes>,
+    /// The base tree, the root's digest and its bytes, once the bundle has reached the root.
+    root: Option<(BaseTree, Digest, Bytes)>,
+}
+
+impl Taking<'_> {
+    /// Takes the object `sha256`, of `bytes`: the object to write now, or `None` for the root,
+    /// which is read as a base tree (and listed, with `list`) and held back.
+    fn take(
+        &mut self,
+        sha256: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Option<(Digest, Bytes)>, PublishError> {
+        let digest = Digest::new(DigestFunction::Sha256, hash_of(sha256), bytes.len() as u64);
+        let bytes = Bytes::from(bytes);
+        if self.list && bytes.len() <= MAX_MANIFEST_BYTES && bytes.starts_with(MANIFEST_HEAD) {
+            self.manifests.insert(sha256.to_owned(), bytes.clone());
+        }
+        if sha256 != self.facts.root {
+            return Ok(Some((digest, bytes)));
+        }
+        // Before it is written: a root that is no base tree is never named in the store.
+        let facts = BaseFacts {
+            entries: self.facts.entries,
+            // A depth no platform's `usize` holds is one no tree passes the limits with.
+            depth: usize::try_from(self.facts.depth).unwrap_or(usize::MAX),
+        };
+        let manifests = &self.manifests;
+        let base = BaseTree::new(&bytes, facts)
+            .and_then(|base| match self.list {
+                true => base.listed(|manifest| match manifests.get(&manifest.to_string()) {
+                    Some(bytes) => Ok(bytes.to_vec()),
+                    None => Err("not in the bundle"),
+                }),
+                false => Ok(base),
+            })
+            .map_err(|source| PublishError::Base {
+                path: self.path.to_owned(),
+                source,
+            })?;
+        self.manifests.clear();
+        self.root = Some((base, digest, bytes));
+        Ok(None)
+    }
+}
+
+/// [`put_new`] of a `digest` it owns, so that the calls in flight hold nothing of the loop's.
+async fn put_owned(
+    store: &dyn LargeStore,
+    retry: &StartRetry,
+    digest: Digest,
+    bytes: Bytes,
+) -> Result<bool, PublishError> {
+    put_new(store, retry, &digest, bytes).await
 }
 
 /// Writes the object `bytes` (of `digest`) to its key unless the store holds it; whether it was
