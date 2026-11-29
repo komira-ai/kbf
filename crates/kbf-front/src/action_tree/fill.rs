@@ -17,7 +17,9 @@
 //! over is dropped and counted, and keeps its unlisted row for the operator's backfill
 //! (`kbf-l2-backfill`). The task ends when the queue is empty and the next queued list starts
 //! another. A fill that fails (an object the store lost, a store or index error) is counted and
-//! logged; the list keeps its unlisted row. Nothing here fails or delays a list's write.
+//! logged; the list keeps its unlisted row. A fill that panics (a bug) ends its task and leaves
+//! the queue not running and its tree no longer queued, so the next list queued starts a task
+//! again, which takes the lists still waiting. Nothing here fails or delays a list's write.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,7 +36,7 @@ pub const FILL_QUEUE_BYTES: u64 = 256 << 20;
 pub(crate) struct Fills {
     limit: u64,
     state: Mutex<Queue>,
-    /// Told when the task ends, the queue empty.
+    /// Told when the task ends: the queue empty, or a fill that panicked or was cancelled.
     idle: Notify,
 }
 
@@ -62,6 +64,31 @@ impl Fills {
 
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The fill [`Sidecars::run_fills`] has in hand: the tree and its list's length, while its
+/// fill runs. Dropped with a fill in hand (the fill panicked, or the task was cancelled), it
+/// leaves the queue as the task would have: the tree no longer queued nor its bytes held, the
+/// queue not running, and whoever waits on [`Sidecars::settled`] told. The next list queued
+/// starts a task again, which takes the lists still waiting.
+struct InHand<'a> {
+    fills: &'a Fills,
+    filling: Option<([u8; 32], u64)>,
+}
+
+impl Drop for InHand<'_> {
+    fn drop(&mut self) {
+        let Some((tree, len)) = self.filling.take() else {
+            return;
+        };
+        {
+            let mut queue = self.fills.lock();
+            queue.queued.remove(&tree);
+            queue.bytes -= len;
+            queue.running = false;
+        }
+        self.fills.idle.notify_waiters();
     }
 }
 
@@ -94,8 +121,13 @@ impl Sidecars {
         }
     }
 
-    /// Fills the queued lists one at a time until the queue is empty.
+    /// Fills the queued lists one at a time until the queue is empty. A fill that panics (a bug)
+    /// ends the task, and leaves the queue as an ended task does ([`InHand`]).
     async fn run_fills(self, fills: Arc<Fills>) {
+        let mut in_hand = InHand {
+            fills: &fills,
+            filling: None,
+        };
         loop {
             let next = {
                 let mut queue = fills.lock();
@@ -109,10 +141,13 @@ impl Sidecars {
                 fills.idle.notify_waiters();
                 return;
             };
+            let len = v2.len() as u64;
+            in_hand.filling = Some((tree, len));
             self.fill(&v2).await;
+            in_hand.filling = None;
             let mut queue = fills.lock();
             queue.queued.remove(&tree);
-            queue.bytes -= v2.len() as u64;
+            queue.bytes -= len;
         }
     }
 
@@ -134,7 +169,9 @@ impl Sidecars {
         }
     }
 
-    /// Waits until no fill is queued or running. With no fills, at once.
+    /// Waits until no task is running the queue: every list queued is filled, or a fill panicked
+    /// (the lists still waiting then wait for the next list queued, which starts a task again).
+    /// With no fills, at once.
     pub async fn settled(&self) {
         let Some(fills) = &self.fills else {
             return;

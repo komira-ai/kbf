@@ -17,6 +17,7 @@ use super::sidecar_tests::{
     File, Harness, cells_of, harness, list, locked, object, record_all, sidecar_of, three_objects,
     tree_of,
 };
+use crate::large_backfill::LargeStore;
 
 /// The harness, its sidecars filling with a queue of `limit` bytes.
 fn filling(limit: u64) -> Harness {
@@ -426,4 +427,122 @@ async fn record_missing_later_ends_when_the_index_refuses_the_record() {
 
     let text = rendered(&sidecars);
     assert!(text.contains("kbf_l2_cells_recorded_total 0\n"), "{text}");
+}
+
+/// The harness's store, whose first length check panics: a bug in the store's client.
+struct PanicsOnce {
+    inner: Arc<super::sidecar_tests::Objects>,
+    panicked: std::sync::atomic::AtomicBool,
+}
+
+impl LargeStore for PanicsOnce {
+    fn len<'a>(
+        &'a self,
+        key: &'a kbf_objstore::ObjectKey,
+    ) -> futures::future::BoxFuture<'a, Result<Option<u64>, ObjectStoreError>> {
+        if !self
+            .panicked
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("the store's first length check");
+        }
+        self.inner.len(key)
+    }
+
+    fn put<'a>(
+        &'a self,
+        key: &'a kbf_objstore::ObjectKey,
+        len: u64,
+        body: kbf_objstore::BodyStream,
+    ) -> futures::future::BoxFuture<'a, Result<(), ObjectStoreError>> {
+        self.inner.put(key, len, body)
+    }
+
+    fn read_range<'a>(
+        &'a self,
+        key: &'a kbf_objstore::ObjectKey,
+        offset: u64,
+        len: u64,
+    ) -> futures::future::BoxFuture<'a, Result<bytes::Bytes, ObjectStoreError>> {
+        self.inner.read_range(key, offset, len)
+    }
+}
+
+/// Catches: a fill that panics and leaves the queue running with no task, so that no list is
+/// ever filled again and `settled` never returns. The fill of the first list panics (its first
+/// read of the store); the queue
+/// settles, the panicked tree is no longer held as queued, and the lists queued next, that tree
+/// again among them, are filled by a task of their own.
+#[tokio::test]
+async fn a_fill_that_panics_leaves_the_queue_to_the_next_list() {
+    let h = harness();
+    let store = PanicsOnce {
+        inner: h.objects.clone(),
+        panicked: std::sync::atomic::AtomicBool::new(false),
+    };
+    let sidecars = Sidecars::new(h.index.clone(), Arc::new(store)).with_fills(1 << 20);
+    let (first, _) = three_objects(&h);
+    let second = another_list();
+
+    sidecars.queue_fill(tree_of(&first), &first);
+    sidecars.settled().await;
+
+    assert!(
+        h.objects.get(&sidecar_of(&first)).is_none(),
+        "the panicked fill wrote nothing"
+    );
+    sidecars.queue_fill(tree_of(&second), &second);
+    sidecars.queue_fill(tree_of(&first), &first);
+    sidecars.settled().await;
+
+    assert!(h.objects.get(&sidecar_of(&second)).is_some());
+    assert!(
+        h.objects.get(&sidecar_of(&first)).is_some(),
+        "queued again and filled"
+    );
+    let text = rendered(&sidecars);
+    assert!(
+        text.contains("kbf_l2_sidecar_fills_total{result=\"written\"} 2\n"),
+        "{text}"
+    );
+}
+
+/// Catches: a frontend whose sidecars do not fill (`Packs::sidecars` built without
+/// `with_fills`), which leaves every list over the base tree with no sidecar until an operator
+/// runs the backfill. A list over an object of the packs' store with no cells is left unlisted
+/// at its write by the packs' own sidecars, and has its sidecar once they settle.
+#[tokio::test]
+async fn the_packs_sidecars_fill_a_list_left_unlisted() {
+    use futures::StreamExt as _;
+
+    let objects = Arc::new(kbf_objstore::MemoryStore::new(kbf_objstore::Capabilities {
+        conditional_put: true,
+        object_lock: false,
+    }));
+    let index = Arc::new(kbf_pack_index::memory::MemoryPackIndex::new(Arc::new(
+        kbf_state::ManualClock::default(),
+    )));
+    let keys =
+        kbf_pack::PackKeys::new(kbf_pack::WriterKind::Frontend, "fe1", "boot1").expect("keys");
+    let packs =
+        crate::Packs::new(objects, index, keys, crate::PackSettings::default()).expect("packs");
+    let bytes = bytes::Bytes::from(object(17, 3));
+    let key = kbf_objstore::ObjectKey::new("cas/l/cc".to_owned()).expect("a key");
+    let body = futures::stream::once(async move { Ok(bytes) }).boxed();
+    LargeStore::put(&packs, &key, 17, body).await.expect("held");
+    let v2 = list(&[File {
+        name: "c",
+        key: "cas/l/cc",
+        offset: 0,
+        size: 17,
+    }]);
+    let sidecars = packs.sidecars();
+
+    let emitted = sidecars.emit(&v2).await.expect("emitted");
+    sidecars.settled().await;
+
+    assert_eq!(emitted, Emitted::Unlisted { missing: 1 });
+    let sidecar = kbf_objstore::ObjectKey::new(sidecar_of(&v2)).expect("a key");
+    let held = LargeStore::len(&packs, &sidecar).await.expect("a length");
+    assert!(held.is_some(), "the packs' sidecars filled the list");
 }

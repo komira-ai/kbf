@@ -11,6 +11,7 @@ use kbf_front::start_retry::StartRetry;
 use kbf_front::{PackSettings, Packs};
 use kbf_objstore::{Capabilities, KeyPrefix, MemoryStore, ObjectKey, ObjectStore as _, PageSize};
 use kbf_pack::{PackKeys, WriterKind};
+use kbf_pack_index::PackIndex as _;
 use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_state::fake::{Fake, Flaw};
 use kbf_state::{ManualClock, Store};
@@ -93,14 +94,25 @@ pub(in crate::frontend) fn bundle_dir(dir: &Path, commit: &str, platforms: &[&st
 }
 
 fn packs() -> (Packs, Arc<MemoryStore>) {
+    let (packs, objects, _) = packs_indexed();
+    (packs, objects)
+}
+
+/// [`packs`], and their pack index.
+fn packs_indexed() -> (Packs, Arc<MemoryStore>, Arc<MemoryPackIndex>) {
     let objects = Arc::new(MemoryStore::new(Capabilities {
         conditional_put: true,
         object_lock: false,
     }));
     let index = Arc::new(MemoryPackIndex::new(Arc::new(ManualClock::default())));
     let keys = PackKeys::new(WriterKind::Frontend, "fe1", "boot1").expect("keys");
-    let packs = Packs::new(Arc::clone(&objects), index, keys, PackSettings::default());
-    (packs.expect("packs"), objects)
+    let packs = Packs::new(
+        Arc::clone(&objects),
+        index.clone(),
+        keys,
+        PackSettings::default(),
+    );
+    (packs.expect("packs"), objects, index)
 }
 
 /// How many objects the pack store holds.
@@ -595,4 +607,41 @@ fn js_flags(config: crate::executor::Config) -> super::super::JsAgentFlags {
         put_retry: Duration::from_secs(5),
         manifest_writes: kbf_front::action_tree::MANIFEST_WRITES,
     }
+}
+
+/// Asserts that a start that lists its base tree records, in the packs' pack index, the cells of
+/// every object of the bundle under its key `cas/l/<sha256>`, in the task it hands back (the start
+/// does not wait for it), and that a start that does not list records none. Catches: a start
+/// that publishes the base tree and leaves its objects with no cells, which leaves every tree
+/// list over the base with no L2 sidecar at its write.
+#[tokio::test]
+async fn a_listed_start_records_the_cells_of_every_object_of_the_base() {
+    let dir = scratch_dir("base-tree-cells");
+    let bundled = bundle_dir(&dir, COMMIT, &["linux-x86_64"]);
+    let keys: Vec<String> = bundled
+        .objects
+        .iter()
+        .map(|hex| format!("cas/l/{hex}"))
+        .collect();
+    let (packs, _, index) = packs_indexed();
+    let mut ready = start(&dir, packs, None);
+    ready.list = true;
+
+    let (published, recording) = ready
+        .publish_recording(COMMIT, now)
+        .await
+        .expect("published");
+    recording.await.expect("the task ended");
+
+    assert!(published.cells.is_empty(), "taken for the record");
+    let cells = index.object_cells(&keys).expect("cells");
+    assert!(cells.iter().all(Option::is_some), "{cells:?}");
+
+    let (packs, _, index) = packs_indexed();
+    let unlisted = start(&dir, packs, None).publish_recording(COMMIT, now);
+    let (_, recording) = unlisted.await.expect("published unlisted");
+    recording.await.expect("the task ended");
+
+    let cells = index.object_cells(&keys).expect("cells");
+    assert!(cells.iter().all(Option::is_none), "{cells:?}");
 }
