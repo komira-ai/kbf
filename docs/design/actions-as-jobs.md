@@ -260,7 +260,7 @@ init-script helpers, the libraries only those use, and util-linux's `su`, so the
 | `network` | `none` (3.6) | the operator's level, default allow-list |
 | host ports passed through | one: the node's tierstore loopback port, at the same port on the job's loopback (5.2) | none |
 | `files` | the output write grant (5.2; no read grant: nothing is read over the network) | the read grant and the PUT URLs |
-| `history_key` | `<target> <action kind>` as they are (3.5) | the same |
+| `history_key` | `<target> <action kind>` as they are, less a Rust unit's cargo unit hash (3.5) | the same |
 | `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5) | the same |
 
 **The tree is fixed in the prepared spec.** It is built once, in the executor's `prepare`, from the base tree of the

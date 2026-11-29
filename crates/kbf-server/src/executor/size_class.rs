@@ -126,7 +126,8 @@ pub struct SizeClass {
     /// The kind: what runs, and whether it is a test; `None` for an action with no program.
     kind: Option<String>,
     /// The history key the action's own paths give ([`SizeClass::history_key`]): its target's
-    /// label and the kind's words, as they are; `None` for an action with no target or no
+    /// label (without a cargo unit hash) and the kind's words, as they are;
+    /// `None` for an action with no target or no
     /// program, or whose key is no [`HistoryKey`].
     history_key: Option<String>,
 }
