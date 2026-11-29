@@ -105,6 +105,10 @@ pub struct Spy {
     /// The range reads so far, and the number of the one that fails (`u64::MAX`: none).
     reads: AtomicU64,
     fail_read_at: AtomicU64,
+    /// The number of the range read whose connection is reset (`u64::MAX`: none).
+    cut_read_at: AtomicU64,
+    /// The length questions so far.
+    lens: AtomicU64,
     shave_len: AtomicU64,
     reject_big_reads: AtomicU32,
     reject_large_lens: AtomicU32,
@@ -167,6 +171,8 @@ impl Spy {
             reject_lens: AtomicU32::new(0),
             reads: AtomicU64::new(0),
             fail_read_at: AtomicU64::new(u64::MAX),
+            cut_read_at: AtomicU64::new(u64::MAX),
+            lens: AtomicU64::new(0),
             shave_len: AtomicU64::new(0),
             reject_big_reads: AtomicU32::new(0),
             reject_large_lens: AtomicU32::new(0),
@@ -314,6 +320,19 @@ impl Spy {
     pub fn reject_read_after(&self, skip: u64) {
         let now = self.reads.load(SeqCst);
         self.fail_read_at.store(now + skip, SeqCst);
+    }
+
+    /// The range read after the next `skip` ones has its connection reset, and only that one
+    /// (the first read is number 0 of those after this call), before any other fault but a
+    /// failover or an outage.
+    pub fn reset_read_after(&self, skip: u64) {
+        let now = self.reads.load(SeqCst);
+        self.cut_read_at.store(now + skip, SeqCst);
+    }
+
+    /// The length questions asked so far, failed ones included.
+    pub fn lens(&self) -> u64 {
+        self.lens.load(SeqCst)
     }
 
     /// The next `n` length questions fail.
@@ -509,6 +528,10 @@ impl ObjectStore for Spy {
         let number = self.reads.fetch_add(1, SeqCst);
         self.failing_over()?;
         self.in_outage_of(key).await?;
+        if number == self.cut_read_at.load(SeqCst) {
+            let reset = std::io::ErrorKind::ConnectionReset;
+            return Err(outage_faults::transport(reset, "connection reset"));
+        }
         if fires(&self.reject_reads) || number == self.fail_read_at.load(SeqCst) {
             return Err(injected());
         }
@@ -528,6 +551,7 @@ impl ObjectStore for Spy {
     }
 
     async fn len(&self, key: &ObjectKey) -> Result<Option<u64>, ObjectStoreError> {
+        self.lens.fetch_add(1, SeqCst);
         self.failing_over()?;
         self.in_outage().await?;
         let hook = self

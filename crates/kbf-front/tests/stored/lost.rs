@@ -171,17 +171,17 @@ async fn a_store_answering_absent_for_a_while_loses_no_pack_and_a_young_one_neve
     assert_eq!(forgotten(&rig), 0);
 }
 
-/// Asserts that a store that fails to answer forgets nothing, even for a large blob whose object
-/// is gone: reads answered 503, at the first look and after the wait, are UNAVAILABLE and no
-/// absence; and the blob stays held for FindMissingBlobs.
+/// Asserts that a large blob whose reads the store refuses with a 5xx, at the first look and
+/// after the wait, and whose bytes the second look reads, is kept: both reads are UNAVAILABLE,
+/// no length is asked, the blob stays held for FindMissingBlobs, and the next read serves it.
 #[tokio::test]
-async fn reads_the_store_fails_forget_nothing() {
+async fn a_large_blob_refused_and_then_given_at_the_second_look_is_kept() {
     let rig = Rig::unretried().await;
     let (large, bytes) = blob_len(3000, 17);
     upload(&rig, &large, &bytes).await;
-    lose(&rig, &large).await;
     rig.wait(MIN_AGE);
     let name = upload_name(&large);
+    let lengths = rig.store.lens();
 
     rig.store.reject_reads(1);
     let first = stream_read(&rig, &name, 0, 0).await;
@@ -191,8 +191,104 @@ async fn reads_the_store_fails_forget_nothing() {
 
     assert_eq!(first.expect_err("failed").code(), Code::Unavailable);
     assert_eq!(second.expect_err("failed").code(), Code::Unavailable);
+    assert_eq!(rig.store.lens(), lengths, "no length was asked");
     assert!(missing(&rig, &[large]).await.expect("asked").is_empty());
     assert_eq!(forgotten(&rig), 0);
+    let served = stream_read(&rig, &name, 0, 0).await.expect("held");
+    assert_eq!(served, bytes.to_vec());
+}
+
+/// Asserts the loss of a large blob whose object the store keeps and whose bytes it refuses with
+/// a 5xx for good (a store that lost the bytes under an object's entry): the first read is
+/// UNAVAILABLE and forgets nothing; the read [`CONFIRM_AFTER`] later, its bytes refused again
+/// and the object's length given, is UNAVAILABLE and has the index forget the object, so the
+/// next read is NOT_FOUND and FindMissingBlobs reports it; its upload, the store giving reads
+/// again, is recorded and read back whole.
+#[tokio::test]
+async fn a_large_blob_whose_bytes_the_store_keeps_refusing_is_forgotten() {
+    let rig = Rig::unretried().await;
+    let (large, bytes) = blob_len(3000, 18);
+    upload(&rig, &large, &bytes).await;
+    rig.wait(MIN_AGE);
+    let name = upload_name(&large);
+    rig.store.reject_reads(u32::MAX);
+
+    let first = stream_read(&rig, &name, 0, 0).await;
+    let noted = missing(&rig, &[large]).await.expect("asked");
+    rig.wait(CONFIRM_AFTER);
+    let second = stream_read(&rig, &name, 0, 0).await;
+    rig.store.reject_reads(0);
+    let third = stream_read(&rig, &name, 0, 0).await;
+    let reported = missing(&rig, &[large]).await.expect("asked");
+
+    assert_eq!(first.expect_err("refused").code(), Code::Unavailable);
+    assert!(noted.is_empty(), "{noted:?}");
+    assert_eq!(second.expect_err("refused").code(), Code::Unavailable);
+    assert_eq!(third.expect_err("forgotten").code(), Code::NotFound);
+    assert_eq!(reported, [large]);
+    assert_eq!(forgotten(&rig), 1);
+
+    upload(&rig, &large, &bytes).await;
+    let read_back = stream_read(&rig, &name, 0, 0).await.expect("held");
+    assert_eq!(read_back, bytes.to_vec());
+}
+
+/// Asserts that a large blob whose object is gone and whose reads the store refused is forgotten
+/// by the second look's read alone, which the store answers "not found": no length is asked.
+#[tokio::test]
+async fn a_large_blob_refused_and_gone_is_forgotten_by_the_second_look() {
+    let rig = Rig::unretried().await;
+    let (large, bytes) = blob_len(3000, 19);
+    upload(&rig, &large, &bytes).await;
+    lose(&rig, &large).await;
+    rig.wait(MIN_AGE);
+    let name = upload_name(&large);
+    let lengths = rig.store.lens();
+
+    rig.store.reject_reads(1);
+    let first = stream_read(&rig, &name, 0, 0).await;
+    rig.wait(CONFIRM_AFTER);
+    rig.store.reject_reads(1);
+    let second = stream_read(&rig, &name, 0, 0).await;
+
+    assert_eq!(first.expect_err("refused").code(), Code::Unavailable);
+    assert_eq!(second.expect_err("refused").code(), Code::Unavailable);
+    assert_eq!(rig.store.lens(), lengths, "no length was asked");
+    assert_eq!(missing(&rig, &[large]).await.expect("asked"), [large]);
+    assert_eq!(forgotten(&rig), 1);
+}
+
+/// Asserts that a second look at a refused large blob that gets no answer forgets nothing: the
+/// bytes read again with the connection reset, and then refused again with the object's length
+/// refused too, each leave the read UNAVAILABLE and the blob held; the read after, the store
+/// answering the length, has the index forget it.
+#[tokio::test]
+async fn a_second_look_at_a_refused_large_blob_that_gets_no_answer_forgets_nothing() {
+    let rig = Rig::unretried().await;
+    let (large, bytes) = blob_len(3000, 20);
+    upload(&rig, &large, &bytes).await;
+    rig.wait(MIN_AGE);
+    let name = upload_name(&large);
+    rig.store.reject_reads(1);
+    stream_read(&rig, &name, 0, 0).await.expect_err("refused");
+    rig.wait(CONFIRM_AFTER);
+
+    rig.store.reject_reads(1);
+    rig.store.reset_read_after(1);
+    let cut = stream_read(&rig, &name, 0, 0).await;
+    rig.store.reject_reads(2);
+    rig.store.reject_lens(1);
+    let no_length = stream_read(&rig, &name, 0, 0).await;
+    let kept = missing(&rig, &[large]).await.expect("asked");
+    rig.store.reject_reads(2);
+    let confirmed = stream_read(&rig, &name, 0, 0).await;
+
+    assert_eq!(cut.expect_err("refused").code(), Code::Unavailable);
+    assert_eq!(no_length.expect_err("refused").code(), Code::Unavailable);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(confirmed.expect_err("refused").code(), Code::Unavailable);
+    assert_eq!(missing(&rig, &[large]).await.expect("asked"), [large]);
+    assert_eq!(forgotten(&rig), 1);
 }
 
 /// Asserts that a blob whose row is in a lost pack, and whose bytes are also in a second pack

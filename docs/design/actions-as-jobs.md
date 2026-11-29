@@ -667,11 +667,17 @@ Notes:
   object's length, and when that confirms it gone or short, and the pack was recorded at least an
   hour before, the pack index forgets the whole pack: FindMissingBlobs reports its blobs from then
   on, and an action-cache entry that names one is a miss, so the client uploads the blobs again or
-  runs the action again. A read that gets the pack's bytes clears the note, and a store that fails
-  to answer (a 5xx, a timeout, a reset connection) is never an absence: a store whose volume
-  server restarts while another replica holds every object loses no pack. A blob whose row was in
-  the forgotten pack and whose bytes are also in another pack (which has no row for it: the first
-  location wins) is missing too, and is uploaded again; nothing reads the other pack's footer.
+  runs the action again. A read that gets the pack's bytes clears the note, and a request that gets
+  no answer (a timeout, a reset connection) is never an absence: a store whose volume server
+  restarts while another replica holds every object loses no pack. A read the store answers with
+  a 5xx, once kbf's retries are spent, is noted as an absence is: a store can keep an object's
+  entry and lose the bytes under it, and then it lists the object and fails every read of it. Its
+  second look reads the bytes again; bytes given clear the note, and a 404, or a second 5xx while
+  the store answers the object's length, confirms the loss. Every ranged read of a pack runs to
+  its end even when the walk that asked for it is cut at its deadline, so the absence is noted. A
+  blob whose row was in the forgotten pack and whose bytes are also in another pack (which has no
+  row for it: the first location wins) is missing too, and is uploaded again; nothing reads the
+  other pack's footer.
 
 ## 7. What is deleted, and when
 

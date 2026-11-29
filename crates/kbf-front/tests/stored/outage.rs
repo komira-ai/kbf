@@ -14,7 +14,7 @@ use kbf_auth::Authorizers;
 use kbf_front::store_metrics::Op;
 use kbf_front::store_retry::{Cause, RetryPolicy};
 use kbf_front::{ExecutionService, PackSettings, Packs};
-use kbf_pack::{PackKeys, WriterKind};
+use kbf_pack::{CONFIRM_AFTER, MIN_AGE, PackKeys, WriterKind};
 use kbf_proto::reapi::execution_server::Execution as _;
 use kbf_proto::reapi::{Action, Command, Directory, ExecuteRequest};
 use kbf_types::Digest;
@@ -59,6 +59,8 @@ async fn rig_with(input_walk: Duration) -> Rig {
 /// Directory from the store): the Action's digest.
 struct Build {
     held: (Digest, Bytes),
+    /// The input tree, root first, in the other frontend's second pack.
+    tree: Vec<(Digest, Bytes)>,
     action: Digest,
     service: ExecutionService<Queue>,
 }
@@ -109,8 +111,9 @@ impl Build {
             .put(vec![action, command])
             .await
             .expect("uploaded through the other frontend");
+        let tree = vec![root, top];
         other
-            .put(vec![root, top])
+            .put(tree.clone())
             .await
             .expect("uploaded through the other frontend");
 
@@ -123,6 +126,7 @@ impl Build {
         );
         Self {
             held,
+            tree,
             action: digest,
             service,
         }
@@ -296,8 +300,8 @@ async fn an_execute_in_a_store_down_for_5_minutes_is_unavailable_inside_the_budg
 /// answering 503 to every read of the pack that holds the input tree (the reads of the Action and
 /// the Command, which the deadline does not bound, are answered) for 5 minutes, an Execute is answered UNAVAILABLE at exactly 30 s, its message
 /// saying the walk of the input tree did not end within 30 s (--pack-input-walk-secs), and one
-/// walk is counted cut; the store's call that the walk cut was still within its own budget, so
-/// it ran out of nothing.
+/// walk is counted cut; at the cut, the store's call that the walk was waiting on was still
+/// within its own budget, so nothing had run out (that read goes on to its end on its own).
 #[tokio::test(start_paused = true)]
 async fn an_input_walk_past_its_deadline_is_unavailable_at_the_deadline() {
     let rig = rig_with(Duration::from_secs(30)).await;
@@ -322,6 +326,63 @@ async fn an_input_walk_past_its_deadline_is_unavailable_at_the_deadline() {
     let waits = rig.stored.packs().store_waits();
     assert_eq!(waits.walks_cut(), 1);
     assert!(nothing_exhausted(&rig));
+}
+
+/// Catches a pack whose bytes the store lost under its entry failing every build that needs it,
+/// for good, when each Execute's walk is cut before the store's answer: with the walk limited to
+/// 30 s, under the 120 s budget of a read, and the store answering 503 to every read of the pack
+/// that holds the input tree while it answers the pack's length (a store that keeps the object),
+/// two Executes [`CONFIRM_AFTER`] apart are each cut at 30 s and answered UNAVAILABLE, and the
+/// index still holds the tree after each. The read each walk was waiting on goes on to its end
+/// after the cut and tells the loss guard: the first is noted, the second is the second look,
+/// which has the index forget the pack. The next Execute is answered FAILED_PRECONDITION and
+/// FindMissingBlobs lists the tree, which the client uploads again; the Execute after the upload
+/// is taken, the lost pack still unreadable.
+#[tokio::test(start_paused = true)]
+async fn an_execute_over_a_pack_the_store_keeps_refusing_is_a_miss_once_confirmed() {
+    let rig = rig_with(Duration::from_secs(30)).await;
+    let build = Build::new(&rig).await;
+    rig.wait(MIN_AGE);
+    let lost_pack = Fault::UnavailableFor("fe2/boot1/0000000000000001");
+    rig.store
+        .fault_for(Duration::from_secs(24 * 60 * 60), lost_pack);
+    let tree: Vec<Digest> = build.tree.iter().map(|(digest, _)| *digest).collect();
+    let waits = rig.stored.packs().store_waits();
+
+    let first = build.execute().await.expect_err("the walk is cut");
+    let believed = missing(&rig, &tree).await.expect("asked");
+    // The read the walk was waiting on ends by its own budget, 120 s after it began.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    rig.wait(CONFIRM_AFTER);
+    let second = build.execute().await.expect_err("the walk is cut");
+    let still = missing(&rig, &tree).await.expect("asked");
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let third = build.execute().await.expect_err("the tree is lost");
+    let reported = missing(&rig, &tree).await.expect("asked");
+    let items = build.tree.iter().map(|(d, b)| item(d, b)).collect();
+    let uploaded = update(&rig, items).await;
+    let fourth = build.execute().await;
+
+    for cut in [&first, &second] {
+        assert_eq!(cut.code(), Code::Unavailable, "{}", cut.message());
+        assert!(
+            cut.message().contains("did not end within 30 s"),
+            "{}",
+            cut.message()
+        );
+    }
+    assert_eq!(waits.walks_cut(), 2);
+    assert!(believed.is_empty(), "{believed:?}");
+    assert!(still.is_empty(), "{still:?}");
+    assert_eq!(
+        third.code(),
+        Code::FailedPrecondition,
+        "{}",
+        third.message()
+    );
+    assert_eq!(reported, tree);
+    assert_eq!(uploaded.expect("answered"), [OK, OK]);
+    assert!(fourth.is_ok(), "the Execute was refused: {fourth:?}");
 }
 
 /// Catches a streamed upload that a store dying mid-write leaves half stored, or answers in

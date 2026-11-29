@@ -12,8 +12,22 @@
 //! enough (see [`crate::lost`]): the store is a general-purpose one, whose objects can vanish,
 //! and a row that names a vanished object would keep telling clients the blob is held, while a
 //! store that answers "not found" for a while (a volume server restarting) has lost nothing.
-//! A read that gets a pack's bytes clears its noted absence. Blobs served are noted, and the
-//! index is told in batches ([`Reader::flush_touches`]) so that retention sees them as in use.
+//! A pack whose bytes the store fails to give, with a server error ([`is_unreadable`]), is
+//! [`Fetch::Unreadable`]: the guard is told of it as a refusal ([`LossGuard::refused`]), whose
+//! second look reads the bytes again (a store can keep an object's entry and lose the bytes
+//! under it, and then fails every read of it). Any other failure of the store to answer is
+//! [`Fetch::Unreadable`] too, and the guard is not told. Either fails the blobs of that span
+//! only: the blobs of the call that were read are served.
+//!
+//! Each ranged request runs on a task of its own, so that it ends, and the guard is told, even
+//! when the caller of the read stops waiting for it (an input walk cut at its deadline while a
+//! read rides out the store's failures): a pack whose bytes are lost is then confirmed as such,
+//! rather than every read of it cut before its answer. Such a request holds what it reads until
+//! it ends; the spans not yet asked when the caller stops are not asked.
+//!
+//! A read that gets a pack's bytes clears its noted absence (not a noted refusal). Blobs served
+//! are noted, and the index is told in batches ([`Reader::flush_touches`]) so that retention
+//! sees them as in use.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,11 +40,11 @@ use kbf_objstore::{ByteRange, ObjectKey, ObjectStore, ObjectStoreError, kbf_key}
 use kbf_pack_index::{BlobDigest, MAX_BATCH, PackIndex, PackIndexError};
 use tokio::time::Instant;
 
-use crate::blocking::offload;
+use crate::blocking::{detached, offload};
 use crate::cache::ReadCache;
 use crate::digest::verifies;
 use crate::error::ReadError;
-use crate::lost::LossGuard;
+use crate::lost::{Loss, LossGuard, is_unreadable};
 
 /// The most unwanted bytes read between two blobs of a pack to make them one request: 64 KiB.
 pub const DEFAULT_GAP: u64 = 64 << 10;
@@ -65,6 +79,13 @@ pub enum Fetch {
         /// the drop (logged), or when the row already pointed elsewhere.
         dropped: bool,
     },
+    /// The store failed the read of the blob's pack; the text says how
+    /// ([`ReadError::Store`]). The bytes may still be there (a store that is down answers so),
+    /// and the row stays. When the store answered with a server error ([`is_unreadable`]) the
+    /// reader's [`LossGuard`] was told of it ([`LossGuard::refused`]); when its second look
+    /// confirmed that the store still does not give the bytes and the index forgot the pack (or
+    /// had forgotten it a moment before), the blob is [`Fetch::Lost`] with `forgotten` instead.
+    Unreadable(String),
 }
 
 /// How long the two steps of one [`Reader::read_timed`] took: asking the index where the
@@ -110,8 +131,19 @@ struct Span {
     members: Vec<(BlobDigest, u64)>,
 }
 
-/// A span with what the store answered: `None` when the store does not have the bytes.
-type Fetched = (Span, Result<Option<Bytes>, ReadError>);
+/// What the store answered for one span.
+enum Got {
+    /// The bytes of the range (fewer when the object ends inside it).
+    Bytes(Bytes),
+    /// The store does not have the bytes.
+    Absent,
+    /// The store failed the read ([`ReadError::Store`], as text), and whether the guard, told
+    /// of it, had the index forget the pack.
+    Failed { error: String, forgotten: bool },
+}
+
+/// A span with what the store answered.
+type Fetched = (Span, Got);
 
 /// The packs a read found lost: for each, the end of the furthest blob asked of it, and the
 /// blobs asked.
@@ -164,14 +196,14 @@ impl<S: ObjectStore> Reader<S> {
     /// Reads `digests`; the answer has one [`Fetch`] for each, in the order given. A digest
     /// named twice is read once.
     ///
-    /// A blob that is not in the index, not in the store, or damaged is the blob's [`Fetch`],
-    /// not an error of the call. The blobs read from the store are put in the cache; a cache
-    /// that cannot take them does not fail the read.
+    /// A blob that is not in the index, not in the store, damaged, or in a pack the store failed
+    /// to read is the blob's [`Fetch`], not an error of the call: a pack the store fails fails
+    /// its own blobs only ([`Fetch::Unreadable`]). The blobs read from the store are put in the
+    /// cache; a cache that cannot take them does not fail the read.
     ///
     /// # Errors
     /// [`ReadError::Index`] when the index fails; [`ReadError::Key`] when the index names a
-    /// pack by a string that is not an object key; [`ReadError::Store`] when the store fails a
-    /// read for a reason other than a missing object. No blob is returned then.
+    /// pack by a string that is not an object key. No blob is returned then.
     pub async fn read(&self, digests: &[BlobDigest]) -> Result<Vec<Fetch>, ReadError> {
         Ok(self.read_timed(digests).await?.0)
     }
@@ -207,7 +239,20 @@ impl<S: ObjectStore> Reader<S> {
         // For each pack read, the end of the furthest bytes the store gave of it.
         let mut read: BTreeMap<ObjectKey, u64> = BTreeMap::new();
         for (span, got) in fetched {
-            let bytes = got?;
+            let bytes = match got {
+                Got::Bytes(whole) => Some(whole),
+                Got::Absent => None,
+                Got::Failed { error, forgotten } => {
+                    let fetch = match forgotten {
+                        true => Fetch::Lost { forgotten: true },
+                        false => Fetch::Unreadable(error),
+                    };
+                    for (digest, _) in span.members {
+                        found.insert(digest, fetch.clone());
+                    }
+                    continue;
+                }
+            };
             if let Some(whole) = &bytes {
                 let through = read.entry(span.pack.clone()).or_default();
                 *through = (*through).max(span.start.saturating_add(whole.len() as u64));
@@ -325,31 +370,30 @@ impl<S: ObjectStore> Reader<S> {
         Ok(spans)
     }
 
-    /// Reads every span, `concurrency` at a time.
+    /// Reads every span, `concurrency` at a time, each on a task of its own ([`read_span`]).
     async fn fetch_all(&self, spans: Vec<Span>) -> Vec<Fetched> {
         stream::iter(spans)
             .map(|span| async move {
-                let got = self.fetch(&span).await;
-                (span, got)
+                let read = read_span(
+                    Arc::clone(&self.store),
+                    Arc::clone(&self.index),
+                    Arc::clone(&self.loss),
+                    span.pack.clone(),
+                    span_range(&span),
+                );
+                (span, detached(read).await)
             })
             .buffer_unordered(self.config.concurrency)
             .collect::<Vec<_>>()
             .await
     }
 
-    /// One ranged request.
-    async fn fetch(&self, span: &Span) -> Result<Option<Bytes>, ReadError> {
-        // A span holds a blob of at least one byte that ends inside its pack, which the index
-        // checked when it recorded the pack, so the range is not empty and does not overflow.
-        let range = ByteRange::new(span.start, span.end - span.start)
-            .expect("a span holds a blob of at least one byte");
-        match self.store.get_range(&span.pack, range).await {
+    /// One ranged request: `None` when the store does not have the bytes.
+    async fn fetch(&self, span: &Span) -> Result<Option<Bytes>, ObjectStoreError> {
+        match self.store.get_range(&span.pack, span_range(span)).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if is_absent(&error) => Ok(None),
-            Err(source) => Err(ReadError::Store {
-                pack: span.pack.to_string(),
-                source,
-            }),
+            Err(error) => Err(error),
         }
     }
 
@@ -474,6 +518,69 @@ impl<S: ObjectStore> Reader<S> {
 
 /// A lost blob, before its pack is asked after.
 const LOST: Fetch = Fetch::Lost { forgotten: false };
+
+/// The range of the pack a span reads.
+fn span_range(span: &Span) -> ByteRange {
+    // A span holds a blob of at least one byte that ends inside its pack, which the index
+    // checked when it recorded the pack, so the range is not empty and does not overflow.
+    ByteRange::new(span.start, span.end - span.start)
+        .expect("a span holds a blob of at least one byte")
+}
+
+/// One ranged request of `pack`, made to its end whoever waits for it ([`Reader::fetch_all`]).
+/// A read the store answers with a server error ([`is_unreadable`]) is told to `loss` as a
+/// refusal of the bytes up to the range's end ([`LossGuard::refused`]), its second look the
+/// bytes read again ([`unreadable_look`]). The pack is gone from the index when the guard
+/// forgot it, forgot it a moment before (another span of it, or another read), or finds it not
+/// recorded.
+async fn read_span<S: ObjectStore>(
+    store: Arc<S>,
+    index: Arc<dyn PackIndex>,
+    loss: Arc<LossGuard>,
+    pack: ObjectKey,
+    range: ByteRange,
+) -> Got {
+    let error = match store.get_range(&pack, range).await {
+        Ok(bytes) => return Got::Bytes(bytes),
+        Err(error) if is_absent(&error) => return Got::Absent,
+        Err(error) => error,
+    };
+    let told = is_unreadable(&error);
+    let error = ReadError::Store {
+        pack: pack.to_string(),
+        source: error,
+    }
+    .to_string();
+    let end = range.offset().saturating_add(range.size());
+    let forgotten = told && {
+        let look = || unreadable_look(&*store, &pack, range);
+        let loss = loss.refused(&index, pack.as_str(), end, look).await;
+        tracing::warn!(%pack, ?loss, %error, "the store did not give the bytes of a pack");
+        matches!(
+            loss,
+            Loss::Forgotten { .. } | Loss::Recent | Loss::NotRecorded
+        )
+    };
+    Got::Failed { error, forgotten }
+}
+
+/// The second look at bytes `range` of `pack` that the store failed to give: the end of what a
+/// read of them again gives (the pack is held when it reaches the range's end), or `None` when
+/// the store answers that it does not have them, or fails them again with a server error and
+/// answers the object's length (it keeps the object and not its bytes); the error when the
+/// store gives no answer to either.
+async fn unreadable_look<S: ObjectStore>(
+    store: &S,
+    pack: &ObjectKey,
+    range: ByteRange,
+) -> Result<Option<u64>, ObjectStoreError> {
+    match store.get_range(pack, range).await {
+        Ok(bytes) => Ok(Some(range.offset().saturating_add(bytes.len() as u64))),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) if is_unreadable(&error) => store.len(pack).await.map(|_| None),
+        Err(error) => Err(error),
+    }
+}
 
 /// Notes in `lost` that the blob `digest`, at `offset` of `pack`, was lost.
 fn note_lost(lost: &mut LostPacks, pack: &ObjectKey, digest: BlobDigest, offset: u64) {
