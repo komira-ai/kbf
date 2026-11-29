@@ -173,6 +173,7 @@ impl<D: Dispatch> ExecutionService<D> {
             decoded,
             arrival: window.arrival,
             presubmit: window.split,
+            run_token: None,
         };
         Ok((submission, command_digest))
     }

@@ -481,6 +481,10 @@ The queue is ordered by urgency, most urgent first, then by submission order.
 
 ### Choosing a level
 
+> **Not built.** The `x-kbf-qos` header below was never implemented, and the farm's proxy strips
+> `x-kbf-` headers. A build's priority reaches the job service as its job class, which kbf reads
+> from the run's CI token: see [direct-js.md](direct-js.md), "Job classes".
+
 A client names its level with the request header `x-kbf-qos: <level>` on Execute (Buck2
 sends one for each `http_headers` entry of its `[buck2_re_client]` buckconfig section).
 What the front end does with it:

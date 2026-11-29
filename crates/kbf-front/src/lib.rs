@@ -92,6 +92,7 @@ mod proxy;
 mod recorder;
 mod request_metadata;
 mod routed;
+mod run_token;
 mod segments;
 pub mod start_retry;
 mod storage;
@@ -167,6 +168,7 @@ pub use crate::request_metadata::{
     call_metadata,
 };
 pub use crate::routed::{Channels, Routed};
+pub use crate::run_token::{RUN_TOKEN_HEADER, RunToken};
 pub use crate::segments::{
     Connection, Connections, MAX_RANGE_BYTES, MAX_UPLOAD_RECORDS, MIN_SEGMENT_UPLOAD_BYTES,
     SegmentsConfig, SegmentsService, Tracked,

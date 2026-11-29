@@ -71,6 +71,7 @@ fn flags() -> JsAgentFlags {
         config,
         job_url: "https://jobs.test:9443".to_owned(),
         token_file: "/nowhere/token".into(),
+        class_token_files: Default::default(),
         ca_file: None,
         base_image: ImageRef::parse(&image).expect("an image"),
         kbf_image: ImageRef::parse(&image).expect("an image"),

@@ -47,8 +47,15 @@
 //! at start, naming the release that removed it, so that a `kbf.toml` copied from an older
 //! template is told to delete the line and not "unknown key".
 //!
-//! Every secret is a file: the job service's token (mode 0600 or 0400) and its CA certificate.
+//! Every secret is a file: the job service's tokens (mode 0600 or 0400) and its CA certificate.
+//!
+//! The job service classes a job by the client that submitted it. `--executor-job-token-file` is
+//! the default class's client; `--executor-job-release-token-file` and
+//! `--executor-job-pr-check-token-file`, each optional, are the clients of the release and the
+//! pull-request-check classes. With either given, the executor verifies the CI run token a build
+//! sends and submits its jobs with the client of the run's class (`crate::executor::class`).
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::PathBuf;
 use std::str::FromStr as _;
@@ -60,11 +67,13 @@ use clap::{Arg, ArgMatches};
 use kbf_front::action_tree::{BaseTree, DEFAULT_TOTAL, MANIFEST_WRITES, PutRetry};
 use kbf_front::{Backend, Packs, Recorder};
 use kbf_job_client::{Client, Origin, Token};
+use kbf_oidc::{HttpsKeys, KeySource, Roots, RunVerifier};
 use kbf_types::ImageRef;
 
 use crate::executor::{
-    Config, DEFAULT_MAC_OS_VERSION, Deps, Executor, Front, FrontParts, InputTree, MacPool, Metrics,
-    PutDirParts, PutDirRoots, Republish, RunSource,
+    Config, DEFAULT_MAC_OS_VERSION, Deps, Executor, Front, FrontParts, GITHUB_ISSUER, InputTree,
+    JobClients, MacPool, Metrics, PutDirParts, PutDirRoots, RUN_AUDIENCE, Republish, RunClass,
+    RunSource,
 };
 
 const KIND: &str = "executor";
@@ -72,6 +81,27 @@ const FRONTEND: &str = "executor_frontend_id";
 const JOB_URL: &str = "executor_job_url";
 const TOKEN_FILE: &str = "executor_job_token_file";
 const CA_FILE: &str = "executor_job_ca_file";
+const RELEASE_TOKEN_FILE: &str = "executor_job_release_token_file";
+const PR_CHECK_TOKEN_FILE: &str = "executor_job_pr_check_token_file";
+/// The class tokens' flags: argument id, flag and class.
+const CLASS_TOKEN_FILES: [(&str, &str, RunClass); 2] = [
+    (
+        PR_CHECK_TOKEN_FILE,
+        "--executor-job-pr-check-token-file",
+        RunClass::PrCheck,
+    ),
+    (
+        RELEASE_TOKEN_FILE,
+        "--executor-job-release-token-file",
+        RunClass::Release,
+    ),
+];
+/// How long one fetch of GitHub's keys may take. A fetch is made at most once per
+/// [`KEY_REFETCH`], and an Execute whose run token waits on it is of the default class if it
+/// fails.
+const KEY_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// The least time between two fetches of GitHub's keys.
+const KEY_REFETCH: Duration = Duration::from_secs(30);
 const ARCH: &str = "executor_arch";
 const BASE_IMAGE: &str = "executor_base_image";
 const KBF_IMAGE: &str = "executor_kbf_image";
@@ -242,6 +272,25 @@ pub(super) fn args() -> Vec<Arg> {
             "A file with the bearer token of the job service, readable by its owner alone (mode \
              0600 or 0400). The secret is never a flag: a command line is world-readable. Used \
              only with `--executor js-agent`",
+        ),
+        path(
+            RELEASE_TOKEN_FILE,
+            "executor-job-release-token-file",
+            "A file with the bearer token of the job service's client of the release class, \
+             readable by its owner alone (mode 0600 or 0400). Given, the jobs of a build whose \
+             CI run token (header `x-ci-oidc-token`) GitHub signed for a run of `release.yml` on \
+             `main` or a tag of a `komira-ai` repository are submitted, read and cancelled with \
+             it. Left out, such jobs are the default class's. Used only with `--executor \
+             js-agent`",
+        ),
+        path(
+            PR_CHECK_TOKEN_FILE,
+            "executor-job-pr-check-token-file",
+            "A file with the bearer token of the job service's client of the pull-request-check \
+             class, readable by its owner alone (mode 0600 or 0400). Given, the jobs of a build \
+             whose CI run token GitHub signed for a `pull_request` run of a `komira-ai` \
+             repository are submitted, read and cancelled with it. Left out, such jobs are the \
+             default class's. Used only with `--executor js-agent`",
         ),
         path(
             CA_FILE,
@@ -493,6 +542,8 @@ pub struct JsAgentFlags {
     pub job_url: String,
     /// `--executor-job-token-file`.
     pub token_file: PathBuf,
+    /// `--executor-job-release-token-file` and `--executor-job-pr-check-token-file`, by class.
+    pub class_token_files: BTreeMap<RunClass, PathBuf>,
     /// `--executor-job-ca-file`.
     pub ca_file: Option<PathBuf>,
     /// `--executor-base-image`, by digest.
@@ -638,6 +689,10 @@ fn js_agent_flags(m: &ArgMatches) -> Result<JsAgentFlags, String> {
             .get_one::<PathBuf>(TOKEN_FILE)
             .cloned()
             .unwrap_or_default(),
+        class_token_files: CLASS_TOKEN_FILES
+            .iter()
+            .filter_map(|(id, _, class)| Some((*class, m.get_one::<PathBuf>(id)?.clone())))
+            .collect(),
         ca_file,
         base_image,
         kbf_image,
@@ -732,9 +787,18 @@ impl JsAgentFlags {
     /// # Panics
     /// Outside a Tokio runtime, as [`Client::new`].
     pub fn client(&self) -> Result<Client, Box<dyn Error>> {
+        self.client_of(&self.token_file, "--executor-job-token-file")
+    }
+
+    /// The client of the job service that presents the token in `token_file`, the file of the
+    /// flag `flag`.
+    fn client_of(
+        &self,
+        token_file: &std::path::Path,
+        flag: &str,
+    ) -> Result<Client, Box<dyn Error>> {
         let origin = Origin::from_str(&self.job_url)?;
-        let token = Token::from_file(&self.token_file)
-            .map_err(|e| format!("--executor-job-token-file: {e}"))?;
+        let token = Token::from_file(token_file).map_err(|e| format!("{flag}: {e}"))?;
         let mut config = kbf_job_client::Config::new(origin, token);
         if let Some(ca) = &self.ca_file {
             let pem = std::fs::read(ca)
@@ -744,13 +808,53 @@ impl JsAgentFlags {
         Ok(Client::new(config).map_err(|e| format!("--executor-job-url: {e}"))?)
     }
 
+    /// The clients of the job service these flags describe, one for each class with a token
+    /// file. With a class's token besides the default's, a build's run token is verified
+    /// against GitHub's keys, fetched from the issuer over https with the host's roots (on the
+    /// first token, not here).
+    ///
+    /// # Errors
+    /// As [`JsAgentFlags::client`] for each token file, and the host has no usable root
+    /// certificate.
+    ///
+    /// # Panics
+    /// Outside a Tokio runtime, as [`Client::new`].
+    pub fn clients(&self) -> Result<JobClients, Box<dyn Error>> {
+        if self.class_token_files.is_empty() {
+            return Ok(self.client()?.into());
+        }
+        let keys = HttpsKeys::new(GITHUB_ISSUER, Roots::System, KEY_FETCH_TIMEOUT)
+            .map_err(|e| format!("GitHub's keys, for the run tokens: {e}"))?;
+        self.clients_with(Arc::new(keys))
+    }
+
+    /// [`JsAgentFlags::clients`], a run token's keys read from `keys` when a class has a token
+    /// file.
+    ///
+    /// # Errors
+    /// As [`JsAgentFlags::client`] for each token file.
+    pub fn clients_with(&self, keys: Arc<dyn KeySource>) -> Result<JobClients, Box<dyn Error>> {
+        let mut clients = JobClients::from(self.client()?);
+        for (_, flag, class) in CLASS_TOKEN_FILES {
+            if let Some(file) = self.class_token_files.get(&class) {
+                clients = clients.with(class, self.client_of(file, flag)?);
+            }
+        }
+        if self.class_token_files.is_empty() {
+            return Ok(clients);
+        }
+        let clock = kbf_oidc::system_clock();
+        let verifier = RunVerifier::new(GITHUB_ISSUER, RUN_AUDIENCE, keys, KEY_REFETCH, clock);
+        Ok(clients.verifying(Arc::new(verifier)))
+    }
+
     /// The executor these flags describe, over the seams `front`, counting into `metrics`,
     /// recording the operations' events into `recorder`, answering a finished operation by
     /// name from memory for `finished_retention`, and keeping the operations' rows in `store`
     /// (none without a state store). The job service is not contacted until it is stepped.
     ///
     /// # Errors
-    /// As [`JsAgentFlags::client`], and a setting that breaks a rule ([`Config::validate`]).
+    /// As [`JsAgentFlags::clients`], and a setting that breaks a rule ([`Config::validate`]).
     pub fn build(
         &self,
         front: Arc<Front>,
@@ -760,7 +864,7 @@ impl JsAgentFlags {
         finished_retention: Duration,
     ) -> Result<Executor, Box<dyn Error>> {
         let deps = Deps {
-            client: self.client()?,
+            clients: self.clients()?,
             ingest: front.clone(),
             inputs: front,
             metrics,

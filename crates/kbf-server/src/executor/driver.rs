@@ -160,7 +160,8 @@ async fn keep(inner: &Arc<Inner>, sweep: bool) {
             (row.whole_machine, None, kbf_front::ActionLabel::default()),
             false,
             None,
-        );
+        )
+        .of_class(row.class());
         tokio::spawn(run::run(
             Arc::clone(inner),
             op,

@@ -101,6 +101,7 @@ use crate::early_tree::HeldFinding;
 use crate::metrics::OpenExecute;
 use crate::recorder::{ActionLabel, ExecuteCall, Recorder, listing};
 use crate::request_metadata::CallMetadata;
+use crate::run_token::RunToken;
 use crate::wire;
 
 /// The reserved platform key that names the lease kind
@@ -139,6 +140,10 @@ pub struct Submission {
     /// Where the Execute spent its time at the front before this submission. For the server's
     /// per-job line only.
     pub presubmit: PresubmitSplit,
+    /// The token of the CI run whose build sent the Execute ([`RunToken::of`]), unchecked: the
+    /// dispatcher verifies it and classes the operation's jobs by it. `None` when the request
+    /// carried none.
+    pub run_token: Option<RunToken>,
 }
 
 /// The Action an Execute read and decoded, and its Command: the two messages a run's facts and
@@ -485,6 +490,7 @@ where
         self.cache.metrics().execute.started.add(1);
         let caller = kbf_auth::metadata(&request);
         let call = crate::request_metadata::call_metadata(&request);
+        let run_token = RunToken::of(request.metadata());
         open.build(call.invocation_id.clone());
         let request = request.into_inner();
         let instance = request.instance_name.as_str();
@@ -499,7 +505,7 @@ where
             invocation = call.invocation_display()
         );
         let answered = self
-            .execute_authorized(request, &call, &caller, &mut window, &mut open)
+            .execute_authorized(request, (&call, run_token), &caller, &mut window, &mut open)
             .instrument(span)
             .await;
         match answered {
@@ -554,7 +560,7 @@ where
     async fn execute_authorized(
         &self,
         request: ExecuteRequest,
-        metadata: &CallMetadata,
+        (metadata, run_token): (&CallMetadata, Option<RunToken>),
         caller: &AuthenticationMetadata,
         window: &mut Presubmit<'_>,
         open: &mut OpenExecute,
@@ -614,6 +620,7 @@ where
         submission.call =
             ExecuteCall::new(&self.recorder, metadata, caller, &instance, action, command);
         submission.described.label = ActionLabel::sent(metadata);
+        submission.run_token = run_token;
         let submitting = Instant::now();
         open.dispatching();
         let submitted = on_dispatch(&self.dispatch, move |d| d.submit(submission))

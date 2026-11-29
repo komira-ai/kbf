@@ -12,7 +12,7 @@ use js_proto::v1::{
 };
 use tonic::{Request, Response, Status};
 
-use super::{Call, Shared};
+use super::{Call, Caller, Shared};
 
 /// The service of one fake.
 pub(super) struct Service {
@@ -25,11 +25,12 @@ impl JobService for Service {
         &self,
         request: Request<SubmitJobRequest>,
     ) -> Result<Response<SubmitJobResponse>, Status> {
+        let client = Caller::of(&request);
         let request = request.into_inner();
         self.shared
-            .record(Call::SubmitJob(Box::new(request.clone())));
+            .record(&client, Call::SubmitJob(Box::new(request.clone())));
         let spec = request.spec.unwrap_or_default();
-        let job = self.shared.state().submit(spec)?;
+        let job = self.shared.state().submit_as(&client, spec)?;
         Ok(Response::new(SubmitJobResponse { job: Some(job) }))
     }
 
@@ -37,9 +38,10 @@ impl JobService for Service {
         &self,
         request: Request<GetJobRequest>,
     ) -> Result<Response<GetJobResponse>, Status> {
+        let client = Caller::of(&request);
         let request = request.into_inner();
-        self.shared.record(Call::GetJob(request.clone()));
-        let job = self.shared.state().get(&request.job_id)?;
+        self.shared.record(&client, Call::GetJob(request.clone()));
+        let job = self.shared.state().get_as(&client, &request.job_id)?;
         Ok(Response::new(GetJobResponse { job: Some(job) }))
     }
 
@@ -47,9 +49,10 @@ impl JobService for Service {
         &self,
         request: Request<ListJobsRequest>,
     ) -> Result<Response<ListJobsResponse>, Status> {
+        let client = Caller::of(&request);
         let request = request.into_inner();
-        self.shared.record(Call::ListJobs(request.clone()));
-        let page = self.shared.state().list(&request)?;
+        self.shared.record(&client, Call::ListJobs(request.clone()));
+        let page = self.shared.state().list_as(&client, &request)?;
         Ok(Response::new(page))
     }
 
@@ -57,9 +60,11 @@ impl JobService for Service {
         &self,
         request: Request<CancelJobRequest>,
     ) -> Result<Response<CancelJobResponse>, Status> {
+        let client = Caller::of(&request);
         let request = request.into_inner();
-        self.shared.record(Call::CancelJob(request.clone()));
-        let job = self.shared.state().cancel(&request.job_id)?;
+        self.shared
+            .record(&client, Call::CancelJob(request.clone()));
+        let job = self.shared.state().cancel_as(&client, &request.job_id)?;
         Ok(Response::new(CancelJobResponse { job: Some(job) }))
     }
 
@@ -67,9 +72,11 @@ impl JobService for Service {
         &self,
         request: Request<GetResultRequest>,
     ) -> Result<Response<GetResultResponse>, Status> {
+        let client = Caller::of(&request);
         let request = request.into_inner();
-        self.shared.record(Call::GetResult(request.clone()));
-        let result = self.shared.state().result(&request.job_id)?;
+        self.shared
+            .record(&client, Call::GetResult(request.clone()));
+        let result = self.shared.state().result_as(&client, &request.job_id)?;
         Ok(Response::new(GetResultResponse {
             result: Some(result),
         }))
@@ -79,9 +86,10 @@ impl JobService for Service {
         &self,
         request: Request<GetLogsRequest>,
     ) -> Result<Response<GetLogsResponse>, Status> {
+        let client = Caller::of(&request);
         let request = request.into_inner();
-        self.shared.record(Call::GetLogs(request.clone()));
-        let logs = self.shared.state().logs(&request.job_id)?;
+        self.shared.record(&client, Call::GetLogs(request.clone()));
+        let logs = self.shared.state().logs_as(&client, &request.job_id)?;
         Ok(Response::new(logs))
     }
 }

@@ -40,12 +40,18 @@
 //!   job submitted without one is answered with `NETWORK_LEVEL_NONE`, and the two are the same
 //!   job to a repeated submit.
 //! - **File contents are never returned**: every job a call answers has them empty.
-//! - **The bearer token ([`TOKEN`]) is required** on every call, else `UNAUTHENTICATED`. It
-//!   is the service's `default` client: every job a call answers names it in `Job.client`.
+//! - **A bearer token is required** on every call, else `UNAUTHENTICATED`. [`TOKEN`] is the
+//!   token of the service's `default` client ([`CLIENT`]); [`add_client`](FakeJobServer::add_client)
+//!   registers another. Every job a call answers names its submitter in `Job.client`, and a
+//!   client sees only its own jobs, as the service's `client` role does: `GetJob`,
+//!   `GetResult`, `GetLogs` and `CancelJob` of another client's job answer as an unknown job,
+//!   `ListJobs` lists only the caller's jobs, and `SubmitJob` of an id another client holds
+//!   is `job-id-conflict`, even for the same job.
 //!
 //! A [`Fault`] breaks the next call in a way a real service or network can.
-//! [`calls`](FakeJobServer::calls) is every request the service handled, decoded; no
-//! authorization value is in it.
+//! [`calls`](FakeJobServer::calls) is every request the service handled, decoded, and
+//! [`callers`](FakeJobServer::callers) the client name of each; no authorization value is in
+//! either.
 
 mod http;
 mod service;
@@ -120,11 +126,31 @@ pub enum Call {
     GetLogs(GetLogsRequest),
 }
 
+/// The client of a call, as the gate found it by the bearer token and told the service in
+/// the request's extensions.
+#[derive(Clone, Default)]
+struct Caller(String);
+
+impl Caller {
+    /// The client that made `request`.
+    fn of<T>(request: &tonic::Request<T>) -> String {
+        let caller: Caller = request
+            .extensions()
+            .get::<Caller>()
+            .cloned()
+            .unwrap_or_default();
+        caller.0
+    }
+}
+
 struct Shared {
     state: Mutex<State>,
+    /// Each bearer token the fake takes, with the name of its client.
+    clients: Mutex<Vec<(String, String)>>,
     /// Each fault, with the method it breaks (empty: any).
     faults: Mutex<VecDeque<(String, Fault)>>,
-    calls: Mutex<Vec<Call>>,
+    /// Each call handled, with the name of the client that made it.
+    calls: Mutex<Vec<(String, Call)>>,
     /// Told each time a call takes a [`Fault::Hang`].
     hung: tokio::sync::Notify,
 }
@@ -134,8 +160,15 @@ impl Shared {
         locked(&self.state)
     }
 
-    fn record(&self, call: Call) {
-        locked(&self.calls).push(call);
+    fn record(&self, client: &str, call: Call) {
+        locked(&self.calls).push((client.to_owned(), call));
+    }
+
+    /// The client whose token is `token`, if any.
+    fn client_of(&self, token: &[u8]) -> Option<String> {
+        let clients = locked(&self.clients);
+        let found = clients.iter().find(|(known, _)| known.as_bytes() == token);
+        found.map(|(_, name)| name.clone())
     }
 
     /// The first fault queued for `method` or for any method, taken off the queue.
@@ -197,6 +230,7 @@ impl FakeJobServer {
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State::new()),
+            clients: Mutex::new(vec![(TOKEN.to_owned(), CLIENT.to_owned())]),
             faults: Mutex::new(VecDeque::new()),
             calls: Mutex::new(Vec::new()),
             hung: tokio::sync::Notify::new(),
@@ -225,7 +259,15 @@ impl FakeJobServer {
     /// # Errors
     /// None in practice: the origin and the token are the fake's own.
     pub fn config(&self) -> Result<Config, ConfigError> {
-        Ok(Config::new(self.origin().parse()?, Token::new(TOKEN)?))
+        self.config_with(TOKEN)
+    }
+
+    /// The config of a client of this server that presents `token`, without a CA.
+    ///
+    /// # Errors
+    /// `token` is not one a bearer token can be.
+    pub fn config_with(&self, token: &str) -> Result<Config, ConfigError> {
+        Ok(Config::new(self.origin().parse()?, Token::new(token)?))
     }
 
     /// A client of this server (plain HTTP only).
@@ -235,6 +277,14 @@ impl FakeJobServer {
     /// [`config`](Self::config) and `with_ca_pem`.
     pub fn client(&self) -> Result<Client, ConfigError> {
         Client::new(self.config()?)
+    }
+
+    /// A client of this server (plain HTTP only) that presents `token`.
+    ///
+    /// # Errors
+    /// As [`client`](Self::client), or `token` is not one a bearer token can be.
+    pub fn client_with(&self, token: &str) -> Result<Client, ConfigError> {
+        Client::new(self.config_with(token)?)
     }
 
     // ---- the clock and the settings
@@ -261,6 +311,15 @@ impl FakeJobServer {
     }
 
     // ---- what the world has
+
+    /// Registers `token` as the bearer token of the client `name`, which then submits and
+    /// sees jobs as that client. A token already registered is the client `name`'s from now
+    /// on.
+    pub fn add_client(&self, name: &str, token: &str) {
+        let mut clients = locked(&self.shared.clients);
+        clients.retain(|(known, _)| known != token);
+        clients.push((token.to_owned(), name.to_owned()));
+    }
 
     /// Adds a host, which jobs can be placed on and which admits the jobs it fits.
     pub fn add_host(&self, id: &str, machine: Machine) {
@@ -351,6 +410,12 @@ impl FakeJobServer {
         self.shared.state().jobs()
     }
 
+    /// The name of the client that submitted the job `id`; `None` for no such job.
+    #[must_use]
+    pub fn submitter(&self, id: &str) -> Option<String> {
+        self.shared.state().submitter(id)
+    }
+
     /// The job `id` as it was submitted, file contents included: what its host would be
     /// sent. No call of the service answers with it.
     #[must_use]
@@ -394,6 +459,15 @@ impl FakeJobServer {
     /// token is not here.
     #[must_use]
     pub fn calls(&self) -> Vec<Call> {
-        locked(&self.shared.calls).clone()
+        let calls = locked(&self.shared.calls);
+        calls.iter().map(|(_, call)| call.clone()).collect()
+    }
+
+    /// The name of the client that made each call of [`calls`](Self::calls), in the same
+    /// order.
+    #[must_use]
+    pub fn callers(&self) -> Vec<String> {
+        let calls = locked(&self.shared.calls);
+        calls.iter().map(|(client, _)| client.clone()).collect()
     }
 }

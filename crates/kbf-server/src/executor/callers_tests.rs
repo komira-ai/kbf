@@ -417,6 +417,7 @@ fn left_by_a_gone_process(rig: &Rig, operation: u64) -> String {
         key: Some(format!("cas/b/{operation}-0/aa")),
         whole_machine: false,
         tree: None,
+        class: None,
     };
     rig.rows("gone")
         .put_op(OperationId(operation), &row)

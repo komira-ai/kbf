@@ -29,6 +29,7 @@ fn row(tag: u8, job: &str, key: Option<&str>) -> OpRow {
         key: key.map(str::to_owned),
         whole_machine: false,
         tree: None,
+        class: None,
     }
 }
 

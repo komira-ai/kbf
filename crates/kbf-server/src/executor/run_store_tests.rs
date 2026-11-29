@@ -40,6 +40,7 @@ fn row_of(tag: u8, job: &str) -> OpRow {
         key: None,
         whole_machine: false,
         tree: None,
+        class: None,
     }
 }
 

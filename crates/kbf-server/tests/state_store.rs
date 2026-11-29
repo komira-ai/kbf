@@ -318,6 +318,7 @@ fn row(tag: u8) -> OpRow {
         key: None,
         whole_machine: false,
         tree: None,
+        class: None,
     }
 }
 

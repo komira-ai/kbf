@@ -465,6 +465,7 @@ pub(crate) fn submission_of(action: Digest) -> Submission {
         decoded: None,
         arrival: kbf_front::Arrival::now(),
         presubmit: kbf_front::PresubmitSplit::default(),
+        run_token: None,
     }
 }
 
@@ -560,7 +561,7 @@ impl Rig {
             exec: Executor::with_jitter(
                 cfg.clone(),
                 Deps {
-                    client: fake.client().expect("a client"),
+                    clients: fake.client().expect("a client").into(),
                     ingest: ingest.clone(),
                     inputs: inputs.clone(),
                     metrics: Arc::clone(&metrics),
@@ -587,7 +588,7 @@ impl Rig {
     /// The dependencies of an executor of this rig.
     pub(crate) fn deps(&self) -> Deps {
         Deps {
-            client: self.fake.client().expect("a client"),
+            clients: self.fake.client().expect("a client").into(),
             ingest: self.ingest.clone(),
             inputs: self.inputs.clone(),
             metrics: Arc::clone(&self.metrics),

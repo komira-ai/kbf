@@ -48,6 +48,7 @@
 mod api;
 mod busy;
 mod callers;
+mod class;
 mod config;
 mod driver;
 mod follow;
@@ -79,7 +80,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kbf_front::{DecodedAction, Dispatch, HeldFinding, Recorder, Stage, Submission, Ticket};
-use kbf_job_client::Client;
 use kbf_types::OperationId;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -89,6 +89,9 @@ use ops::{Joined, Ops};
 use rows::Rows;
 use run::{Op, Start};
 
+pub use class::{
+    GITHUB_ISSUER, JobClients, RELEASE_OWNER, RELEASE_WORKFLOW, RUN_AUDIENCE, RunClass, class_of,
+};
 pub use config::{Config, ConfigError, FINISHED_RETENTION, InputTree, LIVE, NO_CALLER_GRACE};
 pub use driver::Running;
 pub use front::{
@@ -138,8 +141,9 @@ pub fn parse_stored_name(name: &str) -> Option<OperationId> {
 /// What the executor is built over.
 #[derive(Clone)]
 pub struct Deps {
-    /// The job service.
-    pub client: Client,
+    /// The job service: a client for each class of job that has a credential of its own
+    /// ([`JobClients`]).
+    pub clients: JobClients,
     /// The frontend's read of a task's pack.
     pub ingest: Arc<dyn Ingest>,
     /// The CAS read of an action, and the action tree of a run.
@@ -168,10 +172,11 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
-    /// The job service, each call limited to [`Config::call_timeout`].
-    pub(crate) fn api(&self) -> api::Api<'_> {
+    /// The job service as the client of `class`, which owns that class's jobs, each call
+    /// limited to [`Config::call_timeout`].
+    pub(crate) fn api(&self, class: RunClass) -> api::Api<'_> {
         api::Api {
-            client: &self.deps.client,
+            client: self.deps.clients.client(class),
             limit: self.cfg.call_timeout,
         }
     }
@@ -223,11 +228,15 @@ impl Executor {
         })
     }
 
-    /// The job service as a readiness check asks about it: one read of a job no one made, which
-    /// the service answers whether it has it or not, bounded by `limit`.
+    /// The job service as a readiness check asks about it: one read of a job no one made with
+    /// the client of each class that has its own, which the service answers whether it has it
+    /// or not, each bounded by `limit`.
     #[must_use]
     pub fn probe(&self, limit: Duration) -> probe::ServiceProbe {
-        probe::ServiceProbe::new(self.inner.deps.client.clone(), limit)
+        let clients = &self.inner.deps.clients;
+        let each = clients.classes().into_iter();
+        let classed = each.map(|class| (class, clients.client(class).clone()));
+        probe::ServiceProbe::new(classed.collect(), limit)
     }
 
     /// How many operations are open: submitted and not yet answered.
@@ -294,6 +303,7 @@ impl Dispatch for Executor {
             described,
             arrival,
             presubmit,
+            run_token,
             ..
         } = submission;
         // An operation id of the state store is reserved with no lock held: once a block of
@@ -336,7 +346,8 @@ impl Dispatch for Executor {
                 (whole_machine, decoded, described.label.clone()),
                 recorded,
                 Some((arrival, presubmit)),
-            );
+            )
+            .with_token(run_token.clone());
             run::spawn(Arc::clone(&self.inner), op, Start::Fresh, cancel);
             callers::spawn(&self.inner, operation, key.clone(), ops.callers(operation));
             break (name, stage);
@@ -454,6 +465,9 @@ fn process_base() -> u64 {
     (start << 16) | random
 }
 
+#[cfg(test)]
+#[path = "class_run_tests.rs"]
+mod class_run_tests;
 #[cfg(test)]
 #[path = "dispatch_join_tests.rs"]
 mod dispatch_join_tests;

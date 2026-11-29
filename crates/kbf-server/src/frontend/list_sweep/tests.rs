@@ -157,6 +157,7 @@ impl Rig {
             key: Some("cas/b/1-1/aa".to_owned()),
             whole_machine: false,
             tree: Some(list_key(tag)),
+            class: None,
         };
         self.rows().put_op(OperationId(n), &row).expect("a row");
     }
