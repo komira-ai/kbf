@@ -53,7 +53,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
-use futures::stream;
+use futures::stream::{self, FuturesUnordered};
 use kbf_objstore::ObjectStoreError;
 use kbf_tree_bundle::{BundleError, Facts, Item, ReadError, file_name};
 use kbf_types::{Digest, DigestFunction};
@@ -459,34 +459,27 @@ async fn write_all(
         manifests: BTreeMap::new(),
         root: None,
     };
-    {
-        let objects = stream::unfold(&mut items, |items| async move {
-            match items.recv().await {
-                Some(Item::Object { sha256, bytes }) => Some(((sha256, bytes), items)),
-                _ => None,
-            }
-        });
-        // Each object is taken in the bundle's order; its length check and write run beside
-        // those of up to `IN_FLIGHT - 1` others. The root is held back, and written below once
-        // every other object is in the store.
-        let stored = objects
-            .map(|(sha256, bytes)| taking.take(&sha256, bytes))
-            .map(|object| async move {
-                match object {
-                    Ok(Some((digest, bytes))) => {
-                        put_new(store, retry, &digest, bytes).await.map(Some)
+    // Each object is taken in the bundle's order; its length check and write run beside those
+    // of up to `IN_FLIGHT - 1` others. The root is held back, and written below once every other
+    // object is in the store. A loop rather than stream combinators: a closure that returns a
+    // future borrowing the store makes `publish`'s future one that is `Send` for no lifetime the
+    // frontend can box it with.
+    let mut in_flight = FuturesUnordered::new();
+    let mut read_all = false;
+    loop {
+        tokio::select! {
+            // Taken first, so the calls in flight are filled before any is waited on.
+            biased;
+            item = items.recv(), if !read_all && in_flight.len() < IN_FLIGHT => match item {
+                Some(Item::Object { sha256, bytes }) => {
+                    if let Some((digest, bytes)) = taking.take(&sha256, bytes)? {
+                        in_flight.push(put_owned(store, retry, digest, bytes));
                     }
-                    Ok(None) => Ok(None),
-                    Err(refused) => Err(refused),
                 }
-            })
-            .buffer_unordered(IN_FLIGHT);
-        // The bundle's reading is an async block, which is not `Unpin`.
-        let mut stored = std::pin::pin!(stored);
-        while let Some(done) = stored.next().await {
-            if let Some(was_written) = done? {
-                count(was_written);
-            }
+                _ => read_all = true,
+            },
+            Some(done) = in_flight.next(), if !in_flight.is_empty() => count(done?),
+            else => break,
         }
     }
     let Some((base, root, bytes)) = taking.root else {
@@ -555,6 +548,16 @@ impl Taking<'_> {
         self.root = Some((base, digest, bytes));
         Ok(None)
     }
+}
+
+/// [`put_new`] of a `digest` it owns, so that the calls in flight hold nothing of the loop's.
+async fn put_owned(
+    store: &dyn LargeStore,
+    retry: &StartRetry,
+    digest: Digest,
+    bytes: Bytes,
+) -> Result<bool, PublishError> {
+    put_new(store, retry, &digest, bytes).await
 }
 
 /// Writes the object `bytes` (of `digest`) to its key unless the store holds it; whether it was
