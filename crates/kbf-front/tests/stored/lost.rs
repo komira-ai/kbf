@@ -258,6 +258,40 @@ async fn a_large_blob_refused_and_gone_is_forgotten_by_the_second_look() {
     assert_eq!(forgotten(&rig), 1);
 }
 
+/// Asserts that a large blob whose reads get no answer (the connection reset) is never looked at
+/// again: each read, the first and one [`CONFIRM_AFTER`] later, is UNAVAILABLE naming the reset,
+/// no length is asked, nothing is forgotten, and the blob stays held and is then served.
+#[tokio::test]
+async fn a_large_blob_whose_reads_get_no_answer_is_no_look() {
+    let rig = Rig::unretried().await;
+    let (large, bytes) = blob_len(3000, 21);
+    upload(&rig, &large, &bytes).await;
+    rig.wait(MIN_AGE);
+    let name = upload_name(&large);
+    let lengths = rig.store.lens();
+
+    rig.store.reset_read_after(0);
+    let first = stream_read(&rig, &name, 0, 0).await;
+    rig.wait(CONFIRM_AFTER);
+    rig.store.reset_read_after(0);
+    let second = stream_read(&rig, &name, 0, 0).await;
+
+    for cut in [first, second] {
+        let status = cut.expect_err("reset");
+        assert_eq!(status.code(), Code::Unavailable, "{}", status.message());
+        assert!(
+            status.message().contains("connection reset"),
+            "{}",
+            status.message()
+        );
+    }
+    assert_eq!(rig.store.lens(), lengths, "no length was asked");
+    assert!(missing(&rig, &[large]).await.expect("asked").is_empty());
+    assert_eq!(forgotten(&rig), 0);
+    let served = stream_read(&rig, &name, 0, 0).await.expect("held");
+    assert_eq!(served, bytes.to_vec());
+}
+
 /// Asserts that a second look at a refused large blob that gets no answer forgets nothing: the
 /// bytes read again with the connection reset, and then refused again with the object's length
 /// refused too, each leave the read UNAVAILABLE and the blob held; the read after, the store

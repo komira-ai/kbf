@@ -284,7 +284,7 @@ async fn a_refusal_that_is_not_a_server_error_is_no_look() {
     rig.wait(CONFIRM_AFTER);
     let later = reader.read(&asked).await.unwrap();
 
-    assert_eq!(first, [answer.clone()]);
+    assert_eq!(first, later);
     assert_eq!(later, [answer]);
     assert_eq!(rig.store.ranges().len(), 2, "one read each, no second look");
     assert!(rig.store.lens().is_empty(), "{:?}", rig.store.lens());
