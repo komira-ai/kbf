@@ -177,18 +177,25 @@ async fn bytes_that_are_not_the_digest_are_damaged() {
     assert_eq!(reader.flush_touches().await.unwrap(), 1);
 }
 
-/// Asserts that a store that fails a read fails the call and names the pack.
+/// Asserts that a store that fails the read of one pack fails that pack's blobs only, each
+/// answered with the store's failure and the pack's key, while the blob of the other pack of the
+/// same call is served; and that the index still holds the failed blob.
 #[tokio::test]
-async fn a_store_that_fails_fails_the_call() {
-    let blobs = [blob("alpha")];
-    let rig = packed(&blobs).await;
-    rig.store.fail_gets(1);
+async fn a_store_that_fails_one_pack_fails_its_blobs_only() {
+    let blobs = [blob("alpha"), blob("bravo")];
+    let rig = Rig::new();
+    pack_all(&rig.packer(limits(1 << 20, 1)), &blobs).await;
+    rig.store.refuse_reads_of(&pack_key(0), u32::MAX);
     let reader = rig.reader(None, ReaderConfig::default());
 
-    let error = reader.read(&digests(&blobs)).await.unwrap_err();
+    let got = reader.read(&digests(&blobs)).await.unwrap();
 
-    assert!(matches!(error, ReadError::Store { .. }), "{error}");
-    assert!(error.to_string().contains(&pack_key(0)), "{error}");
+    let failure = format!(
+        "reading pack {}: store answered 503 SlowDown: injected",
+        pack_key(0)
+    );
+    assert_eq!(got, [Fetch::Unreadable(failure), found(&blobs[1])]);
+    assert!(rig.index.find_missing(&digests(&blobs)).unwrap().is_empty());
 }
 
 /// Asserts that an index that fails a lookup fails the call.
@@ -483,9 +490,10 @@ async fn a_timed_read_names_the_steps_it_took() {
     assert_eq!(none, kbf_pack::ReadTimes::default());
 }
 
-/// Asserts that a read tells its loss guard of a damaged blob as the location goes: a reader
-/// over a shared guard reads a record whose bytes are not its digest, drops its location, and
-/// the guard has counted one loss; a read of an honest record beside it counts none.
+/// Asserts that a read tells its loss guard of a damaged blob around the drop of its location: a
+/// reader over a shared guard reads a record whose bytes are not its digest, drops its location,
+/// and the guard has counted it before the drop and after it, twice; a read of an honest record
+/// beside it counts nothing.
 #[tokio::test]
 async fn a_damaged_record_is_counted_by_the_readers_guard() {
     let (genuine, honest) = (blob("0123456789"), blob("abcdefghij"));
@@ -510,5 +518,5 @@ async fn a_damaged_record_is_counted_by_the_readers_guard() {
     assert_eq!(held, [found(&honest)]);
     assert_eq!(after_held, 0);
     assert_eq!(damaged, [Fetch::Damaged { dropped: true }]);
-    assert_eq!(guard.found(), 1);
+    assert_eq!(guard.found(), 2);
 }

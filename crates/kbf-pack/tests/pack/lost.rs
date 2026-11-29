@@ -1,10 +1,12 @@
 //! A pack the store answers absent for: the reader has the index forget it whole only once a
 //! second look, some time after the first absence, confirms it, and only a pack old enough; a
-//! store that fails to answer (a 503, a reset connection, a timeout) is never a look at all.
+//! request that gets no answer (a reset connection, a timeout) is never a look at all. A pack
+//! whose bytes the store refuses with a 5xx is the subject of `crate::unreadable`.
 //! Time is the rig's manual clock, which the index and the loss guard read.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use kbf_objstore::ObjectStore;
@@ -13,7 +15,9 @@ use kbf_pack::{
     MAX_NOTED, MIN_AGE, PackerConfig, ReadError, ReaderConfig,
 };
 use kbf_pack_index::memory::MemoryPackIndex;
-use kbf_pack_index::{BlobDigest, NewPack, PackBlob, PackIndex};
+use kbf_pack_index::{
+    BlobDigest, Forgot, Location, NewPack, PackBlob, PackIndex, PackIndexError, PackInfo, Recorded,
+};
 use kbf_state::{Clock as _, ManualClock};
 
 use crate::reader::{found, packed, row};
@@ -279,23 +283,28 @@ async fn reads_before_the_cut_of_a_short_pack_do_not_clear_its_absence() {
     assert_eq!(rig.index.find_missing(&all).unwrap(), all);
 }
 
-/// Asserts that a store that fails to answer forgets nothing, even for a pack that is gone: a
-/// read answered 503 or cut by a reset connection fails the read and is no first look, at any
-/// time; a second look answered 503 or a timeout keeps the rows; and only then, with the store
-/// answering, does a second look forget the pack.
+/// Asserts that a store that gives no answer forgets nothing, even for a pack that is gone: a
+/// read cut by a reset connection fails the pack's blob and is no first look, at any time (no
+/// length is asked, and the absence after them is a first look); a second look answered 503 or
+/// a timeout keeps the rows; and only then, with the store answering, does a second look forget
+/// the pack. (A read the store answers 503 is a look: `crate::unreadable`.)
 #[tokio::test]
-async fn a_store_that_fails_to_answer_forgets_nothing() {
+async fn a_store_that_gives_no_answer_forgets_nothing() {
     let gone = blob("a blob whose pack was deleted");
     let rig = packed(std::slice::from_ref(&gone)).await;
     rig.store.delete(&keys().key(0)).await.unwrap();
     rig.wait(MIN_AGE);
     let reader = rig.reader(None, ReaderConfig::default());
     let failed = |answer: Result<Vec<Fetch>, ReadError>| {
-        assert!(matches!(answer, Err(ReadError::Store { .. })), "{answer:?}");
+        let reset = format!(
+            "reading pack {}: request to the store failed: connection reset",
+            pack_key(0)
+        );
+        assert_eq!(answer.unwrap(), [Fetch::Unreadable(reset)]);
     };
 
     for _ in 0..2 {
-        rig.store.fail_gets(1);
+        rig.store.reset_gets(1);
         failed(reader.read(&[gone.digest]).await);
         rig.store.reset_gets(1);
         failed(reader.read(&[gone.digest]).await);
@@ -704,11 +713,13 @@ fn the_default_rules_are_the_published_constants() {
     assert!(format!("{guard:?}").starts_with("LossGuard { rules: LossRules {"));
 }
 
-/// Asserts that the guard counts every loss it is told of as it is told, whatever the loss
-/// comes to: none at first; a first absence, which is only noted, is one; the second look that
-/// confirms it and forgets the pack is two; a damaged blob is three.
+/// Asserts that the guard counts a loss as it is told and again once the forget of its pack has
+/// returned, so a span that reads the same count at its start and end saw no removal begin or
+/// end: none at first; a first absence, only noted, is one; the second look of the next absence
+/// sees two (counted before the forget), and the forget that follows leaves three; a damaged
+/// blob, told by its reader before and after the drop of its location, is five.
 #[tokio::test]
-async fn the_guard_counts_every_loss_it_is_told_of() {
+async fn the_guard_counts_a_loss_before_and_after_its_row_goes() {
     let clock = Arc::new(ManualClock::default());
     let index = index_with(&clock, KEY);
     let guard = guard(&clock, Duration::ZERO);
@@ -720,14 +731,161 @@ async fn the_guard_counts_every_loss_it_is_told_of() {
         .await;
     let after_note = guard.found();
     clock.advance(CONFIRM_AFTER);
-    let forgotten = guard
-        .absent(&index, KEY, 10, looking(&looks, Ok(Some(9))))
-        .await;
+    let during_look = AtomicU64::new(0);
+    let look = || {
+        during_look.store(guard.found(), Ordering::SeqCst);
+        std::future::ready(Ok::<_, &'static str>(Some(9)))
+    };
+    let forgotten = guard.absent(&index, KEY, 10, look).await;
     let after_forget = guard.found();
+    guard.damaged();
     guard.damaged();
 
     assert_eq!(none, 0);
     assert_eq!((noted, after_note), (Loss::Noted, 1));
-    assert_eq!((forgotten, after_forget), (Loss::Forgotten { rows: 1 }, 2));
+    assert_eq!(
+        during_look.load(Ordering::SeqCst),
+        2,
+        "counted before the forget"
+    );
+    assert_eq!((forgotten, after_forget), (Loss::Forgotten { rows: 1 }, 3));
+    assert_eq!(guard.found(), 5);
+}
+
+/// Asserts that a forget counts its end whatever it came to: a pack confirmed absent but too
+/// young is not forgotten, and the count still moves before the forget and after it (a failed
+/// or refused forget is the same call, and a caller cannot tell from an error that nothing was
+/// removed).
+#[tokio::test]
+async fn a_forget_that_removes_nothing_still_counts_its_end() {
+    let clock = Arc::new(ManualClock::default());
+    let index = index_with(&clock, KEY);
+    let guard = guard(&clock, MIN_AGE);
+    let looks = AtomicU32::new(0);
+
+    let noted = guard
+        .absent(&index, KEY, 0, looking(&looks, Ok(None)))
+        .await;
+    clock.advance(CONFIRM_AFTER);
+    let young = guard
+        .absent(&index, KEY, 0, looking(&looks, Ok(None)))
+        .await;
+
+    assert_eq!((noted, young), (Loss::Noted, Loss::Young));
     assert_eq!(guard.found(), 3);
+    assert!(index.pack(KEY).expect("asked").is_some(), "kept");
+}
+
+/// An index whose next forget of a pack says it has begun and waits for the test to let it go.
+struct HeldForget {
+    inner: Arc<dyn PackIndex>,
+    /// Taken by the forget that tells of its start, or by a test that gives up on it.
+    began: Mutex<Option<SyncSender<()>>>,
+    go: Mutex<Receiver<()>>,
+}
+
+impl HeldForget {
+    /// Drops the sender no forget took, so a test listening for one stops.
+    fn disarm(&self) {
+        self.began
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
+impl PackIndex for HeldForget {
+    fn record_pack(&self, pack: &NewPack) -> Result<Recorded, PackIndexError> {
+        self.inner.record_pack(pack)
+    }
+
+    fn pack(&self, key: &str) -> Result<Option<PackInfo>, PackIndexError> {
+        self.inner.pack(key)
+    }
+
+    fn locate(&self, digests: &[BlobDigest]) -> Result<Vec<Option<Location>>, PackIndexError> {
+        self.inner.locate(digests)
+    }
+
+    fn find_missing(&self, digests: &[BlobDigest]) -> Result<Vec<BlobDigest>, PackIndexError> {
+        self.inner.find_missing(digests)
+    }
+
+    fn touch(&self, digests: &[BlobDigest]) -> Result<usize, PackIndexError> {
+        self.inner.touch(digests)
+    }
+
+    fn dead_packs(&self, grace: Duration, limit: usize) -> Result<Vec<PackInfo>, PackIndexError> {
+        self.inner.dead_packs(grace, limit)
+    }
+
+    fn unreferenced_keys(&self, keys: &[String]) -> Result<Vec<String>, PackIndexError> {
+        self.inner.unreferenced_keys(keys)
+    }
+
+    fn forget_pack(&self, pack_key: &str, min_age: Duration) -> Result<Forgot, PackIndexError> {
+        let began = self
+            .began
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        began
+            .expect("one forget")
+            .send(())
+            .expect("the test listens");
+        let go = self.go.lock().unwrap_or_else(PoisonError::into_inner);
+        go.recv().expect("the test lets it go");
+        self.inner.forget_pack(pack_key, min_age)
+    }
+}
+
+/// Asserts that a forget counts its end when the read that asked for it is dropped while it
+/// runs (a client that hung up): the forget goes on on the blocking pool, and once it has
+/// returned the pack is forgotten and the count has moved after it too, though nothing awaited
+/// it. Counted only after the await, the count would stay at two with the row gone.
+#[test]
+fn a_forget_counts_its_end_when_the_read_that_asked_for_it_is_dropped() {
+    let clock = Arc::new(ManualClock::default());
+    let (began, begun) = sync_channel(1);
+    let (release, go) = sync_channel(1);
+    let held = Arc::new(HeldForget {
+        inner: index_with(&clock, KEY),
+        began: Mutex::new(Some(began)),
+        go: Mutex::new(go),
+    });
+    let index: Arc<dyn PackIndex> = Arc::clone(&held) as _;
+    let guard = Arc::new(guard(&clock, Duration::ZERO));
+    let gone = || std::future::ready(Ok::<_, &'static str>(None));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+
+    let (noted, during) = runtime.block_on(async {
+        let noted = guard.absent(&index, KEY, 0, gone).await;
+        clock.advance(CONFIRM_AFTER);
+        let (asking, at) = (Arc::clone(&guard), Arc::clone(&index));
+        let mut read = tokio::spawn(async move { asking.absent(&at, KEY, 0, gone).await });
+        let heard = tokio::task::spawn_blocking(move || begun.recv());
+        tokio::select! {
+            heard = heard => heard.expect("joined").expect("the forget began"),
+            ended = &mut read => {
+                // Disarmed, so the listener's receive ends and nothing is left waiting.
+                held.disarm();
+                panic!("the read ended without a forget: {ended:?}");
+            }
+        }
+        read.abort();
+        let dropped = read.await.expect_err("dropped");
+        assert!(dropped.is_cancelled(), "{dropped}");
+        let during = guard.found();
+        release.send(()).expect("the forget waits");
+        (noted, during)
+    });
+    // Dropping the runtime waits for its blocking pool: the forget has returned.
+    drop(runtime);
+
+    assert_eq!((noted, during), (Loss::Noted, 2));
+    assert_eq!(guard.found(), 3);
+    assert_eq!(index.pack(KEY).expect("asked"), None, "forgotten");
 }

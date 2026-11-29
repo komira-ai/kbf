@@ -23,7 +23,10 @@
 //! the way and its last window is sent only once the digest checked. Bytes that are not the
 //! digest end the stream UNAVAILABLE in place of the last window and the location is dropped
 //! from the index. A range of part of a blob is not checked: the object is content-bound and
-//! only ever written whole after a check.
+//! only ever written whole after a check. An object the store does not have, or whose window
+//! it refuses with a server error once the retries are spent, ends the stream UNAVAILABLE and
+//! goes to the packs' loss guard, which has the index forget the object once a second look
+//! some time later confirms it ([`Packs::absent`], [`Packs::unreadable`]).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,6 +34,7 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::{self, BoxStream};
 use kbf_objstore::{BodyStream, ByteRange, ObjectKey, ObjectStoreError};
+use kbf_pack::is_unreadable;
 use kbf_pack_index::{Location, NewPack, PackBlob};
 use kbf_types::Digest;
 use sha2::{Digest as _, Sha256};
@@ -207,6 +211,7 @@ impl Reading {
         let window = match self.packs.store.read_range(&self.key, range).await {
             Ok(window) => window,
             Err(e) if is_absent(&e) => return Err(self.lost(e.to_string()).await),
+            Err(e) if is_unreadable(&e) => return Err(self.unreadable(range, e).await),
             Err(e) => {
                 self.packs.metrics.read_errors.add(1);
                 return Err(Status::unavailable(format!(
@@ -257,13 +262,37 @@ impl Reading {
         ))
     }
 
+    /// The failure of a read of the window `range` that the store refused with a server error
+    /// (`error`), its retries spent: told to the packs' guard ([`Packs::unreadable`]), which
+    /// has the index forget the object once a second look, some time after, confirms that the
+    /// store still does not give those bytes, so the blob is missing and a client uploads it
+    /// again. The read is UNAVAILABLE either way: a client that asks again is answered
+    /// NOT_FOUND once the row is gone.
+    async fn unreadable(&self, range: ByteRange, error: ObjectStoreError) -> Status {
+        self.packs.metrics.read_errors.add(1);
+        let loss = self.packs.unreadable(&self.key, range).await;
+        tracing::warn!(blob = %self.digest, ?loss, %error, "a large blob's object could not be read");
+        Status::unavailable(format!(
+            "reading {} from the object store: {error}",
+            self.digest
+        ))
+    }
+
     /// The failure of a blob whose object is other bytes than its digest: the row is dropped,
     /// so the blob is missing and a client uploads it again.
     async fn damaged(&self) -> Status {
-        self.packs.loss.damaged();
         let digest = to_index(&self.digest);
         let (index, pack_key) = (Arc::clone(&self.packs.index), self.pack_key.clone());
-        let dropped = offload(move || index.drop_location(&digest, &pack_key)).await;
+        let loss = Arc::clone(&self.packs.loss);
+        // Counted before the drop and again once it has returned, on the blocking call, so that
+        // a read dropped while it runs still counts its end (`kbf_pack::LossGuard::found`).
+        self.packs.loss.damaged();
+        let dropped = offload(move || {
+            let dropped = index.drop_location(&digest, &pack_key);
+            loss.damaged();
+            dropped
+        })
+        .await;
         self.packs.metrics.digest_mismatches.add(1);
         self.packs
             .metrics
@@ -279,7 +308,7 @@ impl Reading {
 
 /// Whether the store answered that it does not have the bytes asked for (the object is gone,
 /// or ends before the range starts), as opposed to failing to answer.
-fn is_absent(error: &ObjectStoreError) -> bool {
+pub(super) fn is_absent(error: &ObjectStoreError) -> bool {
     matches!(
         error,
         ObjectStoreError::NotFound(_) | ObjectStoreError::InvalidRange { .. }

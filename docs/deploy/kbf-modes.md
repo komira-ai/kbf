@@ -138,34 +138,52 @@ whole body: a client's upload of a blob over 64 MiB keeps one for as long as it 
 (one that stops sending is ended by `--pack-upload-idle-timeout`), so as many slow large uploads
 as there are slots hold the other writers of those slots back until one ends.
 
-Every call of the frontend to the pack store (a client's upload or read, an action's preparation
-and ingest, base publication, the janitor's listings and deletes) waits out a store that answers
-503, such as a store failing over its metadata (up to about 30 s). The call is made
-again after jittered waits that double from about 0.5 s to 8 s (each between half and all of
-its nominal length, so that the calls a failover stopped together do not come back together),
-until the waits add up to 60 s; a 503 after that is the call's answer, its message saying how
-long it waited. The store is then taken as down: until it answers a call with anything but a
-503, every 503 is its call's answer at once, so a store down for good costs 60 s once, not once
-for each call a write, a preparation or a sweep makes. The store's `Retry-After` is not read: the store client gives the frontend no
-header of an error answer. A 503 `SlowDown` (tierstore taking as many uploads as it can) of a
-write whose body is in hand is back-pressure: it is waited out, holding the write's slot, for as
-long as the store answers it, and those waits do not count toward the 60 s. The writes of an
-action tree are streamed, so they repeat in their own retry, which reads the blob again: a 503
-within `--task-put-retry-secs` (default 60), a `SlowDown` past it; that retry sits above the
-bound, so no slot is held while it waits. The waits are counted in
-`kbf_pack_store_wait_seconds` and the calls that ran out of them in
-`kbf_pack_store_waits_exhausted_total` ([api.md](../api.md)). An action's run whose preparation
-or ingest waits does not fail and spends no attempt; one whose store is still answering 503
-after the waits is the farm's failure, run again as any other.
+Every call of the frontend to the pack store once it serves (a client's upload or read, an
+Execute's walk of its inputs, an action's preparation and ingest, the writes of its action tree,
+the janitor's listings and deletes) is retried with one policy, so a store that restarts, stalls
+or drops a connection costs a running build a wait, not a failure, and never an unbounded one.
+A call is made again when the store fails it in a way that may pass: a refused or reset
+connection or one that got no answer (the store client ends a request that gets no byte for
+60 s), a 503 (`SlowDown` among them, and a store failing over its metadata, up to about 30 s),
+a 500, 502 or 504, or a 400 `RequestTimeout`. Every other answer is the call's at once. The
+waits start at `--pack-store-retry-first-ms` (500), each `--pack-store-retry-growth` (2) times
+the one before up to `--pack-store-retry-longest-secs` (8), each jittered by
+`--pack-store-retry-jitter-percent` (50: between half and all of its nominal length, so that
+the calls a restart stopped together do not come back together), until
+`--pack-store-retry-budget-secs` (120), counted from the call's first attempt with the time
+inside its attempts: no retry is made that would begin past it, and the store's last answer is
+then the call's, its message saying how many attempts were made and over how long. The budget
+is under the 150 s the listener waits on a client connection that moves no byte (a call whose
+last attempt stalls may run past it by that attempt, up to the store client's 60 s). The store is
+then taken as down: until it answers a call, the first failure of every call is its answer at
+once, so a store down for good costs the budget once, not once for each call a write, a
+preparation or a sweep makes. The store's `Retry-After` is not read: the store client gives the
+frontend no header of an error answer. A write whose body is in hand (a pack) is retried holding
+its slot. The writes of an action tree are streamed, so they repeat in the same retry, reading
+the blob again, within `--task-put-retry-secs` (default 60) instead of the budget, and no slot is
+held while they wait; a write that finds its key held by an object of another length (such as
+the object of 0 bytes a store can keep of a write whose body was cut) deletes it and writes the
+object again, so no write takes a cut object for whole. A pack whose write still fails is not
+written again under another key: the packer deletes what it may have left and fails the call.
+An Execute's walk of its input tree over the packs ends within `--pack-input-walk-secs` (120):
+a walk still running then, whether its store is failing or its tree is merely very large, is
+dropped and answered `UNAVAILABLE`, which the client repeats, never as the action's own
+failure. The retries are counted in `kbf_pack_store_retries_total`
+by call and cause, the waits in `kbf_pack_store_wait_seconds`, the calls that ran out of their
+budget in `kbf_pack_store_waits_exhausted_total` and the walks cut in
+`kbf_pack_input_walks_cut_total` ([api.md](../api.md)). An action's run whose preparation or
+ingest is retried does not fail and spends no attempt; one whose store is still failing after
+the budget is the farm's failure, run again as any other.
 A client call is bounded by the `grpc-timeout` it sent: when that passes first, an upload, a
 `BatchReadBlobs`, or a ByteStream `Read` before its first bytes ends `DEADLINE_EXCEEDED` (a
 moment early, a tenth of the timeout and at most a second, so that the answer reaches the
 client before the transport cancels the call), never `UNAVAILABLE`; a call without a
-`grpc-timeout` waits for the store, and one whose store is still answering 503 after the waits
+`grpc-timeout` waits for the store, and one whose store is still failing after the budget
 ends `UNAVAILABLE`, which a client repeats. A streamed upload of a client blob over 64 MiB
-cannot be sent twice, so a 503 while it is being sent fails it `UNAVAILABLE`; such an upload
-first asks the store whether it holds the blob, and that question waits out a failover, so an
-upload sent again during one waits before it sends its bytes.
+cannot be sent twice, so a failure while it is being sent fails it `UNAVAILABLE`, and nothing is
+stored of it (the store keeps an object only once it has every byte the request declared); such
+an upload first asks the store whether it holds the blob, and that question is retried, so an
+upload sent again during a restart waits before it sends its bytes.
 
 Where the frontend runs the actions it is asked to execute is `--executor` (the `[executor]` table of
 `kbf.toml`). `js-agent`, the only value, runs every Execute that the action cache does not answer as one job of the job
@@ -179,12 +197,15 @@ kbf does not schedule. The job is submitted at once, with no count, queue or cap
 many jobs run, where and when is the job service's. The frontend reads each job back as soon as it
 is submitted; while the job is queued, placed or starting, again after 10 ms, then 20, 40 and so on,
 doubling up to `--executor-poll-ms` (250 ms; 100 to 10000); once it runs, every `--executor-poll-ms`
-until it ends, and answers the operation. Stopping the
+until it ends, and answers the operation. Once a job's reads are a poll apart, they are one `ListJobs` a poll for
+every live job the process submitted (its `kbf-instance` label), not a `GetJob` for each; a job missing from it is
+read once with `GetJob`. Stopping the
 frontend cancels nothing: its jobs run on, and over a `--state-store` another frontend, or the same
 one restarted, takes the operations up (below). A Linux job is the kbf image (`--executor-kbf-image`), whose `ENTRYPOINT` is the task tool:
 the job's arguments are the tool's flags and nothing is mounted into the container. It names no
 cores and no memory: it carries a `history_key`, the action's build target and the words of its kind as
-they are (`root//crates/kbf-server:kbf-server rustc`; the client's `target_id` and `action_mnemonic` when it
+they are (`root//crates/kbf-server:kbf-server rustc`; a buildrules Rust unit's target without its cargo unit hash,
+`kbf-front-0.1.0_lint` for `kbf-front-0.1.0_ef71487f6b_lint`; the client's `target_id` and `action_mnemonic` when it
 sends both, which Buck2 does not), under which the job service keeps its history, and a `size-class` label, the action's build target, the words of its
 kind (below) and whether it is a test run (`rustc` building `root//crates/kbf-server:kbf-server` is
 `root.crates.kbf-server.kbf-server.rustc.build`, so one target's compile, link, gate and coverage
@@ -260,13 +281,17 @@ again. A token the job service no longer accepts so holds the frontend's Execute
 failing, until it is fixed: `/readyz` reports the frontend unready meanwhile, and a caller's
 cancel or its own deadline ends an Execute. `CancelOperation` is a cancel of the job, sent again until the service answers it. How a job ends is mapped to
 failure classes as the table in `crates/kbf-server/src/executor/outcome.rs` says: a job
-stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; one
-killed for memory, a lost job (the host's fault) and any other ending of the farm's are submitted again as
+stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; a
+memory ending is the job service's to retry (it runs a job killed at its own memory again with a
+larger booking, and places a job whose host ran out of memory again), so once it gives up the
+callers are answered at once, spending no attempt: `FAILED_PRECONDITION` with reason
+`ACTION_OUT_OF_MEMORY` for the job's own memory, `UNAVAILABLE` naming the host for host memory; a
+lost job (the host's fault) and any other ending of the farm's are submitted again as
 the next attempt, a new job and a new key, at most 2 times, each after a wait (8 polls before the first,
 doubling, at most 80 polls: 2 s and 20 s at the default `--executor-poll-ms`; each lengthened by
 up to half again by jitter) that must end before the
 action's deadline, after which the callers are answered
-`UNAVAILABLE` (`FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY` for memory). A job its
+`UNAVAILABLE`. A job its
 host would not start now (no room, `no-capacity`, the agent's or the job service's own, its queue
 wait run out; the host held while it is drained for an update,
 `host-held`; or tainted, `host-tainted`) is not the action's failure: it is submitted again after a

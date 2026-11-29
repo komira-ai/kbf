@@ -33,8 +33,10 @@ pub(crate) enum RunEnd {
     Infra,
     /// The action's own timeout.
     Timeout,
-    /// Killed at its own memory limit.
+    /// Killed at its own memory limit, once the job service gave up: answered at once.
     OutOfMemory,
+    /// Ended because its host ran out of memory, once the job service gave up: answered at once.
+    HostMemory,
     /// Lost to the host or the job service.
     Lost,
     /// An action that cannot run here.
@@ -51,11 +53,12 @@ pub(crate) enum RunEnd {
 }
 
 impl RunEnd {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Ran,
         Self::Infra,
         Self::Timeout,
         Self::OutOfMemory,
+        Self::HostMemory,
         Self::Lost,
         Self::Invalid,
         Self::Missing,
@@ -70,6 +73,7 @@ impl RunEnd {
             Self::Infra => "infra",
             Self::Timeout => "timeout",
             Self::OutOfMemory => "out_of_memory",
+            Self::HostMemory => "host_memory",
             Self::Lost => "lost",
             Self::Invalid => "invalid",
             Self::Missing => "missing",
@@ -85,6 +89,7 @@ impl RunEnd {
             Settled::Infra(_) => Self::Infra,
             Settled::Timeout => Self::Timeout,
             Settled::OutOfMemory => Self::OutOfMemory,
+            Settled::HostMemory(_) => Self::HostMemory,
             Settled::Lost(_) => Self::Lost,
             Settled::Invalid(_) => Self::Invalid,
             Settled::Missing(_) => Self::Missing,

@@ -40,6 +40,9 @@ use tonic::transport::{Channel, Endpoint, Server};
 
 use crate::harness;
 
+#[path = "outage_faults.rs"]
+pub mod outage_faults;
+
 /// Counts an armed failure down; true while one is left.
 fn fires(armed: &AtomicU32) -> bool {
     let down = |n: u32| n.checked_sub(1);
@@ -102,6 +105,10 @@ pub struct Spy {
     /// The range reads so far, and the number of the one that fails (`u64::MAX`: none).
     reads: AtomicU64,
     fail_read_at: AtomicU64,
+    /// The number of the range read whose connection is reset (`u64::MAX`: none).
+    cut_read_at: AtomicU64,
+    /// The length questions so far.
+    lens: AtomicU64,
     shave_len: AtomicU64,
     reject_big_reads: AtomicU32,
     reject_large_lens: AtomicU32,
@@ -122,6 +129,8 @@ pub struct Spy {
     /// The end of a failover on the runtime's clock: until then every call is answered 503.
     failover: Mutex<Option<tokio::time::Instant>>,
     failover_refusals: AtomicU32,
+    /// The outage that is on until an instant of the runtime's clock, if one is.
+    outage: Mutex<Option<outage_faults::Outage>>,
     gate: Semaphore,
     inside: watch::Sender<usize>,
     most_inside: AtomicUsize,
@@ -162,6 +171,8 @@ impl Spy {
             reject_lens: AtomicU32::new(0),
             reads: AtomicU64::new(0),
             fail_read_at: AtomicU64::new(u64::MAX),
+            cut_read_at: AtomicU64::new(u64::MAX),
+            lens: AtomicU64::new(0),
             shave_len: AtomicU64::new(0),
             reject_big_reads: AtomicU32::new(0),
             reject_large_lens: AtomicU32::new(0),
@@ -181,6 +192,7 @@ impl Spy {
             slow_downs: AtomicU32::new(0),
             failover: Mutex::new(None),
             failover_refusals: AtomicU32::new(0),
+            outage: Mutex::new(None),
             gate: Semaphore::new(Semaphore::MAX_PERMITS),
             inside: watch::Sender::new(0),
             most_inside: AtomicUsize::new(0),
@@ -310,6 +322,19 @@ impl Spy {
         self.fail_read_at.store(now + skip, SeqCst);
     }
 
+    /// The range read after the next `skip` ones has its connection reset, and only that one
+    /// (the first read is number 0 of those after this call), before any other fault but a
+    /// failover or an outage.
+    pub fn reset_read_after(&self, skip: u64) {
+        let now = self.reads.load(SeqCst);
+        self.cut_read_at.store(now + skip, SeqCst);
+    }
+
+    /// The length questions asked so far, failed ones included.
+    pub fn lens(&self) -> u64 {
+        self.lens.load(SeqCst)
+    }
+
     /// The next `n` length questions fail.
     pub fn reject_lens(&self, n: u32) {
         self.reject_lens.store(n, SeqCst);
@@ -437,6 +462,7 @@ impl ObjectStore for Spy {
     ) -> Result<(), ObjectStoreError> {
         self.puts.fetch_add(1, SeqCst);
         self.failing_over()?;
+        self.in_outage().await?;
         let (_inside, entered) = self.enter().await;
         entered?;
         if fires(&self.reject_puts) {
@@ -458,10 +484,18 @@ impl ObjectStore for Spy {
         self.puts.fetch_add(1, SeqCst);
         self.stream_puts.fetch_add(1, SeqCst);
         self.failing_over()?;
+        self.in_outage().await?;
         let (_inside, entered) = self.enter().await;
         entered?;
         if fires(&self.reject_puts) {
             return Err(injected_with(self.put_status.load(SeqCst)));
+        }
+        if self.dies_mid_stream() {
+            let _ = body.next().await;
+            return Err(outage_faults::transport(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset",
+            ));
         }
         let mut out = BytesMut::new();
         while let Some(piece) = body.next().await {
@@ -493,6 +527,11 @@ impl ObjectStore for Spy {
             .push(asked);
         let number = self.reads.fetch_add(1, SeqCst);
         self.failing_over()?;
+        self.in_outage_of(key).await?;
+        if number == self.cut_read_at.load(SeqCst) {
+            let reset = std::io::ErrorKind::ConnectionReset;
+            return Err(outage_faults::transport(reset, "connection reset"));
+        }
         if fires(&self.reject_reads) || number == self.fail_read_at.load(SeqCst) {
             return Err(injected());
         }
@@ -507,11 +546,14 @@ impl ObjectStore for Spy {
 
     async fn may_hold(&self, key: &ObjectKey) -> Result<bool, ObjectStoreError> {
         self.failing_over()?;
+        self.in_outage().await?;
         self.inner.may_hold(key).await
     }
 
     async fn len(&self, key: &ObjectKey) -> Result<Option<u64>, ObjectStoreError> {
+        self.lens.fetch_add(1, SeqCst);
         self.failing_over()?;
+        self.in_outage().await?;
         let hook = self
             .on_len
             .lock()
@@ -582,6 +624,7 @@ impl ObjectStore for Spy {
             hook(key.to_string()).await;
         }
         self.failing_over()?;
+        self.in_outage().await?;
         self.inner.delete(key).await
     }
 
@@ -592,6 +635,7 @@ impl ObjectStore for Spy {
         max_keys: PageSize,
     ) -> Result<ListPage, ObjectStoreError> {
         self.failing_over()?;
+        self.in_outage().await?;
         self.inner.list(prefix, after, max_keys).await
     }
 }

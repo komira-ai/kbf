@@ -260,7 +260,7 @@ init-script helpers, the libraries only those use, and util-linux's `su`, so the
 | `network` | `none` (3.6) | the operator's level, default allow-list |
 | host ports passed through | one: the node's tierstore loopback port, at the same port on the job's loopback (5.2) | none |
 | `files` | the output write grant (5.2; no read grant: nothing is read over the network) | the read grant and the PUT URLs |
-| `history_key` | `<target> <action kind>` as they are (3.5) | the same |
+| `history_key` | `<target> <action kind>` as they are, less a Rust unit's cargo unit hash (3.5) | the same |
 | `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5) | the same |
 
 **The tree is fixed in the prepared spec.** It is built once, in the executor's `prepare`, from the base tree of the
@@ -281,7 +281,10 @@ name no target. The job's `history_key`, which the job service keeps the class's
 the same class written as it is, never lowered, cut or hashed: `<target> <action kind>` (`komira//src/json:json
 mojo_compile`; a test run's kind ends in `test`). The target and the kind are the client's when its Execute's
 `RequestMetadata` names both (`target_id`, `action_mnemonic`); Buck2 names neither, so for Buck2 they are the action's own
-paths'. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
+paths'. One hash a target's name can hold is dropped from the target of both the class and the key: buildrules names a
+Rust unit after its cargo unit id (`kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint`), whose 10 hex digits change
+with every change to the unit or what it depends on, so the target is read as `kbf//crates/kbf-front:kbf-front-0.1.0_lint`,
+the step after the hex kept, and one crate's compiles share a history across commits. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
 none. A `whole_machine` job books a whole host and carries no class and no key. A Mac job names the farm's booking (the
 hard cap a daemon would set) beside its class: the cold size of a class is taken from the largest host the job service
 knows. `disk_bytes` is dropped (D4): O4, and while kbf books
@@ -364,9 +367,10 @@ content-bound. A failure is "no tree" for that job (4.6).
   of time keeps the subtrees it finished; and a manifest another preparation is writing is waited for, not PUT again,
   so concurrent trees sharing a toolchain PUT each of its manifests once. At most `--task-manifest-writes` (32 by default) manifest PUTs are
   open at once across every preparation of the frontend; the rest wait at the frontend, so a burst of preparations
-  does not open a request at the store for every manifest of every tree. A 503 `SlowDown`, the store's back-pressure, is waited out with
-  doubling waits up to 8 s for as long as the store answers it (not within `--task-put-retry-secs`); the run's
-  preparation limit is what ends it.
+  does not open a request at the store for every manifest of every tree. A failure of the store that may pass (a 503,
+  `SlowDown` among them, a 5xx, a stalled body, a dead connection) is retried with the pack store's jittered waits,
+  0.5 s doubling up to 8 s by default (`--pack-store-retry-*`), within `--task-put-retry-secs` from the write's first
+  attempt; the run's preparation limit ends it sooner if it comes first.
 - **tierstore's caches** are keyed by blob SHA-256 (`_tiering/fill/<sha256>` on a build node), so a file read by two
   actions, two trees or two jobs on a node is fetched once per node; manifests are blobs too, so the base's
   manifests and files named by every action tree are fetched once per node, as is a toolchain subtree two input
@@ -666,11 +670,17 @@ Notes:
   object's length, and when that confirms it gone or short, and the pack was recorded at least an
   hour before, the pack index forgets the whole pack: FindMissingBlobs reports its blobs from then
   on, and an action-cache entry that names one is a miss, so the client uploads the blobs again or
-  runs the action again. A read that gets the pack's bytes clears the note, and a store that fails
-  to answer (a 5xx, a timeout, a reset connection) is never an absence: a store whose volume
-  server restarts while another replica holds every object loses no pack. A blob whose row was in
-  the forgotten pack and whose bytes are also in another pack (which has no row for it: the first
-  location wins) is missing too, and is uploaded again; nothing reads the other pack's footer.
+  runs the action again. A read that gets the pack's bytes clears the note, and a request that gets
+  no answer (a timeout, a reset connection) is never an absence: a store whose volume server
+  restarts while another replica holds every object loses no pack. A read the store answers with
+  a 5xx, once kbf's retries are spent, is noted as an absence is: a store can keep an object's
+  entry and lose the bytes under it, and then it lists the object and fails every read of it. Its
+  second look reads the bytes again; bytes given clear the note, and a 404, or a second 5xx while
+  the store answers the object's length, confirms the loss. Every ranged read of a pack runs to
+  its end even when the walk that asked for it is cut at its deadline, so the absence is noted. A
+  blob whose row was in the forgotten pack and whose bytes are also in another pack (which has no
+  row for it: the first location wins) is missing too, and is uploaded again; nothing reads the
+  other pack's footer.
 
 ## 7. What is deleted, and when
 
