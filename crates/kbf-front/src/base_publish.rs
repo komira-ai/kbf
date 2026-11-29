@@ -469,7 +469,7 @@ async fn write_all(
         // Each object is taken in the bundle's order; its length check and write run beside
         // those of up to `IN_FLIGHT - 1` others. The root is held back, and written below once
         // every other object is in the store.
-        let mut stored = objects
+        let stored = objects
             .map(|(sha256, bytes)| taking.take(&sha256, bytes))
             .map(|object| async move {
                 match object {
@@ -481,6 +481,8 @@ async fn write_all(
                 }
             })
             .buffer_unordered(IN_FLIGHT);
+        // The bundle's reading is an async block, which is not `Unpin`.
+        let mut stored = std::pin::pin!(stored);
         while let Some(done) = stored.next().await {
             if let Some(was_written) = done? {
                 count(was_written);
