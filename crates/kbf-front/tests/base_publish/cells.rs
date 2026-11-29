@@ -49,7 +49,8 @@ async fn a_listed_publish_hands_back_the_cells_of_every_object_and_they_are_reco
         "the publish records nothing"
     );
 
-    (sidecars.record_missing_later(published.cells))
+    sidecars
+        .record_missing_later(published.cells)
         .await
         .expect("the task ended");
 

@@ -419,7 +419,8 @@ async fn record_missing_later_ends_when_the_index_refuses_the_record() {
     let sidecars = Sidecars::new(Arc::new(index), h.objects.clone());
     let given = BTreeMap::from([("cas/l/new".to_owned(), cells_of(&object(5, 1)))]);
 
-    (sidecars.record_missing_later(given))
+    sidecars
+        .record_missing_later(given)
         .await
         .expect("the task ended");
 
