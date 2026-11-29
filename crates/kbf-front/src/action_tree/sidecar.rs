@@ -27,7 +27,8 @@
 //!   gets its sidecar soon after its write and every object it named has its cells recorded:
 //!   the next list naming them gets its sidecar at its write ([`super::fill`]).
 //! - [`Sidecars::record_missing`] records the cells of objects whose bytes the caller holds (the
-//!   base tree's, as the frontend publishes it), for those the pack index has none of.
+//!   base tree's, as the frontend publishes it), for those the pack index has none of;
+//!   [`Sidecars::record_missing_later`] does it in a task of its own.
 //!
 //! Every tree list dual emission or the miss path handled is counted once in
 //! `kbf_l2_tree_lists_total`, by whether it had its sidecar when its write ended: the share of
@@ -490,6 +491,27 @@ impl Sidecars {
             recorded += 1;
         }
         Ok(recorded)
+    }
+
+    /// [`Sidecars::record_missing`] of `held` in a task of its own, on the current Tokio
+    /// runtime, so that the caller (the frontend's start, with the base tree's cells) does not
+    /// wait on the pack index. The task logs how many it recorded, or why it stopped; the handle
+    /// says when it ended.
+    pub fn record_missing_later(
+        &self,
+        held: BTreeMap<String, ObjectCells>,
+    ) -> tokio::task::JoinHandle<()> {
+        let sidecars = self.clone();
+        tokio::spawn(async move {
+            match sidecars.record_missing(held).await {
+                Ok(recorded) => {
+                    tracing::info!(recorded, "recorded the cells of the base tree's objects")
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the cells of the base tree's objects were not recorded: the sidecars' fill reads them");
+                }
+            }
+        })
     }
 
     /// The recorded cells of each of `keys` that has some.

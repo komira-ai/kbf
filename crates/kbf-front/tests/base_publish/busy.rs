@@ -67,12 +67,14 @@ struct State {
     lengths: Vec<String>,
     /// The keys a write was attempted at, in order.
     puts: Vec<String>,
-    /// The answers to the next length checks, before the store's own.
-    length_answers: VecDeque<ObjectStoreError>,
-    /// The answers to the next writes, before the store's own.
-    put_answers: VecDeque<Answer>,
-    /// The answer to every write, for ever.
-    every_put: Option<fn() -> ObjectStoreError>,
+    /// The answers to the next length checks of each key, before the store's own. Kept by key:
+    /// the objects are written several at a time, so the order of calls across keys is not the
+    /// bundle's.
+    length_answers: BTreeMap<String, VecDeque<ObjectStoreError>>,
+    /// The answers to the next writes to each key, before the store's own.
+    put_answers: BTreeMap<String, VecDeque<Answer>>,
+    /// The key every write to which is answered so, for ever.
+    every_put: Option<(String, fn() -> ObjectStoreError)>,
 }
 
 /// A store in memory that answers as it is told before it answers as itself.
@@ -95,7 +97,8 @@ impl LargeStore for Busy {
         Box::pin(async move {
             let mut state = self.state();
             state.lengths.push(key.to_string());
-            if let Some(error) = state.length_answers.pop_front() {
+            let scripted = state.length_answers.get_mut(key.as_str());
+            if let Some(error) = scripted.and_then(VecDeque::pop_front) {
                 return Err(error);
             }
             Ok(state.objects.get(key.as_str()).map(|n| *n as u64))
@@ -115,10 +118,15 @@ impl LargeStore for Busy {
             }
             let mut state = self.state();
             state.puts.push(key.to_string());
-            if let Some(every) = state.every_put {
+            if let Some((_, every)) = state
+                .every_put
+                .as_ref()
+                .filter(|(at, _)| at == key.as_str())
+            {
                 return Err(every());
             }
-            match state.put_answers.pop_front() {
+            let scripted = state.put_answers.get_mut(key.as_str());
+            match scripted.and_then(VecDeque::pop_front) {
                 Some(Answer::Refuse(error)) => Err(error),
                 Some(Answer::Lose(error)) => {
                     state.objects.insert(key.to_string(), got);
@@ -169,20 +177,22 @@ async fn a_write_answered_slow_down_three_times_is_made_again_and_the_publish_su
     let release = standard(b"kbf-task");
     install(&dir, &release);
     let store = Arc::new(Busy::default());
+    let first = key(&release.objects[0].0);
     store
         .state()
         .put_answers
+        .entry(first.clone())
+        .or_default()
         .extend((0..3).map(|_| Answer::Refuse(slow_down())));
     let (retry, clock) = on_clock(120);
 
-    let published = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry, None)
+    let published = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry)
         .await
         .expect("published");
 
     assert_eq!(published.written, release.objects.len() as u64);
     assert_eq!(published.held, 0);
     assert_eq!(clock.waits(), secs(&[0.5, 1.0, 2.0]));
-    let first = key(&release.objects[0].0);
     let state = store.state();
     let asked = state.lengths.iter().filter(|k| **k == first).count();
     let written = state.puts.iter().filter(|k| **k == first).count();
@@ -192,24 +202,24 @@ async fn a_write_answered_slow_down_three_times_is_made_again_and_the_publish_su
 
 /// Asserts that a write the store answers 503 for ever fails the publish when the bound of 30 s
 /// has passed, not before: the error names the key and the call, the store's last answer, the
-/// attempts and the 30 s, and nothing after the object is written, the root least of all.
-/// Catches: a start held for ever by a store that stays down, one given up before its bound,
-/// and a give-up that does not say how long it tried.
+/// attempts and the 30 s, and the root is never written. Catches: a start held for ever by a
+/// store that stays down, one given up before its bound, a give-up that does not say how long
+/// it tried, and a root named in the store over an object that is not.
 #[tokio::test]
 async fn a_write_answered_503_for_ever_fails_the_publish_at_the_bound() {
     let dir = scratch("base-publish-busy-for-ever");
     let release = standard(b"kbf-task");
     install(&dir, &release);
     let store = Arc::new(Busy::default());
-    store.state().every_put = Some(slow_down);
+    let first = key(&release.objects[0].0);
+    store.state().every_put = Some((first.clone(), slow_down));
     let (retry, clock) = on_clock(30);
 
-    let error = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry, None)
+    let error = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry)
         .await
         .expect_err("given up");
 
     assert!(matches!(error, PublishError::GaveUp(_)), "{error}");
-    let first = key(&release.objects[0].0);
     assert_eq!(
         error.to_string(),
         format!(
@@ -219,12 +229,15 @@ async fn a_write_answered_503_for_ever_fails_the_publish_at_the_bound() {
     );
     assert_eq!(clock.waits(), secs(&[0.5, 1.0, 2.0, 4.0, 8.0, 8.0, 6.5]));
     let state = store.state();
-    assert!(state.puts.iter().all(|k| *k == first), "{:?}", state.puts);
-    assert!(!state.objects.contains_key(&key(&release.built.root)));
+    let root = key(&release.built.root);
+    assert_eq!(state.puts.iter().filter(|k| **k == first).count(), 7);
+    assert!(!state.puts.contains(&root), "{:?}", state.puts);
+    assert!(!state.objects.contains_key(&first));
+    assert!(!state.objects.contains_key(&root));
 }
 
 /// Asserts that a 403 to a write fails the publish at once, as before the retry: one attempt,
-/// no wait, the error the store's answer as it was. Catches: a refusal retried for the whole
+/// no wait, the error the store's answer as it was, and the root not written. Catches: a refusal retried for the whole
 /// bound, which would hold a start that can never succeed.
 #[tokio::test]
 async fn a_403_to_a_write_fails_the_publish_at_once() {
@@ -232,24 +245,28 @@ async fn a_403_to_a_write_fails_the_publish_at_once() {
     let release = standard(b"kbf-task");
     install(&dir, &release);
     let store = Arc::new(Busy::default());
+    let first = key(&release.objects[0].0);
     store
         .state()
         .put_answers
+        .entry(first.clone())
+        .or_default()
         .push_back(Answer::Refuse(service(403, "AccessDenied", "no")));
     let (retry, clock) = on_clock(120);
 
-    let error = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry, None)
+    let error = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry)
         .await
         .expect_err("refused");
 
-    let first = key(&release.objects[0].0);
     assert!(matches!(error, PublishError::Store { .. }), "{error}");
     assert_eq!(
         error.to_string(),
         format!("{first}: the store failed the write: store answered 403 AccessDenied: no")
     );
     assert!(clock.waits().is_empty(), "{:?}", clock.waits());
-    assert_eq!(store.state().puts, [first]);
+    let state = store.state();
+    assert_eq!(state.puts.iter().filter(|k| **k == first).count(), 1);
+    assert!(!state.puts.contains(&key(&release.built.root)));
 }
 
 /// Asserts that a length check whose connection was refused, and then answered 504, is asked
@@ -261,21 +278,26 @@ async fn a_length_check_refused_then_answered_504_is_asked_again() {
     let release = standard(b"kbf-task");
     install(&dir, &release);
     let store = Arc::new(Busy::default());
+    let first = key(&release.objects[0].0);
     let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
-    store.state().length_answers.extend([
-        ObjectStoreError::Transport(Arc::new(refused)),
-        service(504, "GatewayTimeout", "late"),
-    ]);
+    store.state().length_answers.insert(
+        first.clone(),
+        VecDeque::from([
+            ObjectStoreError::Transport(Arc::new(refused)),
+            service(504, "GatewayTimeout", "late"),
+        ]),
+    );
     let (retry, clock) = on_clock(120);
 
-    let published = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry, None)
+    let published = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry)
         .await
         .expect("published");
 
     assert_eq!(published.written, release.objects.len() as u64);
     assert_eq!(clock.waits(), secs(&[0.5, 1.0]));
-    let first = key(&release.objects[0].0);
-    assert_eq!(store.state().lengths[..3], vec![first; 3]);
+    let state = store.state();
+    assert_eq!(state.lengths.iter().filter(|k| **k == first).count(), 3);
+    assert!(state.objects.contains_key(&first));
 }
 
 /// Asserts that a write the store took but whose answer was lost (a 500 after the object was
@@ -287,20 +309,22 @@ async fn a_write_whose_answer_was_lost_is_found_held_by_the_next_attempt() {
     let release = standard(b"kbf-task");
     install(&dir, &release);
     let store = Arc::new(Busy::default());
+    let first = key(&release.objects[0].0);
     store
         .state()
         .put_answers
+        .entry(first.clone())
+        .or_default()
         .push_back(Answer::Lose(service(500, "InternalError", "lost")));
     let (retry, clock) = on_clock(120);
 
-    let published = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry, None)
+    let published = publish(&dir, COMMIT, PLATFORM, store.clone(), true, &retry)
         .await
         .expect("published");
 
     assert_eq!(published.written, release.objects.len() as u64 - 1);
     assert_eq!(published.held, 1);
     assert_eq!(clock.waits(), secs(&[0.5]));
-    let first = key(&release.objects[0].0);
     let written = store.state().puts.iter().filter(|k| **k == first).count();
     assert_eq!(written, 1);
 }

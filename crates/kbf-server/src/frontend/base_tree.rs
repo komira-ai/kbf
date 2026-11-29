@@ -30,7 +30,7 @@ use std::time::SystemTime;
 
 use futures::FutureExt as _;
 use kbf_front::Packs;
-use kbf_front::action_tree::{BaseTree, Sidecars};
+use kbf_front::action_tree::BaseTree;
 use kbf_front::base_publish::{PublishError, Published, publish};
 use kbf_front::start_retry::StartRetry;
 use kbf_state::Store;
@@ -111,18 +111,8 @@ impl Start {
             .map_err(|why| refused(&why))?;
         tracing::info!(dir = %dir.display(), ?origin, "the kbf base tree bundle is ready");
         let store: Arc<Packs> = Arc::clone(&packs);
-        let cells = cells_of(&packs, self.list);
-        let published = publish(
-            &dir,
-            commit,
-            &self.platform,
-            store,
-            self.list,
-            &self.retry,
-            cells.as_ref(),
-        )
-        .await;
-        let published = published.map_err(|why| match why {
+        let published = publish(&dir, commit, &self.platform, store, self.list, &self.retry).await;
+        let mut published = published.map_err(|why| match why {
             PublishError::GaveUp(_) => gave_up_at("--executor-base-tree", &self.retry, &why),
             why => refused(&why),
         })?;
@@ -131,7 +121,6 @@ impl Start {
             root,
             written = published.written,
             held = published.held,
-            cells_recorded = published.cells_recorded,
             entries = published.facts.entries,
             depth = published.facts.depth,
             platform = self.platform,
@@ -147,6 +136,10 @@ impl Start {
         }
         // A frontend publishes once; a slot set already holds the same release's base.
         let _ = self.slot.set(published.base.clone());
+        // The cells of a listed base tree's objects (only a tree list's sidecar is made from
+        // them), recorded in a task of their own: the start does not wait on the pack index.
+        let cells = std::mem::take(&mut published.cells);
+        let _recording = packs.sidecars().record_missing_later(cells);
         let again = again(
             self.cache,
             commit,
@@ -181,18 +174,8 @@ fn again(
         );
         async move {
             let (dir, _) = (cache.ensure(&commit, &platform).await).map_err(|e| e.to_string())?;
-            let cells = cells_of(&packs, list);
             let store: Arc<Packs> = packs;
-            let published = publish(
-                &dir,
-                &commit,
-                &platform,
-                store,
-                list,
-                &retry,
-                cells.as_ref(),
-            )
-            .await;
+            let published = publish(&dir, &commit, &platform, store, list, &retry).await;
             let published = published.map_err(|e| e.to_string())?;
             tracing::warn!(
                 root = published.root.hash_hex(),
@@ -204,12 +187,6 @@ fn again(
         }
         .boxed()
     })
-}
-
-/// What the cells of a base tree published over `packs` are recorded with: the packs' sidecars
-/// when the tree is listed (`list`), since only a tree list's sidecar is made from them.
-fn cells_of(packs: &Packs, list: bool) -> Option<Sidecars> {
-    list.then(|| packs.sidecars())
 }
 
 /// Publishes the base tree `start` describes, if the frontend has one to publish (it runs

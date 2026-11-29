@@ -406,3 +406,23 @@ async fn record_missing_is_the_indexs_error_when_it_refuses_the_record() {
     let text = rendered(&sidecars);
     assert!(text.contains("kbf_l2_cells_recorded_total 0\n"), "{text}");
 }
+
+/// Catches: a background record that panics or wedges when the index refuses it, or one that
+/// counts what it did not record. `record_missing_later` over an index that refuses the record
+/// ends, and nothing is counted recorded.
+#[tokio::test]
+async fn record_missing_later_ends_when_the_index_refuses_the_record() {
+    let h = harness();
+    let index = RefusesCells(kbf_pack_index::memory::MemoryPackIndex::new(
+        h.clock.clone(),
+    ));
+    let sidecars = Sidecars::new(Arc::new(index), h.objects.clone());
+    let given = BTreeMap::from([("cas/l/new".to_owned(), cells_of(&object(5, 1)))]);
+
+    (sidecars.record_missing_later(given))
+        .await
+        .expect("the task ended");
+
+    let text = rendered(&sidecars);
+    assert!(text.contains("kbf_l2_cells_recorded_total 0\n"), "{text}");
+}
