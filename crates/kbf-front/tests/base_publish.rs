@@ -27,6 +27,8 @@ use tierstore::{EntryKind, TreeDigest, flatten};
 
 #[path = "base_publish/busy.rs"]
 mod busy;
+#[path = "base_publish/cells.rs"]
+mod cells;
 #[path = "base_publish/in_flight.rs"]
 mod in_flight;
 

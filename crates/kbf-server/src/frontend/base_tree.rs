@@ -112,7 +112,7 @@ impl Start {
         tracing::info!(dir = %dir.display(), ?origin, "the kbf base tree bundle is ready");
         let store: Arc<Packs> = Arc::clone(&packs);
         let published = publish(&dir, commit, &self.platform, store, self.list, &self.retry).await;
-        let published = published.map_err(|why| match why {
+        let mut published = published.map_err(|why| match why {
             PublishError::GaveUp(_) => gave_up_at("--executor-base-tree", &self.retry, &why),
             why => refused(&why),
         })?;
@@ -136,6 +136,10 @@ impl Start {
         }
         // A frontend publishes once; a slot set already holds the same release's base.
         let _ = self.slot.set(published.base.clone());
+        // The cells of a listed base tree's objects (only a tree list's sidecar is made from
+        // them), recorded in a task of their own: the start does not wait on the pack index.
+        let cells = std::mem::take(&mut published.cells);
+        let _recording = packs.sidecars().record_missing_later(cells);
         let again = again(
             self.cache,
             commit,

@@ -38,6 +38,16 @@
 //!    manifests. A tree that cannot be listed is refused before its root is written. Not asked,
 //!    nothing is kept and the base tree is not listed.
 //!
+//! 6. **hashes the cells** of every object when it lists the tree (`list`: only a tree list's
+//!    L2 sidecar is made from them): the SHA-256 of each 1 MiB of the object, hashed on the
+//!    reader's thread from the bytes it read. They are handed back ([`Published::cells`]) and
+//!    nothing else is done with them here: the frontend records them in a task of their own once
+//!    the base tree is set ([`record_missing_later`]), so the start does not wait on the pack
+//!    index. Every tree list names the whole base tree, so a list's sidecar is written at its
+//!    write only once the base's cells are recorded.
+//!
+//! [`record_missing_later`]: crate::action_tree::Sidecars::record_missing_later
+//!
 //! A second release on the same pin writes only its `kbf-task`, its `.kbf-tools` manifest and
 //! its root: every other object costs one length check.
 //!
@@ -55,6 +65,7 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream::{self, FuturesUnordered};
 use kbf_objstore::ObjectStoreError;
+use kbf_pack_index::cells::ObjectCells;
 use kbf_tree_bundle::{BundleError, Facts, Item, ReadError, file_name};
 use kbf_types::{Digest, DigestFunction};
 use sha2::{Digest as _, Sha256};
@@ -99,6 +110,12 @@ pub struct Published {
     pub written: u64,
     /// The objects the store held already (or whose key was taken while this call wrote).
     pub held: u64,
+    /// The cells of every object of the bundle, by its key `cas/l/<sha256>`, hashed from the
+    /// bytes read when the tree is listed (`list`); empty when it is not. The caller records
+    /// them off the start's path ([`record_missing_later`]).
+    ///
+    /// [`record_missing_later`]: crate::action_tree::Sidecars::record_missing_later
+    pub cells: BTreeMap<String, ObjectCells>,
 }
 
 /// Why the base tree was not published. Each names what failed.
@@ -247,7 +264,8 @@ pub enum PublishError {
 }
 
 /// Publishes the kbf base tree of the release `commit` for `platform` (`linux-x86_64` or
-/// `linux-arm64`) from the bundle in `dir`, into `store`, and lists it if `list` says so.
+/// `linux-arm64`) from the bundle in `dir`, into `store`, and lists it if `list` says so; a
+/// listed tree comes with the cells of its objects ([`Published::cells`]).
 ///
 /// # Errors
 /// A [`PublishError`], which names what failed: the commit is not known, the sums file or the
@@ -280,8 +298,8 @@ pub async fn publish(
     };
     let (send, receive) = mpsc::channel(CHANNEL);
     let reading = {
-        let bundle = bundle.clone();
-        blocking(move || hand_over(file, &bundle, &send))
+        let (bundle, hash) = (bundle.clone(), list);
+        blocking(move || hand_over(file, &bundle, hash, &send))
     };
     let writing = write_all(receive, (&*store, retry), &bundle, (commit, platform), list);
     let (read, written) = futures::future::join(reading, writing).await;
@@ -404,11 +422,27 @@ fn checked_file(bundle: &Path, sums: &Path, listed: &str) -> Result<File, Publis
     Ok(file)
 }
 
-/// Reads `file` (the bundle at `path`) and sends each item to `send`, until the bundle ends or
-/// the writer has gone (it stopped on an error of its own, which it reports).
-fn hand_over(file: File, path: &Path, send: &mpsc::Sender<Item>) -> Result<(), PublishError> {
+/// Reads `file` (the bundle at `path`) and sends each item to `send`, with the cells of each
+/// object's bytes if `hash` says so, until the bundle ends or the writer has gone (it stopped on
+/// an error of its own, which it reports).
+fn hand_over(
+    file: File,
+    path: &Path,
+    hash: bool,
+    send: &mpsc::Sender<(Item, Option<ObjectCells>)>,
+) -> Result<(), PublishError> {
     let read = kbf_tree_bundle::read(BufReader::new(file), |item| {
-        send.blocking_send(item).map_err(|_| ())
+        let cells = match &item {
+            Item::Object { bytes, .. } if hash => {
+                let cells = tierstore_list::PackCells::of(bytes);
+                Some(ObjectCells {
+                    size: cells.size,
+                    digests: cells.digests,
+                })
+            }
+            _ => None,
+        };
+        send.blocking_send((item, cells)).map_err(|_| ())
     });
     match read {
         Ok(()) | Err(ReadError::Stopped(())) => Ok(()),
@@ -420,15 +454,16 @@ fn hand_over(file: File, path: &Path, send: &mpsc::Sender<Item>) -> Result<(), P
 }
 
 /// Takes the facts and then the objects from `items`, checks the facts against `commit` and
-/// `platform` and writes the objects to `store`.
+/// `platform` and writes the objects to `store`, handing back the cells `items` came with, by
+/// each object's key.
 async fn write_all(
-    mut items: mpsc::Receiver<Item>,
+    mut items: mpsc::Receiver<(Item, Option<ObjectCells>)>,
     (store, retry): (&dyn LargeStore, &StartRetry),
     path: &Path,
     (commit, platform): (&str, &str),
     list: bool,
 ) -> Result<Published, PublishError> {
-    let Some(Item::Facts(facts)) = items.recv().await else {
+    let Some((Item::Facts(facts), _)) = items.recv().await else {
         return Err(PublishError::NoFacts {
             path: path.to_owned(),
         });
@@ -448,6 +483,7 @@ async fn write_all(
         });
     }
     let (mut written, mut held) = (0, 0);
+    let mut held_cells = BTreeMap::new();
     let mut count = |was_written: bool| match was_written {
         true => written += 1,
         false => held += 1,
@@ -471,7 +507,12 @@ async fn write_all(
             // Taken first, so the calls in flight are filled before any is waited on.
             biased;
             item = items.recv(), if !read_all && in_flight.len() < IN_FLIGHT => match item {
-                Some(Item::Object { sha256, bytes }) => {
+                Some((Item::Object { sha256, bytes }, cells)) => {
+                    if let Some(cells) = cells {
+                        let size = bytes.len() as u64;
+                        let digest = Digest::new(DigestFunction::Sha256, hash_of(&sha256), size);
+                        held_cells.insert(large_key(&digest).to_string(), cells);
+                    }
                     if let Some((digest, bytes)) = taking.take(&sha256, bytes)? {
                         in_flight.push(put_owned(store, retry, digest, bytes));
                     }
@@ -495,6 +536,7 @@ async fn write_all(
         facts,
         written,
         held,
+        cells: held_cells,
     })
 }
 
