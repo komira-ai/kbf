@@ -9,9 +9,9 @@
 //! `size-fallback`, the class of its kind (what runs), whose history sizes the job while its
 //! own class has too few runs; a whole-host job, which books a whole host and so is never
 //! sized, has neither, and an action with no program has no kind. The job's `history_key` is
-//! the key the job service keeps its usage history under, `<target> <action kind>` as they are
-//! (the client's when it sent both, else the action's paths'; [`SizeClass::history_key`]), and
-//! empty for an action with none and for a whole-host job.
+//! the key the job service keeps its usage history under, `<target> <action kind>` as they are,
+//! less a Rust unit's cargo unit hash (the client's when it sent both, else the action's paths';
+//! [`SizeClass::history_key`]), and empty for an action with none and for a whole-host job.
 //!
 //! A Linux run commits into a put directory (`--task-out-root`, [`Config::task_out`]) and is a
 //! job ([`put_dir_spec`]): no image, its root the action tree as its one layer (the host

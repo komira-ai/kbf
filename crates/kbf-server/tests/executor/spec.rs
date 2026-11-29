@@ -99,7 +99,8 @@ async fn a_job_holds_no_image_port_file_network_or_secret() {
 
 /// Asserts that a job whose Execute's client sent no target or action kind (as Buck2 sends
 /// none) is sent the history key its action's own paths give, `<target> <kind words>` as they
-/// are (`root//pkg:t cc`: never lowered, cut or hashed as the `size-class` label is), and that
+/// are, less a Rust unit's cargo unit hash
+/// (`root//pkg:t cc`: never lowered, cut or hashed as the `size-class` label is), and that
 /// one whose client sent both is sent `<target_id> <action_mnemonic>` as sent, from the
 /// Execute through the executor to the submitted job. Catches the client's metadata dropped
 /// before the job is made, a job sent no key, and a key written as a label value.
