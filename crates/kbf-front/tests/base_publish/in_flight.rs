@@ -111,7 +111,7 @@ async fn the_calls_are_made_sixteen_at_a_time_and_the_root_last() {
         .map(|n| format!("file {n}\n").into_bytes())
         .collect();
     for (n, bytes) in files.iter().enumerate() {
-        root.insert(&format!("f{n:02}"), Node::file(bytes, false));
+        root.insert(format!("f{n:02}"), Node::file(bytes, false));
     }
     let built = root.build().expect("a tree");
     let facts = Facts {
