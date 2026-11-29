@@ -1,8 +1,8 @@
 //! The wait before an operation's next attempt, after a run that ended for a reason of the farm.
 //!
 //! A run that ends for a reason of the farm's and is run again
-//! ([`Settled::retried`](super::outcome::Settled::retried): `infra`, `lost`, `out-of-memory`,
-//! `input-failed`, `list-refused`) does not have its next job submitted at once. The operation
+//! ([`Settled::retried`](super::outcome::Settled::retried): `infra`, `lost`, `input-failed`,
+//! `list-refused`) does not have its next job submitted at once. The operation
 //! waits first: [`FIRST_POLLS`] polls ([`Config::poll`](super::Config::poll)) before its first
 //! rerun, twice the last wait before each one after, at most [`CAP_POLLS`] polls; and each wait
 //! is lengthened by up to half again by jitter, so that the operations one fault ended together are not submitted again together. A fault every host

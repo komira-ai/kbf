@@ -80,9 +80,11 @@ action cannot ask for it: both are refused as the caller's. This is the only pro
 reads to size the job; the others about a lease, a booking or a GPU (`gpu`, `kbf-book-cpus`,
 `kbf-book-mem-gib`) are not read.
 
-A job that ends because it passed its memory limit is submitted again as the next attempt, at
-most twice, and then answered `FAILED_PRECONDITION` (out of memory, reason `ACTION_OUT_OF_MEMORY`);
-there is no ladder of sizes and kbf remembers no size for the action.
+A job that ends because it passed its memory limit is run again by the job service itself, with a
+larger booking; once the job service gives up, kbf answers `FAILED_PRECONDITION` (out of memory,
+reason `ACTION_OUT_OF_MEMORY`) at once, without submitting it again. A job whose host ran out of
+memory is placed again by the job service too, and once it gives up kbf answers `UNAVAILABLE`
+naming the host, at once. kbf keeps no ladder of sizes and remembers no size for the action.
 
 ## macOS
 
