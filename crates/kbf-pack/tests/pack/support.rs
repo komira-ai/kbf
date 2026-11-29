@@ -1,11 +1,13 @@
 //! Fixtures: an object store and a pack index that fail when told to, and record what they
 //! are asked.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use futures::channel::oneshot;
 use kbf_objstore::{
     ByteRange, Capabilities, KeyPrefix, ListPage, ListToken, MemoryStore, ObjectKey, ObjectStore,
     ObjectStoreError, PageSize,
@@ -51,6 +53,13 @@ fn entries<T: Clone>(log: &Mutex<Vec<T>>) -> Vec<T> {
     log.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// A read held until the test lets it go ([`FaultyStore::hold_read_of`]).
+struct Hold {
+    key: String,
+    began: oneshot::Sender<()>,
+    go: oneshot::Receiver<()>,
+}
+
 /// A memory object store with create-only writes, whose calls fail when armed to and whose
 /// reads are logged.
 pub struct FaultyStore {
@@ -73,6 +82,11 @@ pub struct FaultyStore {
     time_out_lens: AtomicU32,
     lose_lens: AtomicU32,
     vanishing: Mutex<Option<String>>,
+    /// Keys whose next reads are refused: each with how many are left and the status they are
+    /// answered.
+    refused: Mutex<BTreeMap<String, (u32, u16)>>,
+    /// A key whose next read says it began and waits to be let go.
+    hold: Mutex<Option<Hold>>,
     ranges: Mutex<Vec<(String, u64, u64)>>,
     lens: Mutex<Vec<String>>,
 }
@@ -111,6 +125,8 @@ impl FaultyStore {
             time_out_lens: AtomicU32::new(0),
             lose_lens: AtomicU32::new(0),
             vanishing: Mutex::new(None),
+            refused: Mutex::new(BTreeMap::new()),
+            hold: Mutex::new(None),
             ranges: Mutex::new(Vec::new()),
             lens: Mutex::new(Vec::new()),
         }
@@ -131,6 +147,69 @@ impl FaultyStore {
     /// The next `n` questions of an object's length fail.
     pub fn fail_lens(&self, n: u32) {
         self.fail_lens.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` reads of `key` answer 503 `SlowDown` (`u32::MAX`: every read), before any
+    /// other fault is looked at, while the store keeps the object and answers its length: a
+    /// store that keeps an object's entry and has lost the bytes under it. Each key armed so is
+    /// refused on its own; arming a key again replaces what was left of it.
+    pub fn refuse_reads_of(&self, key: &str, n: u32) {
+        self.refuse_reads_with(key, n, 503);
+    }
+
+    /// As [`FaultyStore::refuse_reads_of`], answered `status` (`SlowDown` for a 503,
+    /// `AccessDenied` for any other).
+    pub fn refuse_reads_with(&self, key: &str, n: u32, status: u16) {
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.insert(key.to_owned(), (n, status));
+    }
+
+    /// The refusal of a read of `key` now, if one is armed; counts it down.
+    fn refusal(&self, key: &str) -> Option<ObjectStoreError> {
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let (left, status) = refused.get_mut(key).filter(|(left, _)| *left > 0)?;
+        if *left != u32::MAX {
+            *left -= 1;
+        }
+        let code = if *status == 503 {
+            "SlowDown"
+        } else {
+            "AccessDenied"
+        };
+        Some(ObjectStoreError::Service {
+            status: *status,
+            code: code.to_owned(),
+            message: "injected".to_owned(),
+        })
+    }
+
+    /// The next read of `key`, once logged, sends on the first channel returned and waits, before
+    /// any fault, until the second sends: the test sees the read in flight and lets it go.
+    pub fn hold_read_of(&self, key: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (began, begun) = oneshot::channel();
+        let (release, go) = oneshot::channel();
+        let hold = Hold {
+            key: key.to_owned(),
+            began,
+            go,
+        };
+        *self.hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+        (begun, release)
+    }
+
+    /// Waits, if the next read of `key` was held, until the test lets it go.
+    async fn wait_if_held(&self, key: &str) {
+        let held = {
+            let mut hold = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+            match hold.as_ref() {
+                Some(armed) if armed.key == key => hold.take(),
+                _ => None,
+            }
+        };
+        if let Some(Hold { began, go, .. }) = held {
+            began.send(()).expect("the test listens");
+            go.await.expect("the test lets the read go");
+        }
     }
 
     /// The next `n` reads have their connection reset.
@@ -280,6 +359,10 @@ impl ObjectStore for FaultyStore {
     ) -> Result<Bytes, ObjectStoreError> {
         let asked = (key.to_string(), range.offset(), range.size());
         note(&self.ranges, asked);
+        self.wait_if_held(key.as_str()).await;
+        if let Some(refusal) = self.refusal(key.as_str()) {
+            return Err(refusal);
+        }
         let passes = fires(&self.pass_gets);
         if !passes && fires(&self.fail_gets) {
             return Err(injected());

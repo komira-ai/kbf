@@ -15,11 +15,13 @@ use kbf_objstore::{BodyStream, ByteRange, ObjectKey, ObjectStore, ObjectStoreErr
 use kbf_pack::{
     Blob, FRONTEND_PACK_BYTES, Fetch, Loss, LossGuard, PackError, PackKeys, Packed, Packer,
     PackerConfig, ReadCache, ReadError, ReadTimes, Reader, ReaderConfig, check_create_only,
+    is_unreadable,
 };
 use kbf_pack_index::{BlobDigest, Location, MAX_BATCH, PackIndex, PackIndexError};
 use kbf_types::{Digest, DigestFunction};
 use tonic::Status;
 
+use super::large::is_absent;
 use super::metrics::PackMetrics;
 use super::room::{Budget, DEFAULT_INFLIGHT_BYTES, Room};
 use super::uploaded::maybe_directories;
@@ -515,6 +517,32 @@ impl Packs {
         loss
     }
 
+    /// A reader of the object `key` was refused its bytes `range` with a server error, once the
+    /// retries were spent ([`is_unreadable`]): a store can keep an object's entry and lose the
+    /// bytes under it. It goes to the packs' [`LossGuard`] as a refusal of the bytes up to the
+    /// range's end ([`LossGuard::refused`]), and the second look, when its time comes, reads the
+    /// range again: bytes
+    /// given are held; the store answering that it does not have them, or failing them again
+    /// while it answers the object's length, confirms the loss. Returns what it came to; a
+    /// forget is counted in [`PackMetrics::lost_forgotten`].
+    pub(crate) async fn unreadable(&self, key: &ObjectKey, range: ByteRange) -> Loss {
+        let end = range.offset().saturating_add(range.size());
+        let look = || async move {
+            match self.store.read_range(key, range).await {
+                Ok(bytes) => Ok(Some(range.offset().saturating_add(bytes.len() as u64))),
+                Err(error) if is_absent(&error) => Ok(None),
+                Err(error) if is_unreadable(&error) => self.store.len(key).await.map(|_| None),
+                Err(error) => Err(error),
+            }
+        };
+        let loss = self
+            .loss
+            .refused(&self.index, key.as_str(), end, look)
+            .await;
+        self.metrics.lost_forgotten.add(u64::from(loss.forgotten()));
+        loss
+    }
+
     /// Asks the store for the length of the pack `key` (a HEAD), and when it does not have it,
     /// or has it shorter than `end` bytes, takes that for an absence ([`Packs::absent`]), the
     /// length asked serving as the second look when its time has come. Returns whether the
@@ -746,6 +774,16 @@ impl Packs {
                 );
                 let message = format!("blob {digest} is in a pack as other bytes than its digest");
                 Err(Status::unavailable(message))
+            }
+            Fetch::Unreadable(error) => {
+                // This blob's pack only: the other blobs of the read were answered. A pack
+                // whose bytes the store keeps failing is forgotten once the guard confirms it,
+                // and the blob is then a miss (`Fetch::Lost`, above).
+                self.metrics.read_errors.add(1);
+                tracing::warn!(%digest, %error, "a pack could not be read");
+                Err(Status::unavailable(format!(
+                    "reading blob {digest} from packs: {error}"
+                )))
             }
         }
     }
