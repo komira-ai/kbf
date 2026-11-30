@@ -163,7 +163,7 @@ pub use self::janitor::{Janitor, JanitorFlagError, JanitorFlags, JanitorMetrics}
 pub use self::job_read::{JobReadError, JobReadFlags, JobTls};
 pub use self::list_sweep::ListSweepFlags;
 use self::list_sweep::{ListSweep, ListSweepMetrics};
-pub use self::pack_flags::{PackFlagError, PackFlags};
+pub use self::pack_flags::{PackFlagError, PackFlags, WarmFlags};
 pub use self::task_flags::{PutDirFlags, TaskFlagError};
 use crate::closes::{CloseMetrics, ClosesLayer};
 use crate::drain::Drain;

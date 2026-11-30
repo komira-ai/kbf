@@ -77,6 +77,7 @@ pub fn command() -> Command {
     .args(state_wait::args())
     .args(pack_flags::args())
     .args(pack_flags::retry::args())
+    .args(pack_flags::warm::args())
     .args(start_wait::args())
     .args(job_read::args())
     .args(task_flags::args())

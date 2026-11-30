@@ -240,6 +240,9 @@ const GROUPS: &[(&str, &[&str])] = &[
             "pack-store-writes",
             "pack-upload-idle-timeout",
             "pack-writer",
+            // The build nodes asked for each L2 sidecar the packs' sidecars write.
+            "sidecar-warm-credentials-file",
+            "sidecar-warm-endpoint",
         ],
     ),
     (
