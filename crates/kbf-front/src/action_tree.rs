@@ -95,6 +95,8 @@ mod places;
 mod retry;
 mod sidecar;
 #[cfg(test)]
+mod sidecar_single_tests;
+#[cfg(test)]
 mod sidecar_tests;
 mod tstree;
 #[cfg(test)]

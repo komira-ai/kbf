@@ -1,16 +1,24 @@
 //! The fill: a tree list dual emission left with no L2 sidecar gets one soon after its write.
 //!
-//! Dual emission ([`Sidecars::emit`]) writes a list's sidecar from recorded cells only, and reads
-//! no object, so that the list's write waits for no read. A list naming an object whose cells no
-//! writer recorded (the base tree's objects before they were, a large blob a client uploaded, a
-//! whole object a tree found in the store, a pack written before cells were recorded or adopted)
-//! is recorded unlisted and, with fills ([`Sidecars::with_fills`]), queued here. One task per
-//! [`Sidecars`] (and its clones) runs the miss path's backfill ([`Sidecars::backfill`], whose
-//! failure is counted here and not in `kbf_l2_sidecars_total`) on the queued lists, one at a time
-//! in the order they were queued: each object a list names that has no cells is read once and
-//! its cells recorded, the sidecar is written and the tree's unlisted row dropped. Since cells
-//! are recorded by object, not by list, the next list naming the same objects gets its sidecar
-//! at its write, and reads nothing.
+//! Dual emission ([`Sidecars::emit`]) writes a list's sidecar from recorded cells, and the cells
+//! a whole object of at most one cell (1 MiB) has by its key, and reads no object, so that the
+//! list's write waits for no read. A list naming another object whose cells no writer recorded
+//! (a whole object over 1 MiB that a client uploaded or a tree found in the store, the base
+//! tree's objects before they were recorded, a pack written before cells were recorded or
+//! adopted) is recorded unlisted and, with fills ([`Sidecars::with_fills`]), queued here. One
+//! task per [`Sidecars`] (and its clones) runs the miss path's backfill ([`Sidecars::backfill`],
+//! whose failure is counted here and not in `kbf_l2_sidecars_total`) on the queued lists, one at
+//! a time in the order they were queued, with the cells of a whole object of one cell derived as
+//! dual emission derives them: each other object a list names that has no cells is read once
+//! and its cells recorded, the sidecar is written and the tree's unlisted row dropped. Since
+//! cells are recorded by object, not by list, the next list naming the same objects gets its
+//! sidecar at its write, and reads nothing.
+//!
+//! So what a fill reads is bounded by the objects, not the lists: an object is read by a fill
+//! only while it has no recorded cells and is not a whole object of one cell, each such object
+//! once for the list being filled (its size, in [`super::sidecar::READ_WINDOW`] pieces, one in
+//! hand at a time), and never again once its cells are recorded. A list's fill reads at most the
+//! sum of the sizes of those of its objects; the queue holds at most its limit of list bytes.
 //!
 //! The queue holds the bytes of each list (a list is not read again from the store), each tree
 //! once, at most the limit [`Sidecars::with_fills`] was given in all: a list that would take it
@@ -27,7 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use bytes::Bytes;
 use tokio::sync::Notify;
 
-use super::sidecar::{SidecarError, Sidecars};
+use super::sidecar::{SidecarError, Sidecars, Single};
 
 /// The bytes of tree lists a frontend's fill queue holds at most ([`Sidecars::with_fills`]).
 pub const FILL_QUEUE_BYTES: u64 = 256 << 20;
@@ -154,7 +162,7 @@ impl Sidecars {
     /// One fill: the miss path's backfill of `v2`, counted by how it ended.
     async fn fill(&self, v2: &[u8]) {
         let fills = &self.counters.fills;
-        match self.backfill_counted(v2).await {
+        match self.backfill_counted(v2, Single::Derive).await {
             Ok(done) => {
                 fills.written.add(1);
                 tracing::debug!(?done, "a tree list's L2 sidecar was filled");
