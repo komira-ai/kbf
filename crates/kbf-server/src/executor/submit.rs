@@ -402,6 +402,8 @@ fn put_dir_spec(
         network: NetworkLevel::None.into(),
         ports: Vec::new(),
         host_ports: Vec::new(),
+        // The native options are a Mac job's only.
+        native: None,
         layers: vec![match job.form {
             InputTree::Manifests => job.roots.layer(job.tree),
             InputTree::Provider => provider_layer(job.tree),

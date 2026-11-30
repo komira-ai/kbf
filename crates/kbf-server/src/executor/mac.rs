@@ -341,6 +341,7 @@ pub(super) fn mac_spec(job: MacJob<'_>) -> JobSpec {
         network: NetworkLevel::None.into(),
         ports: Vec::new(),
         host_ports: Vec::new(),
+        native: None,
         layers: Vec::new(),
         mounts: vec![
             mount_at(tree_source(job.tree), TREE_TARGET, MountMode::ReadOnly),
