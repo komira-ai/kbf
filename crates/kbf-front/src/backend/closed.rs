@@ -81,14 +81,14 @@ pub(crate) async fn served(
         Ok((_, missing)) => missing,
         Err(StorageError::NotFound(digest)) => vec![digest],
         Err(StorageError::Invalid(why)) => {
-            tracing::warn!(result = %stored, %why, "a hit's output tree does not decode: a miss");
+            tracing::info!(result = %stored, %why, "a hit's result or output tree is malformed: a miss");
             Vec::new()
         }
         Err(other) => return Err(other),
     };
     packs.metrics().action_hits_unheld.add(1);
     if let Some(first) = lacked.first() {
-        tracing::warn!(
+        tracing::info!(
             result = %stored,
             count = lacked.len(),
             %first,

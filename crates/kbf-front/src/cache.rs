@@ -653,7 +653,7 @@ impl<M: MetaLog, O: ObjectStore> Cache<M, O> {
         let (result, objects, closure) = match answer {
             Ok(hit) => hit,
             Err(miss @ (Miss::Absent(_) | Miss::Unreachable(_))) => {
-                tracing::warn!(%action, ?miss, "an action-cache hit needs a blob not held: a miss");
+                tracing::info!(%action, ?miss, "an action-cache hit needs a blob not held: a miss");
                 return Ok(self.unheld());
             }
             Err(miss) => {
