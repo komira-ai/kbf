@@ -11,6 +11,7 @@ use super::tests::{Harness, RUN, built_class};
 use super::{Booking, FRONTEND_LABEL, INSTANCE_LABEL, Preparer, Settled, job_id, prepare};
 use crate::executor::metrics::Metrics;
 use crate::executor::out::provider_layer;
+use crate::executor::tests::ONE_ATTEMPT_ASKED;
 use crate::executor::traits::InputsError;
 use crate::executor::{
     ActionFacts, DEFAULT_MAC_OS_VERSION, Ingest, Ingested, InputTree, Inputs, MacPool, MintError,
@@ -181,7 +182,8 @@ const SHARE: Booking = Booking::Share;
 /// base tree's task tool as its program with the put-directory flags, the run's directory at
 /// `/out` read-write, no network, no file, no host port, the wall limit and the labels of any
 /// job, the size class included, and no CPU, memory or disk named (the service sizes it from
-/// the class); and that the key it keeps for the ingest is the directory.
+/// the class), one attempt asked of the service and no callback; and that the key it keeps for
+/// the ingest is the directory.
 #[tokio::test(start_paused = true)]
 async fn a_put_dir_job_is_the_tree_the_tool_and_the_dir_at_out() {
     let prepared = prepared(Some(Arc::new(Treed::linux())), SHARE)
@@ -214,6 +216,8 @@ async fn a_put_dir_job_is_the_tree_the_tool_and_the_dir_at_out() {
     assert_eq!(spec.labels["size-class"], "root.pkg.t.cc.build");
     assert_eq!(spec.labels["size-fallback"], "cc.build.kind");
     assert_eq!(spec.needs, Some(js_proto::v1::Needs::default()));
+    assert_eq!(spec.retry, ONE_ATTEMPT_ASKED);
+    assert_eq!(spec.callback, None);
 }
 
 /// Asserts that a whole-machine action is refused as the caller's before a key is minted: the

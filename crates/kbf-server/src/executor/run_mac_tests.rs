@@ -10,7 +10,7 @@ use kbf_job_client::fake::Machine;
 use tonic::Code;
 
 use super::*;
-use crate::executor::tests::{Caller, IMAGE, Rig, Setup};
+use crate::executor::tests::{Caller, IMAGE, ONE_ATTEMPT_ASKED, Rig, Setup};
 use crate::executor::{ActionFacts, MacPool, RejectReason, System};
 
 /// The macOS `kbf-task` bundle of a release, by its manifest digest.
@@ -231,4 +231,35 @@ async fn a_mac_jobs_pack_awaited_with_no_caller_is_not_cancelled() {
     let finished = rig.until_done(&kept).await;
     assert!(matches!(finished, Finished::Ran(_)), "{finished:?}");
     assert_eq!(rig.fake.jobs().len(), 1);
+}
+
+/// Asserts that a Mac operation's jobs, the first and kbf's rerun of it after its Mac was lost,
+/// each ask the job service for one attempt. Catches a Mac job that leaves the service to place
+/// it again under its own id, into the put directory it wrote.
+#[tokio::test(start_paused = true)]
+async fn every_mac_job_asks_the_service_for_one_attempt() {
+    let rig = rig(true).await;
+    let caller = rig.submit(1);
+    let lost = rig.submitted(&caller, 0).await;
+    assert!(rig.fake.place(&lost, "mac-1"), "{lost} is placed");
+    assert!(
+        rig.fake.starting(&lost) && rig.fake.run(&lost),
+        "{lost} runs"
+    );
+    assert!(rig.fake.lose(&lost));
+    ends_well(&rig, &caller, 1, "mac-1").await;
+
+    let finished = rig.until_done(&caller).await;
+    assert!(matches!(finished, Finished::Ran(_)), "{finished:?}");
+    let jobs = rig.fake.jobs();
+    assert_eq!(jobs.len(), 2);
+    for job in &jobs {
+        let spec = job.spec.as_ref().expect("the job's spec");
+        assert!(
+            crate::executor::mac::is_mac(Some(spec)),
+            "{} is a Mac job",
+            job.id
+        );
+        assert_eq!(spec.retry, ONE_ATTEMPT_ASKED, "{}", job.id);
+    }
 }

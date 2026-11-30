@@ -14,7 +14,7 @@ use tonic::Code;
 
 use super::*;
 use crate::executor::outcome::RESUBMITS;
-use crate::executor::tests::{Caller, Rig};
+use crate::executor::tests::{Caller, ONE_ATTEMPT_ASKED, Rig};
 
 /// The rig's poll, the executor's default.
 const POLL: Duration = Duration::from_millis(250);
@@ -310,4 +310,46 @@ async fn a_submit_the_service_will_not_serve_now_is_sent_again_under_its_id() {
     assert_eq!(rig.calls_of("SubmitJob"), codes.len() + 1);
     assert_eq!(rig.fake.jobs().len(), 1);
     assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
+}
+
+/// Asserts that every job of an operation asks the job service for one attempt: the first,
+/// which the service refuses for no capacity and kbf places again; that job, lost with its host,
+/// and the one failed to start, each of which kbf runs again under the next attempt's id; and
+/// the last, which runs the action. Catches a job of any attempt, a rerun's included, that
+/// leaves the service to place it again under its own id, into the put directory it wrote.
+#[tokio::test(start_paused = true)]
+async fn every_job_of_an_operation_asks_the_service_for_one_attempt() {
+    let rig = Rig::start().await;
+    let caller = rig.submit(1);
+    let refused = rig.submitted(&caller, 0).await;
+    assert!(
+        rig.fake
+            .fail_to_start(&refused, StartFailureCode::NoCapacity)
+    );
+    let lost = rig.submitted(&caller, 1).await;
+    rig.host_runs(&lost);
+    assert!(rig.fake.lose(&lost));
+    let unstarted = rig.submitted(&caller, 2).await;
+    assert!(
+        rig.fake
+            .fail_to_start(&unstarted, StartFailureCode::StartTimeout)
+    );
+    let last = rig.submitted(&caller, 3).await;
+    rig.host_finishes(&last, 0);
+
+    let finished = rig.until_done(&caller).await;
+    assert!(
+        matches!(finished, Finished::Ran(ref result) if result.exit_code == 0),
+        "{finished:?}"
+    );
+    let jobs = rig.fake.jobs();
+    let mut ids: Vec<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
+    ids.sort_unstable();
+    let mut want = [&refused, &lost, &unstarted, &last].map(String::as_str);
+    want.sort_unstable();
+    assert_eq!(ids, want);
+    for job in &jobs {
+        let spec = job.spec.as_ref().expect("the job's spec");
+        assert_eq!(spec.retry, ONE_ATTEMPT_ASKED, "{}", job.id);
+    }
 }
