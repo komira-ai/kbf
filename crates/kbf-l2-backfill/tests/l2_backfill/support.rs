@@ -1,7 +1,7 @@
 //! Fixtures: an in-memory store that counts its calls, a pack index that can be made to fail,
 //! the credentials file the tool reads, trees to backfill, and runs of the tool over them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use kbf_front::action_tree::Sleeper;
 use kbf_front::large_backfill::LargeStore;
 use kbf_l2_backfill::pace::Clock;
-use kbf_l2_backfill::store::Bucket;
+use kbf_l2_backfill::store::{Bucket, Lister, Listing, Stores};
 use kbf_l2_backfill::{Seams, main_with_seams};
 use kbf_objstore::{
     BodyStream, Capabilities, MemoryStore, ObjectKey, ObjectStore as _, ObjectStoreError,
@@ -100,6 +100,18 @@ pub struct Probe {
     pub lens: AtomicU64,
     pub reads: AtomicU64,
     pub puts: AtomicU64,
+    /// The listing calls.
+    pub pages: AtomicU64,
+    /// The length of each ranged read, in order.
+    pub read_sizes: Mutex<Vec<u64>>,
+    /// The prefixes whose listing fails.
+    pub fail_list: Mutex<BTreeSet<String>>,
+    /// The sizes the listing reports in place of the objects' own.
+    pub sizes: Mutex<BTreeMap<String, u64>>,
+    /// The keys whose 8-byte first read finds the object gone.
+    pub vanish_probe: Mutex<BTreeSet<String>>,
+    /// The keys whose longer reads find the object gone.
+    pub vanish_read: Mutex<BTreeSet<String>>,
     pub fail_len: Mutex<BTreeSet<String>>,
     pub fail_read: Mutex<BTreeSet<String>>,
     /// The clock a `len` call moves, and by how much: the work a tree costs.
@@ -115,6 +127,12 @@ impl Probe {
             lens: AtomicU64::new(0),
             reads: AtomicU64::new(0),
             puts: AtomicU64::new(0),
+            pages: AtomicU64::new(0),
+            read_sizes: Mutex::default(),
+            fail_list: Mutex::default(),
+            sizes: Mutex::default(),
+            vanish_probe: Mutex::default(),
+            vanish_read: Mutex::default(),
             fail_len: Mutex::default(),
             fail_read: Mutex::default(),
             work: Mutex::default(),
@@ -137,6 +155,14 @@ impl Probe {
     pub async fn holds(&self, key: &str) -> bool {
         let key = ObjectKey::new(key).expect("a key");
         self.objects.len(&key).await.expect("a len").is_some()
+    }
+
+    /// The bytes of the object `key`, read without counting the call.
+    pub async fn bytes(&self, key: &str) -> Vec<u8> {
+        let key = ObjectKey::new(key).expect("a key");
+        let len = self.inner.len(&key).await.expect("a len").expect("held");
+        let bytes = self.inner.read_range(&key, 0, len).await.expect("a read");
+        bytes.to_vec()
     }
 
     pub fn calls(&self) -> (u64, u64, u64) {
@@ -188,10 +214,44 @@ impl LargeStore for Probe {
         len: u64,
     ) -> BoxFuture<'a, Result<Bytes, ObjectStoreError>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        locked(&self.read_sizes).push(len);
         if locked(&self.fail_read).contains(key.as_str()) {
             return Box::pin(std::future::ready(Err(injected())));
         }
+        let gone = if len == 8 {
+            &self.vanish_probe
+        } else {
+            &self.vanish_read
+        };
+        if locked(gone).contains(key.as_str()) {
+            let missing = ObjectStoreError::NotFound(key.clone());
+            return Box::pin(std::future::ready(Err(missing)));
+        }
         self.inner.read_range(key, offset, len)
+    }
+}
+
+impl Lister for Probe {
+    fn page<'a>(
+        &'a self,
+        prefix: &'a str,
+        after: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Listing, ObjectStoreError>> {
+        self.pages.fetch_add(1, Ordering::SeqCst);
+        if locked(&self.fail_list).contains(prefix) {
+            return Box::pin(std::future::ready(Err(injected())));
+        }
+        let sizes = locked(&self.sizes).clone();
+        let inner = self.inner.page(prefix, after);
+        Box::pin(async move {
+            let mut listing = inner.await?;
+            for object in &mut listing.objects {
+                if let Some(size) = sizes.get(object.key.as_str()) {
+                    object.size = *size;
+                }
+            }
+            Ok(listing)
+        })
     }
 }
 
@@ -380,6 +440,21 @@ impl World {
         }
     }
 
+    /// Puts the object `key` in the store.
+    pub fn put(&self, key: &str, bytes: &[u8]) {
+        self.runtime.block_on(self.store.put(key, bytes));
+    }
+
+    /// Deletes the object `key`.
+    pub fn delete(&self, key: &str) {
+        self.runtime.block_on(self.store.delete(key));
+    }
+
+    /// Whether the store holds the object `key`.
+    pub fn holds(&self, key: &str) -> bool {
+        self.runtime.block_on(self.store.holds(key))
+    }
+
     /// The unlisted trees the index holds.
     pub fn unlisted(&self) -> Vec<[u8; 32]> {
         let page = self.index.unlisted(EVER, None, 1000).expect("unlisted");
@@ -418,7 +493,10 @@ impl World {
         let seed = self.seed;
         Seams {
             open_index: Box::new(move |_| Ok(index.clone())),
-            open_store: Box::new(move |_| store.clone()),
+            open_store: Box::new(move |_| Stores {
+                store: store.clone(),
+                lister: store.clone(),
+            }),
             clock: self.clock.clone(),
             sleeper: self.naps.clone(),
             seed: Box::new(move || seed),

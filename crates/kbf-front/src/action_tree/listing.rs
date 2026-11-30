@@ -30,10 +30,14 @@
 //! since they read and write nothing the list needs, and the sidecar's write (or the tree's
 //! unlisted row) follows the list's, so no sidecar names a list the store does not have. A list
 //! whose write fails fails the tree, and what its sidecar read is dropped; a sidecar that fails
-//! never fails the list. The miss path's backfill ([`ListingWrite::republish`]) reads objects
-//! and records cells, and runs after the list's write. A list left unlisted is queued for the
-//! sidecars' fill, when they fill ([`Sidecars::with_fills`]), which writes its sidecar after the
-//! list's write has returned.
+//! never fails the list. A list naming an object with no recorded cells (a job's output, a
+//! whole object over 1 MiB no writer hashed) has those objects read once and their cells
+//! recorded after the list's write, and its sidecar written from them, before the list is
+//! returned: a job is handed only lists whose sidecar is stored, unless the sidecar could not be
+//! written. The miss path's backfill ([`ListingWrite::republish`]) reads objects and records
+//! cells too, and runs after the list's write. A list whose sidecar was still not written is
+//! recorded unlisted and queued for the sidecars' fill, when they fill
+//! ([`Sidecars::with_fills`]), which writes its sidecar after the list's write has returned.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -407,8 +411,9 @@ fn untimed(_: WriteTimed) {}
 
 /// Writes the L2 sidecar of the list `bytes` stored at `key`: from the cells `staged` found
 /// beside the list's write (recorded cells, and those the list gives of its whole objects of at
-/// most one cell), or, on the miss path (no `staged`), reading each object that has none recorded
-/// once. A failure is logged and never fails the list: old readers read
+/// most one cell) and, for an object with none, its cells read once now; or, on the miss path
+/// (no `staged`), reading each object that has none recorded once. A failure is logged and never
+/// fails the list: old readers read
 /// the list, and a new reader's refusal of a tree with no sidecar takes the executor's miss path.
 async fn sidecar(
     sidecars: &Sidecars,
