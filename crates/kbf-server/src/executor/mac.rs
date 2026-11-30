@@ -16,6 +16,16 @@
 //! is refused as the caller's, naming both ([`check_version`]). A Linux action's `os_version` is
 //! not read.
 //!
+//! Two more are read for a Mac only, each asking the job service for something the agent's
+//! sandbox otherwise denies the job ([`MacOptions`]): `kbf-network=loopback`, Unix sockets below
+//! the job's own run directory beside the loopback TCP and UDP every Mac job has, and
+//! `kbf-mount=local`, mounts at a directory below it (an NFS export served on the Mac's loopback,
+//! a disk image). Each is sent as the job's `native` options; absent, the job is sent as before.
+//! `kbf-network=allow` is accepted and sends nothing: the agent's sandbox is not lifted on a Mac.
+//! Any other value of either, and either given twice (in any spellings of the name), is refused
+//! as the caller's, naming it. A Linux action's are not read here (`kbf-task` reads its
+//! `kbf-network`).
+//!
 //! Nothing else of the platform is read for a Mac. An `xcode` property, like every property,
 //! is part of the action digest, so actions that differ by it are cached apart; it is not
 //! checked, not required and not sent to the job service. Like every capability key it is read
@@ -51,6 +61,7 @@
 //!   runs a macOS job that names an image natively), no Xcode, no least version, no CPU and no
 //!   memory (the job service sizes it from its class's history), no network, no file and no
 //!   secret ([`mac_constraints`]).
+//! - The native options the action asked for ([`MacOptions`]), or none.
 //! - A wall limit of the action's timeout plus the run margin (`--executor-run-margin-secs`), 3300 s
 //!   with the defaults, as a Linux job's.
 //!
@@ -72,10 +83,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use js_proto::v1::{
-    Constraints, ExecMode, Isolation, JobSpec, Mount, MountMode, MountPropagation, Needs,
-    NetworkLevel, ProviderSource, mount,
+    Constraints, ExecMode, Isolation, JobSpec, Mount, MountMode, MountPropagation, NativeOptions,
+    Needs, NetworkLevel, ProviderSource, mount,
 };
-use kbf_proto::reapi::{Digest, Platform};
+use kbf_proto::reapi::{Digest, Platform, platform::Property};
 
 use crate::executor::out::{PROVIDER, PutDirRoots};
 use crate::executor::submit::ONE_ATTEMPT;
@@ -112,20 +123,101 @@ pub enum System {
     Macos {
         /// The least major version the action takes.
         os_version: Option<u32>,
+        /// What the job may do beyond what every Mac job may.
+        options: MacOptions,
     },
+}
+
+/// What a Mac action asks the job service for beyond what every Mac job may do, each off unless
+/// its platform property names it. Sent as the job's `native` options ([`MacOptions::native`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MacOptions {
+    /// `kbf-network=loopback`: binding and connecting Unix sockets below the job's own run
+    /// directory, beside the loopback TCP and UDP every Mac job has.
+    pub unix_sockets: bool,
+    /// `kbf-mount=local`: mounting a file system (an NFS export served on the Mac's loopback, a
+    /// disk image) at a directory below the job's own run directory.
+    pub local_mounts: bool,
+}
+
+impl MacOptions {
+    /// The job's `native` options: `None` when the action asked for neither, so such a job is
+    /// sent exactly as before the options existed.
+    #[must_use]
+    pub fn native(self) -> Option<NativeOptions> {
+        (self != Self::default()).then_some(NativeOptions {
+            unix_sockets: self.unix_sockets,
+            local_mounts: self.local_mounts,
+        })
+    }
+
+    /// The options `properties` ask for: `kbf-network` `loopback` (or `allow`, which asks for
+    /// nothing here) and `kbf-mount` `local`, each name in any case.
+    fn of(properties: &[Property]) -> Result<Self, String> {
+        let network = one_value(properties, NETWORK, &[LOOPBACK, ALLOW])?;
+        let mount = one_value(properties, MOUNT, &[LOCAL])?;
+        Ok(Self {
+            unix_sockets: network == Some(LOOPBACK),
+            local_mounts: mount == Some(LOCAL),
+        })
+    }
+}
+
+/// The value of the property `name` (in any case) among `properties`, one of `values`, or
+/// `None` when it is absent.
+fn one_value<'v>(
+    properties: &[Property],
+    name: &str,
+    values: &[&'v str],
+) -> Result<Option<&'v str>, String> {
+    let mut named = properties
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case(name));
+    let Some(property) = named.next() else {
+        return Ok(None);
+    };
+    if named.next().is_some() {
+        return Err(format!(
+            "the Mac action names the platform property {name} more than once"
+        ));
+    }
+    let value = property.value.as_str();
+    match values.iter().find(|v| **v == value) {
+        Some(known) => Ok(Some(*known)),
+        None => Err(format!(
+            "the Mac action's platform property {name}={value:?} is not one of {values:?}"
+        )),
+    }
 }
 
 /// The platform property of the least system version.
 const OS_VERSION: &str = "os_version";
 
+/// The platform property of the network a Command may use; `kbf-task` reads it too.
+const NETWORK: &str = "kbf-network";
+
+/// The value of [`NETWORK`] that asks for Unix sockets below the job's run directory.
+const LOOPBACK: &str = "loopback";
+
+/// The value of [`NETWORK`] that `kbf-task` reads as the network; it asks a Mac job for nothing.
+const ALLOW: &str = "allow";
+
+/// The platform property of what a job may mount.
+const MOUNT: &str = "kbf-mount";
+
+/// The value of [`MOUNT`] that asks for mounts below the job's run directory.
+const LOCAL: &str = "local";
+
 impl System {
     /// The system `platform` (the Action's, or else the Command's) asks for: macOS when it names
-    /// `os=macos`, with its `os_version`, else Linux. No other property is read for a Mac.
+    /// `os=macos`, with its `os_version` and its [`MacOptions`], else Linux. No other property is
+    /// read for a Mac.
     ///
     /// # Errors
     /// A platform that does not parse (a capability key such as `xcode` given twice, in any two
-    /// spellings, or empty among them), or an `os_version` of a Mac action that is not a
-    /// version (`<major>[.<minor>[.<patch>]]`, digits).
+    /// spellings, or empty among them), an `os_version` of a Mac action that is not a version
+    /// (`<major>[.<minor>[.<patch>]]`, digits), or a Mac action's `kbf-network` or `kbf-mount`
+    /// of a value it does not take or given twice.
     pub fn of(platform: Option<&Platform>) -> Result<Self, String> {
         let properties = platform.map_or(&[][..], |p| p.properties.as_slice());
         let pairs = properties
@@ -139,7 +231,11 @@ impl System {
             .iter()
             .find(|p| p.name.eq_ignore_ascii_case(OS_VERSION));
         let os_version = named.map(|p| major(&p.value)).transpose()?;
-        Ok(Self::Macos { os_version })
+        let options = MacOptions::of(properties)?;
+        Ok(Self::Macos {
+            os_version,
+            options,
+        })
     }
 }
 
@@ -321,11 +417,13 @@ pub(super) struct MacJob<'a> {
     pub(super) labels: BTreeMap<String, String>,
     /// The key the job's usage history is kept under (`SizeClass::history_key`); empty for none.
     pub(super) history_key: String,
+    /// What the action asked for beyond what every Mac job may do.
+    pub(super) options: MacOptions,
 }
 
 /// The Mac job of `job`: the pool's task bundle, whose entrypoint runs, the tree (from
-/// tierstore's provider) and the put target mounted under `/work`, no layer, no network, of
-/// any Mac of the job service.
+/// tierstore's provider) and the put target mounted under `/work`, no layer, no network beyond
+/// loopback, the native options the action asked for, of any Mac of the job service.
 pub(super) fn mac_spec(job: MacJob<'_>) -> JobSpec {
     JobSpec {
         job_id: job.job_id,
@@ -337,11 +435,12 @@ pub(super) fn mac_spec(job: MacJob<'_>) -> JobSpec {
         needs: Some(job.needs),
         constraints: Some(mac_constraints()),
         wall_limit_seconds: Some(job.wall_seconds),
-        // The inputs are the tree and the output the agent commits: the job reaches nothing.
+        // The inputs are the tree and the output the agent commits: the job reaches nothing
+        // beyond the Mac's loopback, and Unix sockets below its directory when it asked.
         network: NetworkLevel::None.into(),
         ports: Vec::new(),
         host_ports: Vec::new(),
-        native: None,
+        native: job.options.native(),
         layers: Vec::new(),
         mounts: vec![
             mount_at(tree_source(job.tree), TREE_TARGET, MountMode::ReadOnly),

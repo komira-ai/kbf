@@ -11,7 +11,7 @@ use tonic::Code;
 
 use super::*;
 use crate::executor::tests::{Caller, IMAGE, ONE_ATTEMPT_ASKED, Rig, Setup};
-use crate::executor::{ActionFacts, MacPool, RejectReason, System};
+use crate::executor::{ActionFacts, MacOptions, MacPool, RejectReason, System};
 
 /// The macOS `kbf-task` bundle of a release, by its manifest digest.
 const BUNDLE: &str =
@@ -56,7 +56,10 @@ async fn rig_over(mac: bool, setup: Setup) -> Rig {
         *facts = Ok(ActionFacts {
             image: IMAGE.to_owned(),
             timeout: Some(Duration::from_secs(60)),
-            system: System::Macos { os_version: None },
+            system: System::Macos {
+                os_version: None,
+                options: MacOptions::default(),
+            },
             size_class: crate::executor::size_class::SizeClass::of_action(&shape),
         });
     }

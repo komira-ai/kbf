@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use js_proto::v1::{
-    Constraints, ExecMode, Isolation, JobSpec, MountMode, MountPropagation, ProviderSource, mount,
+    Constraints, ExecMode, Isolation, JobSpec, MountMode, MountPropagation, NativeOptions,
+    ProviderSource, mount,
 };
 use kbf_proto::reapi::{Digest, Platform, platform::Property};
 use kbf_types::OperationId;
 
 use super::{
-    DEFAULT_MAC_OS_VERSION, MAC_ARCH, MAC_OS, MAC_OUT_TARGET, MacPool, MacPoolError, RunId, System,
-    TREE_TARGET, check_version, mac_argv, mac_constraints,
+    DEFAULT_MAC_OS_VERSION, MAC_ARCH, MAC_OS, MAC_OUT_TARGET, MacOptions, MacPool, MacPoolError,
+    RunId, System, TREE_TARGET, check_version, mac_argv, mac_constraints,
 };
 use crate::executor::PutDirRoots;
 
@@ -45,7 +46,10 @@ fn pool() -> MacPool {
 /// Linux.
 #[test]
 fn an_action_asks_for_a_mac_as_kbf_caps_reads_its_platform() {
-    let mac = System::Macos { os_version: None };
+    let mac = System::Macos {
+        os_version: None,
+        options: MacOptions::default(),
+    };
     for spelling in [
         &[("OSFamily", "macos")][..],
         &[("OSFamily", "Darwin")],
@@ -76,6 +80,7 @@ fn a_mac_actions_os_version_is_its_least_major_version() {
             of(&[("OSFamily", "macos"), ("os_version", value)]),
             Ok(System::Macos {
                 os_version: Some(major),
+                options: MacOptions::default(),
             }),
             "{value}"
         );
@@ -84,6 +89,7 @@ fn a_mac_actions_os_version_is_its_least_major_version() {
         of(&[("OSFamily", "macos"), ("OS_Version", "27")]),
         Ok(System::Macos {
             os_version: Some(27),
+            options: MacOptions::default(),
         })
     );
     assert_eq!(
@@ -125,7 +131,12 @@ fn a_mac_actions_os_version_is_its_least_major_version() {
 /// carries it to the job.
 #[test]
 fn a_mac_actions_xcode_is_not_read_whatever_its_value() {
-    let mac = |os_version| Ok(System::Macos { os_version });
+    let mac = |os_version| {
+        Ok(System::Macos {
+            os_version,
+            options: MacOptions::default(),
+        })
+    };
     let long = "a".repeat(33);
     for name in ["xcode", "XCODE", "Xcode"] {
         for value in [
@@ -361,4 +372,151 @@ fn a_job_is_a_macs_when_it_asks_for_macos() {
     assert!(!super::is_mac(Some(&linux)));
     assert!(!super::is_mac(Some(&JobSpec::default())));
     assert!(!super::is_mac(None));
+}
+
+/// A Mac of no least version that asks for `options`.
+fn mac_asking(options: MacOptions) -> Result<System, String> {
+    Ok(System::Macos {
+        os_version: None,
+        options,
+    })
+}
+
+/// `OSFamily=macos` with `more` after it.
+fn mac_and(more: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    [("OSFamily", "macos")]
+        .iter()
+        .chain(more)
+        .copied()
+        .collect()
+}
+
+/// Asserts what a Mac action's `kbf-network` and `kbf-mount` ask for, under any case of the
+/// name: `kbf-network=loopback` Unix sockets, `kbf-mount=local` mounts, both together, and
+/// neither when the properties are absent or `kbf-network=allow` (which `kbf-task` reads, and
+/// which does not lift the agent's sandbox), beside an `os_version` or not. Catches a property
+/// that is not read, read only in one spelling of its name, or read as the other.
+#[test]
+fn a_mac_actions_loopback_and_local_mounts_are_read_in_any_case_of_the_name() {
+    let unix = MacOptions {
+        unix_sockets: true,
+        local_mounts: false,
+    };
+    let mounts = MacOptions {
+        unix_sockets: false,
+        local_mounts: true,
+    };
+    let both = MacOptions {
+        unix_sockets: true,
+        local_mounts: true,
+    };
+    let none = MacOptions::default();
+    for (more, want) in [
+        (&[][..], none),
+        (&[("kbf-network", "allow")], none),
+        (&[("kbf-network", "loopback")], unix),
+        (&[("KBF-Network", "loopback")], unix),
+        (&[("kbf-mount", "local")], mounts),
+        (&[("Kbf-MOUNT", "local")], mounts),
+        (&[("kbf-network", "allow"), ("kbf-mount", "local")], mounts),
+        (&[("kbf-network", "loopback"), ("kbf-mount", "local")], both),
+    ] {
+        assert_eq!(of(&mac_and(more)), mac_asking(want), "{more:?}");
+    }
+    assert_eq!(
+        of(&mac_and(&[("os_version", "26"), ("kbf-mount", "local")])),
+        Ok(System::Macos {
+            os_version: Some(26),
+            options: mounts,
+        })
+    );
+}
+
+/// Asserts that a Mac action's `kbf-network` or `kbf-mount` of a value it does not take (another
+/// case of a known one, an empty one, the other property's value, the file system's name) is
+/// refused naming the property, the value and the values taken; and that either given twice, in
+/// one spelling or two, is refused naming it. Catches an unknown value read as absent, which
+/// would run the job without what it asked for.
+#[test]
+fn a_mac_actions_unknown_or_repeated_loopback_or_mount_is_refused_naming_it() {
+    let network = |value: &str| {
+        format!(
+            "the Mac action's platform property kbf-network={value:?} is not one of \
+             [\"loopback\", \"allow\"]"
+        )
+    };
+    let mount = |value: &str| {
+        format!("the Mac action's platform property kbf-mount={value:?} is not one of [\"local\"]")
+    };
+    for (more, why) in [
+        (("kbf-network", "Loopback"), network("Loopback")),
+        (("kbf-network", ""), network("")),
+        (("kbf-network", "on"), network("on")),
+        (("kbf-network", "local"), network("local")),
+        (("kbf-mount", "LOCAL"), mount("LOCAL")),
+        (("kbf-mount", ""), mount("")),
+        (("kbf-mount", "nfs"), mount("nfs")),
+        (("kbf-mount", "loopback"), mount("loopback")),
+    ] {
+        assert_eq!(of(&mac_and(&[more])), Err(why), "{more:?}");
+    }
+    for (twice, name) in [
+        (
+            &[("kbf-network", "loopback"), ("kbf-network", "loopback")][..],
+            "kbf-network",
+        ),
+        (
+            &[("kbf-network", "allow"), ("KBF-NETWORK", "loopback")],
+            "kbf-network",
+        ),
+        (
+            &[("kbf-mount", "local"), ("Kbf-Mount", "local")],
+            "kbf-mount",
+        ),
+    ] {
+        assert_eq!(
+            of(&mac_and(twice)),
+            Err(format!(
+                "the Mac action names the platform property {name} more than once"
+            )),
+            "{twice:?}"
+        );
+    }
+}
+
+/// Asserts that a Linux action's `kbf-network` and `kbf-mount` are not read by the frontend,
+/// whatever their values and however often they are given: the action is Linux, and `kbf-task`
+/// reads its `kbf-network` in the job. Catches the Mac reader refusing a Linux action.
+#[test]
+fn a_linux_actions_loopback_and_mount_are_not_read_here() {
+    for pairs in [
+        &[("kbf-network", "loopback")][..],
+        &[("kbf-network", "on")],
+        &[("kbf-mount", "nfs")],
+        &[("kbf-mount", "local"), ("kbf-mount", "local")],
+        &[("OSFamily", "linux"), ("kbf-network", "on")],
+    ] {
+        assert_eq!(of(pairs), Ok(System::Linux), "{pairs:?}");
+    }
+}
+
+/// Asserts the job's `native` options are each property's flag, and none at all when the action
+/// asked for neither, so such a job encodes exactly as before the options existed. Catches the
+/// two flags crossed, and an empty `native` sent for every Mac job.
+#[test]
+fn the_native_options_are_sent_only_when_one_is_asked_for() {
+    assert_eq!(MacOptions::default().native(), None);
+    for (unix_sockets, local_mounts) in [(true, false), (false, true), (true, true)] {
+        let options = MacOptions {
+            unix_sockets,
+            local_mounts,
+        };
+        assert_eq!(
+            options.native(),
+            Some(NativeOptions {
+                unix_sockets,
+                local_mounts,
+            })
+        );
+    }
 }

@@ -97,11 +97,14 @@ fails the connect.
 
 ## What a Mac action cannot do
 
-The sandbox denies every network operation, loopback TCP and Unix sockets included, and a
-process already under the sandbox cannot apply a sandbox profile of its own. So a test that
-binds a socket (update-register's), or runs a Command under `sandbox-exec` (kbf-task's), fails
-there, and stays on a hosted runner. There is no root, no GUI session, no device and no
-keychain.
+The sandbox denies every network operation but TCP and UDP on the Mac's loopback, every Unix
+socket and every mount, and a process already under the sandbox cannot apply a sandbox profile
+of its own. An action lifts two of those below its own run directory with a platform property
+(docs/platform-properties.md, "Unix sockets and mounts on a Mac"): `kbf-network=loopback`
+for Unix sockets, `kbf-mount=local` for a mount (an NFS export served on loopback, a disk
+image). A test that binds a Unix socket elsewhere, or runs a Command under `sandbox-exec`
+(kbf-task's), fails there, and stays on a hosted runner. There is no root, no GUI session, no
+device and no keychain.
 
 ## Missing
 
@@ -119,10 +122,9 @@ What keeps each macOS job of this repository that is not on the farm on a hosted
   reads `KBF_TEST_GH`, and the Command's environment is fixed. It needs an input of the run's
   own (a file the runner fetched, at a path of the input root) and a way to name it to the test.
 - **update-register's five Mac tests** (`macos-test`, `native-macos`): four bind or connect a
-  Unix socket, which the sandbox denies. A loopback-only level would not help: the job
-  service's loopback level allows TCP and UDP on `localhost` only, not Unix sockets. They need
-  a level that allows Unix sockets below the run's directory (a jobscheduler change), or stay
-  hosted.
+  Unix socket, which the sandbox denies unless the action names `kbf-network=loopback`, and
+  then only below the run's directory. Moving them needs the step that runs them on the farm to
+  send that property, and each of their sockets to be below the run's directory.
 - **kbf-task's tests** (`macos-test`, `ci.yml`'s `task-macos`): a run that is not a job
   (`run.job == None`) starts the Command under `sandbox-exec`, which a process already under
   the agent's sandbox cannot apply; the seatbelt tests also connect sockets, and one test binds
@@ -140,10 +142,6 @@ What keeps each macOS job of this repository that is not on the farm on a hosted
   is fixed (`RUSTFLAGS=-D warnings`, no `MACOSX_DEPLOYMENT_TARGET`), the checkout's path differs,
   the input root has no `.git`, so the farm's kbf names no commit (`kbf-server`'s build script
   reads it from git), and the seed job's files are signed ad hoc after the build.
-- A loopback-only network level for a Mac action: the job service has one for native bodies,
-  but no job level maps to it (its job levels are none, allow-list and open), and kbf sends
-  `none`. Mapping an action to it changes the job service's job levels, and it opens a channel
-  among the concurrent runs on one Mac and to the Mac's own loopback services.
 - Live output while the action runs (the REAPI has no log stream here).
 - Root-needing jobs: a macOS VM job (two per Mac under the licence); the agent has a VM backend
   that is off unless configured, and kbf has no path to it.
