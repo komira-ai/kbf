@@ -147,15 +147,16 @@ Runbook, in this order:
 ## The check before tierstore refuses a tree with no sidecar
 
 A node counts in `tierstore_l2_sidecar_missing_total` each `Prepare` of a tree whose sidecar it
-did not find; today it then places the tree from its list. Before tierstore refuses such a tree
-(`ListVersionUnsupported`, which the executor's miss path answers by writing the sidecar), the
-count must be zero on every node:
+did not find; today it then places the tree from its list. Tierstore may refuse such a tree
+(`ListVersionUnsupported`, which the executor's miss path answers by writing the sidecar) once:
 
 1. Every frontend runs the release that reads a list's cell-less objects at its write.
 2. An apply of the scan above has reported `written 0` and `failed 0`, and its `lost` lists are
    trees no host can place in any case.
-3. From then on, for 24 hours, `sum(increase(tierstore_l2_sidecar_missing_total[24h]))` over every
-   node is 0, and so is `sum(increase(kbf_l2_sidecar_missing_total[24h]))` over the frontends.
+
+There is no waiting period between these steps and the refusal. Afterwards,
+`increase(tierstore_l2_sidecar_missing_total[1h])` on every node and
+`increase(kbf_l2_sidecar_missing_total[1h])` on every frontend are expected to stay 0.
 
 A non-zero count names a list some writer handed out with no sidecar: run the scan's dry run
 again to find it (its id is in `cas/l/` with no `cas/l2/`).
