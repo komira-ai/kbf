@@ -405,9 +405,10 @@ impl TreeWriter {
 /// The timer of a write whose stages no one times.
 fn untimed(_: WriteTimed) {}
 
-/// Writes the L2 sidecar of the list `bytes` stored at `key`: from recorded cells only, as
-/// `staged` found them beside the list's write, or, on the miss path (no `staged`), reading each
-/// object that has none once. A failure is logged and never fails the list: old readers read
+/// Writes the L2 sidecar of the list `bytes` stored at `key`: from the cells `staged` found
+/// beside the list's write (recorded cells, and those the list gives of its whole objects of at
+/// most one cell), or, on the miss path (no `staged`), reading each object that has none recorded
+/// once. A failure is logged and never fails the list: old readers read
 /// the list, and a new reader's refusal of a tree with no sidecar takes the executor's miss path.
 async fn sidecar(
     sidecars: &Sidecars,

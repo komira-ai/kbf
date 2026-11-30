@@ -312,7 +312,8 @@ impl Sidecars {
     }
 
     /// Dual emission of the version 2 list `v2` (read back, as the writer stores it): writes its
-    /// sidecar from recorded cells only.
+    /// sidecar from recorded cells and the cells the list gives of its whole objects of at most
+    /// one cell ([`single_cells`]), and reads no object.
     ///
     /// # Errors
     /// [`SidecarError`]; nothing that fails here fails the list.
@@ -328,8 +329,9 @@ impl Sidecars {
     }
 
     /// What dual emission of `v2` reads, and nothing it writes: whether the sidecar is in the
-    /// store already (a HEAD) and, when it is not, the recorded cells of every object the list
-    /// names (the pack index's cells query). It may run while `v2` itself is being stored; what it
+    /// store already (a HEAD) and, when it is not, the cells of every object the list names: those
+    /// of a whole object of at most one cell from the list ([`single_cells`]), the others' from the
+    /// pack index's cells query. It may run while `v2` itself is being stored; what it
     /// found is written by [`Sidecars::emit_staged`] once `v2` is.
     ///
     /// # Errors
