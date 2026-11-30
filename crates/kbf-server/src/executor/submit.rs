@@ -36,12 +36,13 @@
 //! a whole machine or with no roots.
 //!
 //! Every job, Linux and Mac, asks the job service for one attempt ([`ONE_ATTEMPT`]): the service
-//! does not place it again after a lost host or a start failure, so the only reruns of such an
-//! ending are kbf's own, each a new job under the next attempt's id with a new put directory
-//! (`RESUBMITS` in `crate::executor::outcome`). A job service that requeues a job with no
-//! policy under the same id would otherwise run it again into the put directory it already
-//! wrote, up to its own bound for each of kbf's reruns. The memory endings the service runs
-//! again whatever the policy says are unchanged by it.
+//! starts no further attempt of it after a lost host or a start failure, so the only reruns of
+//! such an ending are kbf's own, each a new job under the next attempt's id with a new put
+//! directory (`RESUBMITS` in `crate::executor::outcome`). A job service that requeues a job
+//! with no policy under the same id would otherwise run it again into the put directory it
+//! already wrote, up to its own bound for each of kbf's reruns. Neither the placements the
+//! service makes again within the one attempt (a host's refusal such as no-capacity or
+//! host-held) nor the memory endings it runs again whatever the policy says are changed by it.
 //!
 //! A [`JobSpec`] is sent and kept, and never logged.
 

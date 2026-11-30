@@ -313,9 +313,9 @@ async fn a_submit_the_service_will_not_serve_now_is_sent_again_under_its_id() {
 }
 
 /// Asserts that every job of an operation asks the job service for one attempt: the first,
-/// which the service refuses for no capacity and kbf places again; that job, lost with its host,
-/// and the one failed to start, each of which kbf runs again under the next attempt's id; and
-/// the last, which runs the action. Catches a job of any attempt, a rerun's included, that
+/// which the service refuses for no capacity and kbf places again as the second; the second,
+/// lost with its host, and the third, failed to start with a start timeout, each of which kbf
+/// runs again under the next attempt's id; and the fourth, which runs the action. Catches a job of any attempt, a rerun's included, that
 /// leaves the service to place it again under its own id, into the put directory it wrote.
 #[tokio::test(start_paused = true)]
 async fn every_job_of_an_operation_asks_the_service_for_one_attempt() {

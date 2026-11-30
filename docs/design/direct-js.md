@@ -44,8 +44,9 @@ sequenceDiagram
   service sizes it from that class's history), `size-fallback` with its kind, what runs (whose history sizes it while the class
   has too few runs; jobscheduler's `docs/design/sizing.md`, section 7.8), `kbf-frontend` and `kbf-instance`. A platform that names `kbf-lease=whole_machine` gets a whole host.
   Every job, Linux and Mac, has the retry policy `max_attempts = 1` (`ONE_ATTEMPT` in `executor/submit.rs`): the job service
-  does not place it again under its id after a lost host or a start failure, which would run it into the put directory it
-  already wrote, and the reruns of such an ending are kbf's own (section 2).
+  starts no further attempt of it under its id after a lost host or a start failure, which would run it into the put directory
+  it already wrote, and the reruns of such an ending are kbf's own (section 2). The service's placements again within the one
+  attempt (a host's refusal such as no-capacity) and its memory reruns are unchanged.
 - **The id.** `k<first 8 hex of sha256(--executor-frontend-id)>-<operation>-<attempt>`: a submit whose answer was lost is sent
   again unchanged and makes no second job, and a frontend that takes the operation up computes the same id. It has three parts
   where the ids of earlier releases had four.
