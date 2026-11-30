@@ -5,5 +5,6 @@ mod audit;
 mod flags;
 mod process;
 mod runs;
+mod scan;
 mod support;
 mod units;

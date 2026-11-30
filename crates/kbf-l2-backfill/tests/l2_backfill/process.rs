@@ -15,13 +15,15 @@ fn run(args: &[&str]) -> Output {
 }
 
 /// Every flag the tool takes.
-const FLAGS: [&str; 14] = [
+const FLAGS: [&str; 16] = [
     "--store-endpoint",
     "--store-bucket",
     "--store-region",
     "--store-credentials-file",
     "--pack-index",
     "--mode",
+    "--scope",
+    "--start-after",
     "--within-days",
     "--trees-per-second",
     "--limit-trees",
@@ -47,6 +49,7 @@ fn the_help_names_every_flag_default_and_the_sample_interplay() {
     }
     for default in [
         "[default: dry-run]",
+        "[default: unlisted]",
         "[default: 14]",
         "[default: 1000]",
         "[default: us-east-1]",

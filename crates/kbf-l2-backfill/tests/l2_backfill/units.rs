@@ -11,8 +11,10 @@ use kbf_front::large_backfill::LargeStore;
 use kbf_l2_backfill::Error;
 use kbf_l2_backfill::pace::{Clock, Pace, SystemClock, TokioSleeper};
 use kbf_l2_backfill::report::{Backfill, MAX_PROBLEMS};
-use kbf_l2_backfill::store::Bucket;
-use kbf_objstore::{BodyStream, Capabilities, MemoryStore, ObjectKey, ObjectStoreError};
+use kbf_l2_backfill::store::{Bucket, Lister};
+use kbf_objstore::{
+    BodyStream, Capabilities, MemoryStore, ObjectKey, ObjectStore as _, ObjectStoreError,
+};
 
 use crate::support::{Naps, StepClock};
 
@@ -123,4 +125,84 @@ fn a_file_is_written_whole_and_a_failed_rename_leaves_no_temporary_file() {
         !world.path("taken.tmp").exists(),
         "the temporary file is removed"
     );
+}
+
+fn names(page: &kbf_l2_backfill::store::Listing) -> Vec<&str> {
+    page.objects.iter().map(|o| o.key.as_str()).collect()
+}
+
+/// Asserts that the lister returns the keys under a prefix only, in key order with their sizes,
+/// starting after a key that may not exist, and says whether keys follow.
+#[test]
+fn the_lister_pages_a_prefix_in_key_order_after_a_key() {
+    let store = Arc::new(MemoryStore::new(Capabilities::default()));
+    let bucket = Bucket::new(Arc::clone(&store));
+
+    runtime().block_on(async {
+        for name in ["cas/l/c", "cas/l/a", "cas/l/b", "cas/l2/a", "cas/m/z"] {
+            let body = Bytes::from_static(b"xyz");
+            store.put_new(&key(name), body, None).await.expect("a put");
+        }
+
+        let all = bucket.page("cas/l/", None).await.expect("a page");
+        assert_eq!(names(&all), ["cas/l/a", "cas/l/b", "cas/l/c"]);
+        assert!(all.objects.iter().all(|o| o.size == 3));
+        assert!(!all.more);
+
+        let after = bucket
+            .page("cas/l/", Some("cas/l/a"))
+            .await
+            .expect("a page");
+        assert_eq!(names(&after), ["cas/l/b", "cas/l/c"]);
+
+        let between = bucket
+            .page("cas/l/", Some("cas/l/bb"))
+            .await
+            .expect("a page");
+        assert_eq!(names(&between), ["cas/l/c"]);
+
+        let none = bucket
+            .page("cas/l/", Some("cas/l/c"))
+            .await
+            .expect("a page");
+        assert!(none.objects.is_empty() && !none.more);
+    });
+}
+
+/// Asserts that a prefix of more than 1000 keys comes in a page of 1000 that says more follow,
+/// and then the rest.
+#[test]
+fn the_lister_pages_at_a_thousand_keys() {
+    let store = Arc::new(MemoryStore::new(Capabilities::default()));
+    let bucket = Bucket::new(Arc::clone(&store));
+
+    runtime().block_on(async {
+        for at in 0..1001 {
+            let body = Bytes::from_static(b"x");
+            let name = format!("cas/l/{at:05}");
+            store.put_new(&key(&name), body, None).await.expect("a put");
+        }
+
+        let first = bucket.page("cas/l/", None).await.expect("a page");
+        assert_eq!(first.objects.len(), 1000);
+        assert!(first.more);
+        let last = first.objects.last().expect("a key").key.as_str().to_owned();
+        let second = bucket.page("cas/l/", Some(&last)).await.expect("a page");
+        assert_eq!(names(&second), ["cas/l/01000"]);
+        assert!(!second.more);
+    });
+}
+
+/// Asserts that a prefix or a resume key the store cannot take is an error of the call.
+#[test]
+fn the_lister_refuses_a_key_the_store_cannot_take() {
+    let bucket = Bucket::new(Arc::new(MemoryStore::new(Capabilities::default())));
+
+    runtime().block_on(async {
+        let long = "p".repeat(2000);
+        let prefix = bucket.page(&long, None).await;
+        assert!(matches!(prefix, Err(ObjectStoreError::Protocol(_))));
+        let dots = bucket.page("cas/l/", Some("cas/../l")).await;
+        assert!(matches!(dots, Err(ObjectStoreError::Protocol(_))));
+    });
 }

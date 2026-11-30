@@ -40,6 +40,17 @@ pub enum Mode {
     Apply,
 }
 
+/// Which tree lists a run looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Scope {
+    /// The trees the pack index records as unlisted.
+    Unlisted,
+    /// The unlisted trees, then every version 2 tree list stored in the bucket that has no
+    /// sidecar: lists an earlier release wrote have no row in the index, so only a listing of
+    /// the bucket finds them.
+    AllLists,
+}
+
 /// Gives the tree lists recorded unlisted their L2 sidecar, and samples the live keys
 /// of the pack index for `tierstore store audit --keys`.
 ///
@@ -51,6 +62,12 @@ pub enum Mode {
 ///
 /// Without `--mode apply` a run is a dry run: it reads the index and asks the store whether
 /// each list is still there, and writes nothing to either (only the files you name).
+///
+/// `--scope all-lists` adds a pass after the backfill: it lists `cas/l/` and `cas/l2/` of the
+/// bucket in key order and, for every `cas/l/<id>` of 64 to 268435456 bytes that has no
+/// `cas/l2/<id>`, reads its first 8 bytes and, if they begin a version 2 tree list, counts it
+/// (a dry run) or backfills it (`--mode apply`). The key then needs permission to list the
+/// bucket. `--start-after` resumes it.
 ///
 /// `--audit-keys-out` writes a uniform random sample of the keys of the packs the index holds
 /// live, one key per line. With `--mode dry-run` and `--audit-keys-out` the run takes the sample
@@ -90,6 +107,18 @@ pub struct Args {
     #[arg(long, value_enum, default_value_t = Mode::DryRun)]
     pub mode: Mode,
 
+    /// `unlisted` handles the trees the pack index records as unlisted; `all-lists` does that and
+    /// then lists the bucket for every version 2 tree list that has no sidecar (the key must
+    /// be allowed to list it). The bucket scan counts in a dry run and writes sidecars in an
+    /// apply.
+    #[arg(long, value_enum, default_value_t = Scope::Unlisted)]
+    pub scope: Scope,
+
+    /// With `--scope all-lists`: resume the bucket scan after this tree id (64 lowercase hex
+    /// digits), as a report's `last_key` says.
+    #[arg(long, value_name = "ID")]
+    pub start_after: Option<String>,
+
     /// Take the unlisted trees last recorded within this many days.
     #[arg(long, value_name = "N", default_value = "14")]
     pub within_days: NonZeroU32,
@@ -101,7 +130,9 @@ pub struct Args {
     pub trees_per_second: Option<NonZeroU32>,
 
     /// Stop after this many trees; the report says so. Run again to go on: a tree done is no
-    /// longer unlisted.
+    /// longer unlisted. The bucket scan of `--scope all-lists` has its own count of this many
+    /// lists handled (written, or counted in a dry run) and stops with `last_key` in the
+    /// report, which `--start-after` takes.
     #[arg(long, value_name = "N")]
     pub limit_trees: Option<u64>,
 
@@ -150,6 +181,10 @@ pub struct Plan {
     pub index: PostgresConfig,
     /// What the run does.
     pub mode: Mode,
+    /// Which lists the run looks at.
+    pub scope: Scope,
+    /// `--start-after`.
+    pub start_after: Option<String>,
     /// How far back the unlisted trees are taken from.
     pub within: Duration,
     /// `--within-days`.
@@ -165,6 +200,13 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Whether the run has the bucket scan: with `--scope all-lists`, after the backfill pass
+    /// (so not in a dry run that is only the sample).
+    #[must_use]
+    pub fn scans(&self) -> bool {
+        self.scope == Scope::AllLists && self.backfills()
+    }
+
     /// Whether the run has a backfill pass: always with `--mode apply`, and in a dry run unless
     /// the run is only the sample.
     #[must_use]
@@ -177,7 +219,8 @@ impl Args {
     /// Checks the flags and the credentials file, and builds what a run needs from them.
     ///
     /// # Errors
-    /// [`Error::Refused`]: the store is a `file://` store, `--limit-trees` is 0, the index URL,
+    /// [`Error::Refused`]: the store is a `file://` store, `--limit-trees` is 0,
+    /// `--start-after` is not a tree id or is given without `--scope all-lists`, the index URL,
     /// the credentials file or the store is not acceptable.
     pub fn plan(&self) -> Result<Plan, Error> {
         if self.store_endpoint.starts_with("file://") {
@@ -186,6 +229,16 @@ impl Args {
         if self.limit_trees == Some(0) {
             return Err(Error::refused("--limit-trees: 0 would handle no tree"));
         }
+        if let Some(id) = &self.start_after {
+            if self.scope != Scope::AllLists {
+                return Err(Error::refused("--start-after: needs --scope all-lists"));
+            }
+            if !crate::scan::is_id(id) {
+                return Err(Error::refused(
+                    "--start-after: not a tree id (64 lowercase hex digits)",
+                ));
+            }
+        }
         let index = self.index_config()?;
         let store = self.store()?;
         let days = self.within_days.get();
@@ -193,6 +246,8 @@ impl Args {
             store,
             index,
             mode: self.mode,
+            scope: self.scope,
+            start_after: self.start_after.clone(),
             within: Duration::from_secs(u64::from(days) * SECONDS_PER_DAY),
             within_days: days,
             rate: self.trees_per_second,

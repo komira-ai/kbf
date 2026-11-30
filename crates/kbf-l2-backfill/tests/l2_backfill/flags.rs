@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use clap::Parser as _;
-use kbf_l2_backfill::{Args, Error, Mode, Plan};
+use kbf_l2_backfill::{Args, Error, Mode, Plan, Scope};
 
 use crate::support::{ENDPOINT, SOCKET_URL, World, says, write_secret};
 
@@ -52,6 +52,50 @@ fn the_defaults_are_a_dry_run_over_fourteen_days_with_no_rate_limit_or_sample() 
     assert_eq!(plan.limit_trees, None);
     assert_eq!(plan.audit, None);
     assert!(plan.backfills());
+    assert_eq!(plan.scope, Scope::Unlisted);
+    assert_eq!(plan.start_after, None);
+    assert!(!plan.scans());
+}
+
+/// Asserts that `--scope all-lists` and `--start-after` reach the plan, that the scan is part of
+/// the backfill (so not of a dry run that is only the sample), and that `--start-after` takes a
+/// tree id only.
+#[test]
+fn the_scope_and_the_resume_point_reach_the_plan_and_a_bad_resume_point_is_refused() {
+    let world = World::new("flags-scope");
+    let id = "0".repeat(63) + "a";
+
+    let scan = plan(&world, &["--scope", "all-lists", "--start-after", &id]).expect("accepted");
+    let alone = plan(&world, &["--scope", "all-lists", "--audit-keys-out", "k"]).expect("accepted");
+    let both = plan(
+        &world,
+        &[
+            "--scope",
+            "all-lists",
+            "--audit-keys-out",
+            "k",
+            "--mode",
+            "apply",
+        ],
+    )
+    .expect("accepted");
+
+    assert_eq!(scan.scope, Scope::AllLists);
+    assert_eq!(scan.start_after.as_deref(), Some(id.as_str()));
+    assert!(scan.scans());
+    assert!(!alone.scans());
+    assert!(both.scans());
+    says(
+        &refusal(plan(&world, &["--start-after", &id])),
+        "--start-after: needs --scope all-lists",
+    );
+    for bad in ["abc", &"A".repeat(64), &"g".repeat(64), &"0".repeat(65)] {
+        let more = ["--scope", "all-lists", "--start-after", bad];
+        says(
+            &refusal(plan(&world, &more)),
+            "--start-after: not a tree id",
+        );
+    }
 }
 
 /// Asserts that the flags reach the plan.
