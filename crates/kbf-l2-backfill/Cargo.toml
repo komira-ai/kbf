@@ -7,7 +7,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# The operator tool that gives the tree lists recorded unlisted their L2 sidecar
+# The operator tool that gives the tree lists recorded unlisted, and with `--scope all-lists` every
+# version 2 tree list in the bucket, their L2 sidecar
 # (`kbf_front::action_tree::Sidecars::backfill`), and that samples the pack index's live keys
 # for `tierstore store audit --keys`. It is a binary of its own and never part of `kbf`: it
 # does nothing unless an operator runs it, and a run is a dry run unless `--mode apply` is given.
@@ -35,10 +36,10 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 # The credentials file is read into memory that is overwritten when it is dropped.
 zeroize.workspace = true
+# The version 2 tree list's magic and the longest list a reader takes, for the bucket scan.
+tierstore.workspace = true
 
 [dev-dependencies]
-# The version 2 tree lists the tests write.
-tierstore.workspace = true
 # The in-memory pack index and its clock.
 kbf-pack-index = { workspace = true, features = ["test-support"] }
 kbf-state = { workspace = true, features = ["test-support"] }

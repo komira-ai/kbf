@@ -16,16 +16,23 @@
 //!   (`kbf_l2_sidecar_missing_total`), for the backfill. It comes in two parts: what it reads
 //!   (the sidecar's HEAD and the cells query, `Sidecars::stage`), which writes nothing and so
 //!   may run while the list itself is being stored, and what it writes from that
-//!   (`Sidecars::emit_staged`: the sidecar, or the unlisted row), which the tree writer makes
-//!   only once the list is stored, so no sidecar and no unlisted row names a list the store does
-//!   not have.
+//!   (`Sidecars::emit_staged`), which the tree writer makes only once the list is stored, so no
+//!   sidecar and no unlisted row names a list the store does not have.
+//! - The tree writer's dual emission (`Sidecars::emit_staged`) does not leave a list naming an
+//!   object with no recorded cells to the fill: it runs the fill's backfill then and there, so
+//!   the list has its sidecar before it is handed to a job, which reads the sidecar and not the
+//!   list. Each such object is read once, at most `READS_IN_FLIGHT` at a time, and its cells
+//!   recorded, so the next list naming it reads nothing. Only a list whose sidecar still was not
+//!   written (an object could not be read, or the sidecar's reads or write failed) is recorded
+//!   unlisted and counted in `kbf_l2_sidecar_missing_total` or `kbf_l2_sidecars_total`, and
+//!   queued for the fill unless an object it names is lost.
 //! - [`Sidecars::backfill`] is the miss path and the backfill: it reads each object the list names
 //!   whose cells are not recorded, once, in [`READ_WINDOW`] pieces fed to a
 //!   [`tierstore_list::CellHasher`] as they arrive, records the cells, writes the sidecar, and
 //!   drops the tree's unlisted row. An object the store answers 404 for is
 //!   [`SidecarError::Lost`]: the tree is not present. It reads a whole object of one cell too,
 //!   so a backfill still finds a tree whose object the store lost.
-//! - [`Sidecars::with_fills`] is the fill: a list dual emission left unlisted is queued, and one
+//! - [`Sidecars::with_fills`] is the fill: a list left unlisted is queued, and one
 //!   task of the frontend's runs the backfill on each queued list in turn (its failure counted in
 //!   `kbf_l2_sidecar_fills_total`, not in `kbf_l2_sidecars_total`), so the list
 //!   gets its sidecar soon after its write and every object it named has its cells recorded or
@@ -53,6 +60,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use kbf_objstore::{ObjectKey, ObjectStoreError};
 use kbf_pack_index::cells::ObjectCells;
 use kbf_pack_index::{MAX_BATCH, PackIndex, PackIndexError};
@@ -68,6 +76,11 @@ use crate::metrics::{Counter, Families};
 
 /// The bytes one read of [`Sidecars::backfill`] asks for: 8 cells.
 pub const READ_WINDOW: u64 = 8 << 20;
+
+/// The objects a backfill reads at once, each one [`READ_WINDOW`] at a time: what a tree writer
+/// waits for when a list names several objects with no recorded cells is the longest of them,
+/// not their sum.
+const READS_IN_FLIGHT: usize = 4;
 
 /// What the L2 sidecars of tree lists are written with: the pack index's cells and unlisted
 /// trees, and the store the lists are in. A clone writes to the same store and index, counts in
@@ -116,6 +129,19 @@ enum Found {
     Unlisted { missing: usize },
     /// The recorded cells of every object the list names.
     Cells(BTreeMap<String, ObjectCells>),
+}
+
+/// What dual emission does with a list naming an object, other than a whole object of one cell,
+/// that has no recorded cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Miss {
+    /// Records the tree unlisted and queues it for the fill ([`Sidecars::emit`]): no object is
+    /// read.
+    Leave,
+    /// Reads each such object now, records its cells and writes the sidecar, as the fill would
+    /// ([`Sidecars::emit_staged`], the tree writer's): the list has its sidecar when its write
+    /// returns. Only a list whose objects could not be read is left as [`Miss::Leave`] leaves it.
+    Read,
 }
 
 /// How a backfill takes the cells of a whole object of one cell that has none recorded.
@@ -342,7 +368,7 @@ impl Sidecars {
 
     async fn emit_counted(&self, v2: &[u8]) -> Result<Emitted, SidecarError> {
         let staged = self.stage(v2).await;
-        self.write_staged(v2, staged?).await
+        self.write_staged(v2, staged?, Miss::Leave).await
     }
 
     /// What dual emission of `v2` reads, and nothing it writes: whether the sidecar is in the
@@ -379,9 +405,15 @@ impl Sidecars {
         })
     }
 
-    /// Dual emission of the version 2 list `v2`, stored by now, from what [`Sidecars::stage`] of
-    /// it found (`staged`, its failure included): writes the sidecar from the cells, or records the
-    /// tree unlisted, and counts it as [`Sidecars::emit`] does.
+    /// The tree writer's sidecar of the version 2 list `v2`, stored by now, from what
+    /// [`Sidecars::stage`] of it found (`staged`, its failure included), before the list is
+    /// handed out: the sidecar from the cells; or, when an object the list names has no recorded
+    /// cells, the fill's backfill run now ([`Miss::Read`]: each such object read once and its
+    /// cells recorded, then the sidecar written), so the tree has its sidecar when its write
+    /// returns. Only a list whose sidecar still could not be written is recorded unlisted and
+    /// queued for the fill: one whose objects could not be read (an object the store lost is
+    /// recorded and not queued, as a fill would find it lost again), or whose sidecar's reads or
+    /// write failed. Counted as [`Sidecars::emit`] counts.
     ///
     /// # Errors
     /// As [`Sidecars::emit`].
@@ -391,15 +423,36 @@ impl Sidecars {
         staged: Result<Staged, SidecarError>,
     ) -> Result<Emitted, SidecarError> {
         let emitted = match staged {
-            Ok(staged) => self.write_staged(v2, staged).await,
+            Ok(staged) => self.write_staged(v2, staged, Miss::Read).await,
             Err(error) => Err(error),
         };
+        if emitted.is_err() {
+            self.leave(v2).await;
+        }
         self.count(&emitted);
         emitted
     }
 
-    /// Writes what `staged` says for the stored list `v2`.
-    async fn write_staged(&self, v2: &[u8], staged: Staged) -> Result<Emitted, SidecarError> {
+    /// Records the tree of the stored list `v2`, whose sidecar's reads or write failed, unlisted,
+    /// and queues it for the fill: best effort, as the list's write has ended; a row not recorded
+    /// is logged (the fill, if queued, still writes the sidecar).
+    async fn leave(&self, v2: &[u8]) {
+        let tree = kbf_segments::sha256(v2).hash;
+        let index = Arc::clone(&self.index);
+        if let Err(error) = blocking(move || index.record_unlisted(&tree)).await {
+            tracing::warn!(%error, "a tree list with no L2 sidecar was not recorded unlisted");
+        }
+        self.queue_fill(tree, v2);
+    }
+
+    /// Writes what `staged` says for the stored list `v2`; a list naming an object with no
+    /// recorded cells is handled as `miss` says.
+    async fn write_staged(
+        &self,
+        v2: &[u8],
+        staged: Staged,
+        miss: Miss,
+    ) -> Result<Emitted, SidecarError> {
         let Staged {
             tree,
             sidecar,
@@ -412,9 +465,29 @@ impl Sidecars {
                 Ok(Emitted::Written)
             }
             Found::Unlisted { missing } => {
+                let lost = match miss {
+                    Miss::Leave => false,
+                    Miss::Read => match self.backfill_counted(v2, Single::Derive).await {
+                        Ok(done) => {
+                            self.counters.lists.written.add(1);
+                            tracing::debug!(
+                                ?done,
+                                missing,
+                                "the L2 sidecar of a tree list naming objects with no recorded cells was written at its write"
+                            );
+                            return Ok(Emitted::Written);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, missing, "the objects of a tree list with no recorded cells were not read: the list is left unlisted");
+                            matches!(error, SidecarError::Lost { .. })
+                        }
+                    },
+                };
                 let index = Arc::clone(&self.index);
                 blocking(move || index.record_unlisted(&tree)).await?;
-                self.queue_fill(tree, v2);
+                if !lost {
+                    self.queue_fill(tree, v2);
+                }
                 Ok(Emitted::Unlisted { missing })
             }
             Found::Cells(cells) => {
@@ -485,26 +558,34 @@ impl Sidecars {
         };
         let asked = unknown(&keys, &cells);
         cells.extend(self.cells(&asked).await?);
+        let unread = unknown(&keys, &cells);
+        let read: Vec<(String, ObjectCells)> = stream::iter(unread)
+            .map(|key| self.read_recorded(key))
+            .buffered(READS_IN_FLIGHT)
+            .try_collect()
+            .await?;
         let mut done = Backfilled::default();
-        for key in &keys {
-            if cells.contains_key(key) {
-                continue;
-            }
-            let object = object_key(key)?;
-            let read = read_cells(&*self.store, &object).await?;
+        for (key, row) in read {
             done.objects_read += 1;
-            done.bytes_read += read.size;
-            self.counters.objects_read.add(1);
-            self.counters.bytes_read.add(read.size);
-            let (index, owned, row) = (Arc::clone(&self.index), key.clone(), read.clone());
-            blocking(move || index.record_cells(&owned, &row)).await?;
-            cells.insert(key.clone(), read);
+            done.bytes_read += row.size;
+            cells.insert(key, row);
         }
         let sidecar = key_of(&tree)?;
         self.write(v2, &sidecar, &cells).await?;
         let index = Arc::clone(&self.index);
         blocking(move || index.drop_unlisted(&tree)).await?;
         Ok(done)
+    }
+
+    /// The cells of the object `key`, read once ([`read_cells`]), counted and recorded.
+    async fn read_recorded(&self, key: String) -> Result<(String, ObjectCells), SidecarError> {
+        let object = object_key(&key)?;
+        let read = read_cells(&*self.store, &object).await?;
+        self.counters.objects_read.add(1);
+        self.counters.bytes_read.add(read.size);
+        let (index, owned, row) = (Arc::clone(&self.index), key.clone(), read.clone());
+        blocking(move || index.record_cells(&owned, &row)).await?;
+        Ok((key, read))
     }
 
     /// Records the cells of the object `key` whose bytes were just written or checked, as the

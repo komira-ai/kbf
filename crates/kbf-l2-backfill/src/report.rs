@@ -49,13 +49,69 @@ pub struct Backfill {
 impl Backfill {
     /// Notes a tree that was not done.
     pub fn problem(&mut self, tree: &str, kind: &'static str, detail: String) {
-        if self.problems.len() < MAX_PROBLEMS {
-            self.problems.push(Problem {
-                tree: tree.to_owned(),
-                kind,
-                detail,
-            });
-        }
+        note_problem(&mut self.problems, tree, kind, detail);
+    }
+}
+
+/// Adds a problem to `problems` unless [`MAX_PROBLEMS`] are listed.
+fn note_problem(problems: &mut Vec<Problem>, tree: &str, kind: &'static str, detail: String) {
+    if problems.len() < MAX_PROBLEMS {
+        problems.push(Problem {
+            tree: tree.to_owned(),
+            kind,
+            detail,
+        });
+    }
+}
+
+/// What the scan of the bucket's tree lists did (`--scope all-lists`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Scan {
+    /// The keys listed under `cas/l/`.
+    pub keys_listed: u64,
+    /// Those whose name after `cas/l/` is not 64 lowercase hex digits; skipped.
+    pub keys_not_ids: u64,
+    /// The ids that have a sidecar `cas/l2/<id>`.
+    pub with_sidecar: u64,
+    /// The ids with no sidecar whose object is under 64 bytes, too short to be a list.
+    pub too_small: u64,
+    /// The ids with no sidecar whose object is over the longest list a reader takes.
+    pub too_large: u64,
+    /// The ids whose first 8 bytes were read.
+    pub probed: u64,
+    /// The objects that are not a version 2 tree list: the first 8 bytes are not its magic, or
+    /// (in an apply) the engine did not open the bytes as one. Not a failure.
+    pub not_a_list: u64,
+    /// The objects whose first 8 bytes are the magic of a version 2 tree list.
+    pub lists_seen: u64,
+    /// The lists a dry run found with no sidecar: an apply would handle them.
+    pub would_write: u64,
+    /// The lists whose sidecar was written (an apply).
+    pub written: u64,
+    /// The lists the store no longer had when they were read.
+    pub gone: u64,
+    /// The lists with an object the store does not have.
+    pub lost: u64,
+    /// The lists that failed for another reason, and the objects whose first bytes could not
+    /// be read.
+    pub failed: u64,
+    /// The objects read for their cells.
+    pub objects_read: u64,
+    /// The bytes read for them.
+    pub bytes_read: u64,
+    /// The id of the last `cas/l/` key handled: `--start-after` resumes after it.
+    pub last_key: Option<String>,
+    /// Whether every key of `cas/l/` was handled (and the scan did not stop at `--limit-trees`
+    /// or at a failed call).
+    pub finished: bool,
+    /// The first [`MAX_PROBLEMS`] lists that were lost or failed.
+    pub problems: Vec<Problem>,
+}
+
+impl Scan {
+    /// Notes a list that was not done.
+    pub fn problem(&mut self, tree: &str, kind: &'static str, detail: String) {
+        note_problem(&mut self.problems, tree, kind, detail);
     }
 }
 
@@ -80,6 +136,10 @@ pub struct Report {
     pub mode: Mode,
     /// The backfill pass, if the run had one.
     pub backfill: Option<Backfill>,
+    /// The scan of the bucket's tree lists, if the run had one; left out of the JSON when it
+    /// had none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan: Option<Scan>,
     /// The sample, if the run took one.
     pub audit: Option<Audit>,
 }
@@ -122,6 +182,9 @@ pub fn render(report: &Report) -> String {
             ));
         }
     }
+    if let Some(scan) = &report.scan {
+        render_scan(&mut text, scan);
+    }
     if let Some(a) = &report.audit {
         let Audit {
             seed,
@@ -135,4 +198,45 @@ pub fn render(report: &Report) -> String {
         ));
     }
     text
+}
+
+/// The scan's lines.
+fn render_scan(text: &mut String, scan: &Scan) {
+    let Scan {
+        keys_listed,
+        keys_not_ids,
+        with_sidecar,
+        too_small,
+        too_large,
+        probed,
+        not_a_list,
+        lists_seen,
+        would_write,
+        written,
+        gone,
+        lost,
+        failed,
+        objects_read,
+        bytes_read,
+        last_key,
+        finished,
+        problems,
+    } = scan;
+    let last = last_key.as_deref().unwrap_or("none");
+    text.push_str(&format!(
+        "scan: cas/l keys {keys_listed}, with sidecar {with_sidecar}, not ids {keys_not_ids}, \
+         too small {too_small}, too large {too_large}, probed {probed}, \
+         not a list {not_a_list}, lists {lists_seen}, all handled {finished}\n\
+         scan sidecars written {written}, would write {would_write}, list gone {gone}, \
+         object lost {lost}, failed {failed}\n\
+         scan objects read {objects_read}, bytes read {bytes_read}, last key {last}\n\
+         scan problems listed {}\n",
+        problems.len()
+    ));
+    for problem in problems {
+        text.push_str(&format!(
+            "  {} {}: {}\n",
+            problem.tree, problem.kind, problem.detail
+        ));
+    }
 }

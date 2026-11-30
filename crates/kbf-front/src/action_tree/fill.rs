@@ -1,11 +1,13 @@
-//! The fill: a tree list dual emission left with no L2 sidecar gets one soon after its write.
+//! The fill: a tree list left with no L2 sidecar gets one soon after its write.
 //!
 //! Dual emission ([`Sidecars::emit`]) writes a list's sidecar from recorded cells, and the cells
-//! a whole object of at most one cell (1 MiB) has by its key, and reads no object, so that the
-//! list's write waits for no read. A list naming another object whose cells no writer recorded
-//! (a whole object over 1 MiB that a client uploaded or a tree found in the store, the base
-//! tree's objects before they were recorded, a pack written before cells were recorded or
-//! adopted) is recorded unlisted and, with fills ([`Sidecars::with_fills`]), queued here. One
+//! a whole object of at most one cell (1 MiB) has by its key, and reads no object. A list naming
+//! another object whose cells no writer recorded (a job's output, a whole object over 1 MiB
+//! that a client uploaded or a tree found in the store, the base tree's objects before they
+//! were recorded, a pack written before cells were recorded or adopted) is recorded unlisted
+//! and, with fills ([`Sidecars::with_fills`]), queued here. The tree writer's dual emission
+//! reads those objects at the list's write instead, as a fill does, and queues here only a list
+//! whose sidecar that could not write (`Sidecars::emit_staged`). One
 //! task per [`Sidecars`] (and its clones) runs the miss path's backfill ([`Sidecars::backfill`],
 //! whose failure is counted here and not in `kbf_l2_sidecars_total`) on the queued lists, one at
 //! a time in the order they were queued, with the cells of a whole object of one cell derived as
@@ -16,8 +18,9 @@
 //!
 //! So what a fill reads is bounded by the objects, not the lists: an object is read by a fill
 //! only while it has no recorded cells and is not a whole object of one cell, each such object
-//! once for the list being filled (its size, in [`super::sidecar::READ_WINDOW`] pieces, one in
-//! hand at a time), and never again once its cells are recorded. A list's fill reads at most the
+//! once for the list being filled (its size, in [`super::sidecar::READ_WINDOW`] pieces, a few
+//! objects read at once and one piece of each in hand at a time), and never again once its cells
+//! are recorded. A list's fill reads at most the
 //! sum of the sizes of those of its objects; the queue holds at most its limit of list bytes.
 //!
 //! The queue holds the bytes of each list (a list is not read again from the store), each tree

@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser as _;
 use kbf_front::action_tree::Sleeper;
-use kbf_front::large_backfill::LargeStore;
 use kbf_objstore::s3::S3Store;
 use kbf_pack_index::postgres::PostgresPackIndex;
 use kbf_pack_index::{PackIndex, PackIndexError};
@@ -19,21 +18,22 @@ use crate::cli::{Args, AuditPlan, Plan};
 use crate::error::Error;
 use crate::files;
 use crate::pace::{Clock, Pace, SystemClock, TokioSleeper};
-use crate::report::{self, Audit, Backfill, Report};
-use crate::store::Bucket;
+use crate::report::{self, Audit, Backfill, Report, Scan};
+use crate::scan;
+use crate::store::{Bucket, Stores};
 
 /// How the pack index is opened from the `--pack-index` URL.
 pub type OpenIndex = dyn Fn(&PostgresConfig) -> Result<Arc<dyn PackIndex>, PackIndexError>;
 
-/// How the store the lists and objects are read from and the sidecars written to is made of
-/// the one the flags describe.
-pub type OpenStore = dyn Fn(S3Store) -> Arc<dyn LargeStore>;
+/// How the store the lists and objects are read from and the sidecars written to, and the
+/// listing of its keys, are made of the one the flags describe.
+pub type OpenStore = dyn Fn(S3Store) -> Stores;
 
 /// The places a test reaches into.
 pub struct Seams {
     /// Opens the pack index ([`open_postgres`]).
     pub open_index: Box<OpenIndex>,
-    /// Makes the engine's store of the flags' store ([`open_bucket`]).
+    /// Makes the engine's store and the lister of the flags' store ([`open_bucket`]).
     pub open_store: Box<OpenStore>,
     /// The clock that spaces the trees.
     pub clock: Arc<dyn Clock>,
@@ -65,10 +65,14 @@ pub fn open_postgres(config: &PostgresConfig) -> Result<Arc<dyn PackIndex>, Pack
     Ok(Arc::new(index))
 }
 
-/// The engine's store over the S3 store of the flags.
+/// The engine's store, and the lister, over the S3 store of the flags.
 #[must_use]
-pub fn open_bucket(store: S3Store) -> Arc<dyn LargeStore> {
-    Arc::new(Bucket::new(Arc::new(store)))
+pub fn open_bucket(store: S3Store) -> Stores {
+    let bucket = Arc::new(Bucket::new(Arc::new(store)));
+    Stores {
+        store: bucket.clone(),
+        lister: bucket,
+    }
 }
 
 /// A seed from the system clock: the nanoseconds since the epoch, folded to 64 bits. It is the
@@ -122,7 +126,7 @@ fn usage_exit(usage: &clap::Error, out: &mut dyn Write, err: &mut dyn Write) -> 
 /// The checks and the passes.
 ///
 /// In order: the flags and the credentials file; the pack index; the backfill pass (if the run
-/// has one); the sample (if one is asked for); the report, printed to `out` and, with
+/// has one); the scan of the bucket's lists (with `--scope all-lists`); the sample (if one is asked for); the report, printed to `out` and, with
 /// `--report-json`, written to its file. The report is printed and written whether the passes
 /// ended well or not.
 ///
@@ -134,10 +138,13 @@ fn usage_exit(usage: &clap::Error, out: &mut dyn Write, err: &mut dyn Write) -> 
 pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error> {
     let plan = args.plan()?;
     let backfills = plan.backfills();
+    let scans = plan.scans();
     let Plan {
         store,
         index: index_config,
         mode,
+        scope: _,
+        start_after,
         within,
         within_days,
         rate,
@@ -153,6 +160,7 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
     let mut report = Report {
         mode,
         backfill: None,
+        scan: None,
         audit: None,
     };
     let parts = Parts {
@@ -163,6 +171,12 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
             within,
             pace: Pace::new(rate),
             limit: limit_trees,
+        }),
+        scan: scans.then(|| scan::Settings {
+            mode,
+            pace: Pace::new(rate),
+            limit: limit_trees,
+            start_after,
         }),
         audit,
     };
@@ -181,10 +195,16 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
             "{failed} trees failed; their unlisted rows are kept (see the report)"
         )));
     }
+    let scan_failed = report.scan.as_ref().map_or(0, |s| s.failed);
+    if scan_failed > 0 {
+        return Err(Error::failed(format!(
+            "{scan_failed} lists failed in the scan (see the report)"
+        )));
+    }
     Ok(())
 }
 
-/// The backfill and the sample, in that order.
+/// The backfill, the scan and the sample, in that order.
 async fn passes(
     parts: Parts,
     index: &Arc<dyn PackIndex>,
@@ -192,7 +212,7 @@ async fn passes(
     report: &mut Report,
 ) -> Result<(), Error> {
     if let Some(settings) = parts.backfill {
-        let store = (seams.open_store)(parts.store);
+        let stores = (seams.open_store)(parts.store);
         let mut pass = Backfill {
             within_days: parts.within_days,
             ..Backfill::default()
@@ -200,7 +220,7 @@ async fn passes(
         let done = backfill::run(
             settings,
             index,
-            &store,
+            &stores.store,
             seams.clock.as_ref(),
             seams.sleeper.as_ref(),
             &mut pass,
@@ -208,6 +228,20 @@ async fn passes(
         .await;
         report.backfill = Some(pass);
         done?;
+        if let Some(settings) = parts.scan {
+            let mut pass = Scan::default();
+            let done = scan::run(
+                settings,
+                index,
+                &stores,
+                seams.clock.as_ref(),
+                seams.sleeper.as_ref(),
+                &mut pass,
+            )
+            .await;
+            report.scan = Some(pass);
+            done?;
+        }
     }
     if let Some(plan) = parts.audit {
         report.audit = Some(sample(&plan, index.as_ref(), seams)?);
@@ -235,5 +269,6 @@ struct Parts {
     store: S3Store,
     within_days: u32,
     backfill: Option<Settings>,
+    scan: Option<scan::Settings>,
     audit: Option<AuditPlan>,
 }

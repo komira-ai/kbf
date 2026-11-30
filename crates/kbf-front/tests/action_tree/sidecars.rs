@@ -1,6 +1,7 @@
 //! The L2 sidecar of each tree list the writer stores (`TreeWriter::with_sidecars`): dual
-//! emission keeps the tree id, a list naming objects with no cells is left unlisted, the miss
-//! path (`ListingWrite::republish`) reads each such object once and writes the sidecar, the
+//! emission keeps the tree id, a list naming objects with no cells has them read at its write
+//! and its sidecar stored before it is returned (and is left unlisted only when they cannot be
+//! read), the miss path (`ListingWrite::republish`) reads each such object once and writes the sidecar, the
 //! cells of a whole object the writer writes are recorded as it streams, and nothing the sidecar
 //! does fails the list.
 
@@ -103,11 +104,13 @@ async fn dual_emission_keeps_the_tree_id() {
     assert_eq!(opened.projection_digest(), id_of(with.key()));
 }
 
-/// Catches: a writer that reads objects to emit a sidecar, or fails the list when it cannot: a
-/// list naming objects with no recorded cells is stored, gets no sidecar, reads nothing, and its
-/// tree is recorded unlisted.
+/// Catches: a writer that hands out a list with no sidecar while an object it names has no
+/// recorded cells (the fill's lag behind the job), or that reads an object it need not: the list
+/// is returned with its sidecar already stored, each packed object with no cells is read once,
+/// whole, and its cells recorded, the whole object of one cell is not read (the list gives its
+/// cell), and no unlisted row is left.
 #[tokio::test]
-async fn a_list_over_objects_with_no_cells_is_stored_and_left_unlisted() {
+async fn a_list_over_objects_with_no_cells_has_its_sidecar_when_its_write_returns() {
     let (rig, index) = sidecar_rig().await;
     hold_named_objects(&rig);
     let root = one_file_root(&rig).await;
@@ -119,13 +122,77 @@ async fn a_list_over_objects_with_no_cells_is_stored_and_left_unlisted() {
         "the list is stored"
     );
     let sidecar = tierstore_list::sidecar_key(&id_of(listing.key()));
+    let held = rig
+        .farm
+        .object(&sidecar)
+        .expect("the sidecar is stored before the list is returned");
+    let opened =
+        TreeListL2::open_sidecar(Some(&held[..]), &id_of(listing.key())).expect("it opens");
+    assert_eq!(opened.projection_digest(), id_of(listing.key()));
+    let mut read: BTreeMap<String, u64> = BTreeMap::new();
+    for (key, _, len) in &rig.farm.state().ranged {
+        *read.entry(key.clone()).or_default() += len;
+    }
+    let sizes: BTreeMap<String, u64> = [
+        ("cas/f/base/p0".to_owned(), 64),
+        ("cas/f/w/p9".to_owned(), 4096),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(read, sizes, "each packed object read once, whole");
+    let rows = index
+        .unlisted(Duration::from_secs(60), None, 10)
+        .expect("rows");
+    assert!(rows.is_empty(), "no unlisted row");
+    let cells = index
+        .object_cells(&["cas/f/base/p0".to_owned(), "cas/f/w/p9".to_owned()])
+        .expect("cells");
+    assert!(
+        cells.iter().all(Option::is_some),
+        "their cells are recorded"
+    );
+}
+
+/// Catches: a writer that fails the list, or queues a fill that can only fail again, when an
+/// object the list names is lost: the list is stored and returned with no sidecar, its tree is
+/// recorded unlisted for the backfill, and no fill is queued.
+#[tokio::test]
+async fn a_list_naming_a_lost_object_is_stored_unlisted_and_not_queued_for_a_fill() {
+    let (mut rig, index) = sidecar_rig().await;
+    let store = Arc::clone(&rig.farm) as Arc<dyn LargeStore>;
+    let sidecars =
+        Sidecars::new(Arc::clone(&index) as Arc<dyn PackIndex>, store).with_fills(1 << 20);
+    let source = Arc::clone(&rig.farm) as Arc<dyn BlobSource>;
+    let store = Arc::clone(&rig.farm) as Arc<dyn LargeStore>;
+    let clock: kbf_front::Clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_SECS));
+    rig.writer = TreeWriter::new(source, store, clock).with_sidecars(Arc::new(sidecars.clone()));
+    let root = one_file_root(&rig).await;
+
+    let listing = super::listing::list(&rig, &root).await.expect("a listing");
+    sidecars.settled().await;
+
+    assert!(
+        rig.farm.object(listing.key()).is_some(),
+        "the list is stored"
+    );
+    let sidecar = tierstore_list::sidecar_key(&id_of(listing.key()));
     assert!(rig.farm.object(&sidecar).is_none(), "no sidecar");
-    assert!(rig.farm.state().ranged.is_empty(), "no object is read");
     let rows = index
         .unlisted(Duration::from_secs(60), None, 10)
         .expect("rows");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].tree, id_of(listing.key()));
+    let mut text = String::new();
+    sidecars.counters().render(&mut text);
+    for line in [
+        "kbf_l2_sidecar_missing_total 1\n",
+        "kbf_l2_tree_lists_total{sidecar=\"missing\"} 1\n",
+        "kbf_l2_sidecar_fills_total{result=\"written\"} 0\n",
+        "kbf_l2_sidecar_fills_total{result=\"lost\"} 0\n",
+        "kbf_l2_sidecar_fills_total{result=\"failed\"} 0\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
 }
 
 /// Catches: a miss path that reads an object twice, or reads one whose cells are recorded: each
@@ -234,14 +301,15 @@ async fn a_whole_object_the_writer_writes_has_its_cells_recorded() {
     assert_eq!((row.size, row.digests), (bytes.len() as u64, expected));
 }
 
-/// Catches: a list over a base whose objects no writer recorded cells of (the farm's base tree,
-/// published whole to `cas/l/`) that never gets its sidecar, and every later list over the same
-/// base left with none at its write. With a writer whose sidecars fill, the first list is stored
-/// unlisted, and once the fill settles it has its sidecar and its row is dropped; the list of
-/// another input root over the same base and pack then has its sidecar as soon as its write
-/// returns, before any fill.
+/// Catches: a list whose objects could not be read at its write left with no sidecar for good,
+/// and every later list over the same objects left with none at its write. With the store
+/// failing to tell the length of an object the list names, the list is stored unlisted and
+/// queued; once the store answers and the fill settles it has its sidecar and its row is
+/// dropped; the list of another input root over the same base and pack then has its sidecar as
+/// soon as its write returns, and reads nothing.
 #[tokio::test]
-async fn a_list_left_unlisted_is_filled_and_the_next_list_over_its_base_has_its_sidecar_at_once() {
+async fn a_list_whose_objects_cannot_be_read_at_its_write_is_filled_and_the_next_list_reads_nothing()
+ {
     let (mut rig, index) = sidecar_rig().await;
     let store = Arc::clone(&rig.farm) as Arc<dyn LargeStore>;
     let sidecars =
@@ -252,11 +320,22 @@ async fn a_list_left_unlisted_is_filled_and_the_next_list_over_its_base_has_its_
     rig.writer = TreeWriter::new(source, store, clock).with_sidecars(Arc::new(sidecars.clone()));
     hold_named_objects(&rig);
     let root = one_file_root(&rig).await;
+    rig.farm.state().faults.head_of = Some("cas/f/w/p9".to_owned());
 
     let first = super::listing::list(&rig, &root).await.expect("a listing");
-    sidecars.settled().await;
 
     let sidecar = tierstore_list::sidecar_key(&id_of(first.key()));
+    assert!(
+        rig.farm.object(&sidecar).is_none(),
+        "no sidecar at its write"
+    );
+    let rows = index
+        .unlisted(Duration::from_secs(60), None, 10)
+        .expect("rows");
+    assert_eq!(rows.len(), 1, "the tree is recorded unlisted");
+    rig.farm.state().faults.head_of = None;
+    sidecars.settled().await;
+
     let held = rig
         .farm
         .object(&sidecar)

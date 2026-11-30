@@ -2,7 +2,7 @@
 //! (`TreeWriter::write_listing_with`): the sidecar's HEAD is asked while the list's write is held,
 //! the sidecar and the unlisted row are written only once the list is stored, a list whose write
 //! fails fails the tree with no sidecar and no row, a sidecar whose reads or write fail never
-//! fails the list, and
+//! fails the list and leaves its tree recorded unlisted, and
 //! the list, its sidecar and its blobs are timed as stages of their own.
 //!
 //! Writes are held by the fake store's gate and the write is polled by hand, so which writes are
@@ -184,8 +184,9 @@ async fn a_failed_list_write_fails_the_tree_and_writes_no_sidecar_and_no_row() {
     }
 }
 
-/// Catches a sidecar failure that fails the list: with the sidecar's write refused, the list is
-/// stored and returned, the sidecar is not, and the failure is counted.
+/// Catches a sidecar failure that fails the list, or that leaves the tree where no fill and no
+/// backfill finds it: with the sidecar's write refused, the list is stored and returned, the
+/// sidecar is not, the failure is counted, and the tree is recorded unlisted.
 #[tokio::test]
 async fn a_sidecar_that_fails_still_returns_the_stored_list() {
     let key = list_key().await;
@@ -204,12 +205,18 @@ async fn a_sidecar_that_fails_still_returns_the_stored_list() {
     assert!(rig.farm.object(&sidecar).is_none(), "no sidecar");
     let failed = "kbf_l2_sidecars_total{result=\"failed\"}";
     assert_eq!(counted(&counters, failed), "1");
+    let rows = index
+        .unlisted(Duration::from_secs(60), None, 10)
+        .expect("rows");
+    let trees: Vec<[u8; 32]> = rows.iter().map(|row| row.tree).collect();
+    assert_eq!(trees, [id_of(&key)], "the tree is recorded unlisted");
 }
 
 /// Catches a failure of the sidecar's reads beside the list's write that fails the list, or that
-/// is not counted: with the sidecar's HEAD failing while the list is written, the list is stored
-/// and returned, no sidecar is written, the failure is counted once, and both the list and the
-/// sidecar are timed.
+/// is not counted, or that leaves the tree where no fill and no backfill finds it: with the
+/// sidecar's HEAD failing while the list is written, the list is stored and returned, no sidecar
+/// is written, the failure is counted once, the tree is recorded unlisted, and both the list and
+/// the sidecar are timed.
 #[tokio::test]
 async fn a_sidecar_whose_reads_fail_beside_the_list_still_returns_the_stored_list() {
     let key = list_key().await;
@@ -233,6 +240,11 @@ async fn a_sidecar_whose_reads_fail_beside_the_list_still_returns_the_stored_lis
     );
     let failed = "kbf_l2_sidecars_total{result=\"failed\"}";
     assert_eq!(counted(&counters, failed), "1");
+    let rows = index
+        .unlisted(Duration::from_secs(60), None, 10)
+        .expect("rows");
+    let trees: Vec<[u8; 32]> = rows.iter().map(|row| row.tree).collect();
+    assert_eq!(trees, [id_of(&key)], "the tree is recorded unlisted");
     let stages: Vec<WriteStage> = timed.lock().expect("timed").iter().map(|t| t.0).collect();
     assert_eq!(stages, [WriteStage::List, WriteStage::Sidecar]);
 }
