@@ -138,9 +138,14 @@ fn family(each: &[(u64, u64, u64)]) -> String {
     out
 }
 
-/// Lets the warm's tasks run until it renders `want`: the asks of a test node end without a
-/// wait of their own, so a few turns of the scheduler end them all. Fails if they do not.
+/// Lets the warm's tasks run, then until it renders `want`: the asks of a test node end without
+/// a wait of their own, so a few turns of the current-thread scheduler end them all. The first
+/// hundred turns are always taken, so that an ask spawned when none should be has run (and been
+/// recorded) before a test asserts that none was. Fails if the asks do not end as `want` says.
 async fn settle(warm: &SidecarWarm, want: &str) {
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     for _ in 0..1000 {
         if rendered(warm) == want {
             return;

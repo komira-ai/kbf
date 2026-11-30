@@ -36,7 +36,7 @@ use crate::metrics::{Counter, Families};
 /// The most asks of one node that run at once. Each holds one connection and a byte, and a
 /// sidecar is written at most once per tree, so 32 is far more than the frontend writes in the
 /// time an ask takes. The bound exists for a node that is slow or down.
-pub const WARMS_IN_FLIGHT: usize = 32;
+pub(crate) const WARMS_IN_FLIGHT: usize = 32;
 
 /// The asks of a sidecar's first byte, of the S3 fronts of the build nodes' tierstores. A clone
 /// is not needed: share it in an [`Arc`].
@@ -95,9 +95,11 @@ impl SidecarWarm {
     }
 
     /// Asks every node for the first byte of `key`, each on a task of its own on the current
-    /// Tokio runtime; returns at once. A node whose asks are all in flight is not asked, and the
-    /// ask is counted `dropped`.
-    pub fn ask(&self, key: &ObjectKey) {
+    /// Tokio runtime; returns at once, with a handle of each task, which ends once its ask is
+    /// counted. Dropping the handles leaves the asks running. A node whose asks are all in flight
+    /// is not asked, and the ask is counted `dropped`.
+    pub fn ask(&self, key: &ObjectKey) -> Vec<tokio::task::JoinHandle<()>> {
+        let mut asks = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             let Ok(slot) = Arc::clone(&node.slots).try_acquire_owned() else {
                 node.counts.dropped.add(1);
@@ -106,7 +108,7 @@ impl SidecarWarm {
             let asked = (node.ask)(key.clone());
             let counts = Arc::clone(&node.counts);
             let (endpoint, key) = (node.endpoint.clone(), key.clone());
-            tokio::spawn(async move {
+            asks.push(tokio::spawn(async move {
                 match asked.await {
                     Ok(()) => counts.answered.add(1),
                     Err(error) => {
@@ -115,8 +117,9 @@ impl SidecarWarm {
                     }
                 }
                 drop(slot);
-            });
+            }));
         }
+        asks
     }
 
     /// Appends `kbf_l2_sidecar_warms_total` to `out`; nothing when there are no nodes.

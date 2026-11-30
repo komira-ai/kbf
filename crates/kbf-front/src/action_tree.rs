@@ -129,7 +129,7 @@ pub use self::sidecar::{
 pub(crate) use self::waits::tallied;
 pub use self::waits::{WriteTimed, WriteWaits};
 pub(crate) use self::waits::{in_tree_write, waited_for_slot};
-pub use self::warm::{SidecarWarm, WARMS_IN_FLIGHT};
+pub use self::warm::SidecarWarm;
 
 use self::encode::{Child, Manifest};
 use self::flight::Flights;

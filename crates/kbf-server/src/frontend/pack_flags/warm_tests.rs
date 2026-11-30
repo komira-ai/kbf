@@ -14,7 +14,7 @@ use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_state::ManualClock;
 
 use super::WarmFlags;
-use crate::frontend::{self, FrontendFlags};
+use crate::frontend::{self, FrontendFlags, PackFlags};
 use crate::test_dir::scratch_dir;
 
 /// What a frontend needs of the command line apart from the pack store.
@@ -95,7 +95,7 @@ fn the_warm_flags_need_the_pack_store_and_their_key_and_make_the_setting() {
 }
 
 /// The pack flags of a store in `dir`, with the warm of `endpoints`.
-fn flags_with_warm(dir: &Path, endpoints: &[&str]) -> super::PackFlags {
+fn flags_with_warm(dir: &Path, endpoints: &[&str]) -> PackFlags {
     let mut argv = BASE.to_vec();
     argv.extend(&STORE[..2]);
     let pack_key = file(dir, "pack.json", PACK_KEYS);
@@ -186,7 +186,9 @@ async fn the_warm_asks_a_node_for_the_first_byte_signed_with_its_own_key() {
     };
     let warm = flags.warm("tierstore-fake", "us-east-1").expect("a warm");
 
-    warm.ask(&key);
+    for ask in warm.ask(&key) {
+        ask.await.expect("the ask ended");
+    }
 
     let line = |endpoint: &str, result: &str| {
         format!("kbf_l2_sidecar_warms_total{{endpoint=\"{endpoint}\",result=\"{result}\"}} 1\n")
@@ -196,15 +198,7 @@ async fn the_warm_asks_a_node_for_the_first_byte_signed_with_its_own_key() {
         line(refusing.endpoint(), "failed"),
     );
     let mut text = String::new();
-    // The asks are on tasks of their own: let them run until both have ended.
-    for _ in 0..100_000 {
-        text.clear();
-        warm.render(&mut text);
-        if text.contains(&answered) && text.contains(&failed) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    warm.render(&mut text);
     assert!(text.contains(&answered), "{text}");
     assert!(text.contains(&failed), "{text}");
     let path = format!("GET /tierstore-fake/{key}?");

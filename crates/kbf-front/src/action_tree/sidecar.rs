@@ -599,7 +599,8 @@ impl Sidecars {
         store_object(&*self.store, &self.retry, sidecar, Bytes::from(bytes)).await?;
         self.counters.written.add(1);
         if let Some(warm) = &self.warm {
-            warm.ask(sidecar);
+            // The asks run on their own; the write does not wait for them.
+            drop(warm.ask(sidecar));
         }
         Ok(())
     }
