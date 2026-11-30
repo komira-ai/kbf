@@ -8,7 +8,10 @@
 //! never the sidecar; new readers read only the sidecar.
 //!
 //! - [`Sidecars::emit`] is dual emission: it writes the sidecar from the cells the pack index
-//!   holds, and reads no object. A list naming an object with no recorded cells gets no sidecar:
+//!   holds, and reads no object. A whole object of at most one cell (1 MiB) needs no recorded
+//!   cells: the list gives them, as its span is `[0, size)` of `cas/l/<sha256>` and its SHA-256
+//!   is the key's, which is its one cell's digest ([`single_cells`]); the pack index is asked only
+//!   for the other keys. A list naming any other object with no recorded cells gets no sidecar:
 //!   its tree is recorded unlisted ([`kbf_pack_index::PackIndex::record_unlisted`]) and counted
 //!   (`kbf_l2_sidecar_missing_total`), for the backfill. It comes in two parts: what it reads
 //!   (the sidecar's HEAD and the cells query, `Sidecars::stage`), which writes nothing and so
@@ -20,12 +23,14 @@
 //!   whose cells are not recorded, once, in [`READ_WINDOW`] pieces fed to a
 //!   [`tierstore_list::CellHasher`] as they arrive, records the cells, writes the sidecar, and
 //!   drops the tree's unlisted row. An object the store answers 404 for is
-//!   [`SidecarError::Lost`]: the tree is not present.
+//!   [`SidecarError::Lost`]: the tree is not present. It reads a whole object of one cell too,
+//!   so a backfill still finds a tree whose object the store lost.
 //! - [`Sidecars::with_fills`] is the fill: a list dual emission left unlisted is queued, and one
 //!   task of the frontend's runs the backfill on each queued list in turn (its failure counted in
 //!   `kbf_l2_sidecar_fills_total`, not in `kbf_l2_sidecars_total`), so the list
-//!   gets its sidecar soon after its write and every object it named has its cells recorded:
-//!   the next list naming them gets its sidecar at its write ([`super::fill`]).
+//!   gets its sidecar soon after its write and every object it named has its cells recorded or
+//!   derived as dual emission derives them: the next list naming them gets its sidecar at its
+//!   write ([`super::fill`]).
 //! - [`Sidecars::record_missing`] records the cells of objects whose bytes the caller holds (the
 //!   base tree's, as the frontend publishes it), for those the pack index has none of;
 //!   [`Sidecars::record_missing_later`] does it in a task of its own.
@@ -46,7 +51,8 @@ use bytes::Bytes;
 use kbf_objstore::{ObjectKey, ObjectStoreError};
 use kbf_pack_index::cells::ObjectCells;
 use kbf_pack_index::{MAX_BATCH, PackIndex, PackIndexError};
-use tierstore_list::{CellHasher, PackCells, PackInfo};
+use tierstore::{TreeDigest, TreeLimits, TreeListV2};
+use tierstore_list::{CELL_BYTES, CellHasher, PackCells, PackInfo};
 
 use super::fill::Fills;
 use super::place::store_object;
@@ -102,6 +108,16 @@ enum Found {
     Unlisted { missing: usize },
     /// The recorded cells of every object the list names.
     Cells(BTreeMap<String, ObjectCells>),
+}
+
+/// How a backfill takes the cells of a whole object of one cell that has none recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Single {
+    /// From the list, as dual emission does: no read ([`single_cells`]). The fill's.
+    Derive,
+    /// Read from the store like any other object, which proves it is there.
+    /// [`Sidecars::backfill`]'s: the operator's backfill and the miss path.
+    Read,
 }
 
 /// What [`Sidecars::backfill`] did.
@@ -319,7 +335,7 @@ impl Sidecars {
     /// # Errors
     /// [`SidecarError`]: `v2` is not a list, or the store or the pack index failed.
     pub(crate) async fn stage(&self, v2: &[u8]) -> Result<Staged, SidecarError> {
-        let (tree, keys) = list_of(v2)?;
+        let (list, tree, keys) = list_of(v2)?;
         let sidecar = key_of(&tree)?;
         if self.store.len(&sidecar).await?.is_some() {
             return Ok(Staged {
@@ -328,8 +344,11 @@ impl Sidecars {
                 found: Found::Present,
             });
         }
-        let cells = self.cells(&keys).await?;
-        let missing = keys.len() - cells.len();
+        let mut cells = single_cells(&list);
+        let asked = unknown(&keys, &cells);
+        let recorded = self.cells(&asked).await?;
+        let missing = asked.len() - recorded.len();
+        cells.extend(recorded);
         let found = match missing {
             0 => Found::Cells(cells),
             missing => Found::Unlisted { missing },
@@ -426,16 +445,27 @@ impl Sidecars {
     /// [`SidecarError::Lost`] for an object the store does not have; otherwise
     /// [`SidecarError`].
     pub async fn backfill(&self, v2: &[u8]) -> Result<Backfilled, SidecarError> {
-        let filled = self.backfill_counted(v2).await;
+        let filled = self.backfill_counted(v2, Single::Read).await;
         if filled.is_err() {
             self.counters.failed.add(1);
         }
         filled
     }
 
-    pub(super) async fn backfill_counted(&self, v2: &[u8]) -> Result<Backfilled, SidecarError> {
-        let (tree, keys) = list_of(v2)?;
-        let mut cells = self.cells(&keys).await?;
+    /// [`Sidecars::backfill`] of `v2`, uncounted, the cells of its whole objects of one cell
+    /// read or derived as `single` says.
+    pub(super) async fn backfill_counted(
+        &self,
+        v2: &[u8],
+        single: Single,
+    ) -> Result<Backfilled, SidecarError> {
+        let (list, tree, keys) = list_of(v2)?;
+        let mut cells = match single {
+            Single::Derive => single_cells(&list),
+            Single::Read => BTreeMap::new(),
+        };
+        let asked = unknown(&keys, &cells);
+        cells.extend(self.cells(&asked).await?);
         let mut done = Backfilled::default();
         for key in &keys {
             if cells.contains_key(key) {
@@ -553,12 +583,55 @@ impl Sidecars {
     }
 }
 
-/// The tree id of `v2` (the SHA-256 of its bytes) and the keys it names, sorted and each once.
-fn list_of(v2: &[u8]) -> Result<([u8; 32], Vec<String>), SidecarError> {
-    let list = tierstore::TreeListV2::open(v2)
-        .map_err(|error| SidecarError::NotAList(error.to_string()))?;
+/// The list `v2` opened, its tree id (the SHA-256 of its bytes) and the keys it names, sorted
+/// and each once.
+fn list_of(v2: &[u8]) -> Result<(TreeListV2<'_>, [u8; 32], Vec<String>), SidecarError> {
+    let list = TreeListV2::open(v2).map_err(|error| SidecarError::NotAList(error.to_string()))?;
     let keys = list.keys().iter().map(|key| key.to_string()).collect();
-    Ok((kbf_segments::sha256(v2).hash, keys))
+    Ok((list, kbf_segments::sha256(v2).hash, keys))
+}
+
+/// The keys of `keys` that `known` has no cells of.
+fn unknown(keys: &[String], known: &BTreeMap<String, ObjectCells>) -> Vec<String> {
+    keys.iter()
+        .filter(|key| !known.contains_key(*key))
+        .cloned()
+        .collect()
+}
+
+/// The cells of each object `list` names that is a whole object of one cell, which the list
+/// itself gives, so no object is read and no cells need be recorded: a file whose span is
+/// `[0, size)` of the key `cas/l/<sha256>`, `size` at most [`CELL_BYTES`], and whose own
+/// SHA-256 in the list is that `<sha256>`. The key is content-bound (the object under it is the
+/// bytes whose SHA-256 it names), so a span from its start with the same SHA-256 is the whole
+/// object, its size is the span's, and its one cell's digest is the SHA-256 of all its bytes:
+/// the key's. A span that starts past 0, is longer than a cell, names another key, or has
+/// another SHA-256 (a prefix of the object) gives nothing; nor does a list the reader's walk
+/// refuses (its keys are left to the recorded cells).
+fn single_cells(list: &TreeListV2<'_>) -> BTreeMap<String, ObjectCells> {
+    let keys = list.keys();
+    let mut found = BTreeMap::new();
+    let walked = list.check(&TreeLimits::default(), |span| {
+        if span.offset != 0 || span.size > CELL_BYTES {
+            return;
+        }
+        // The walk hands out only spans whose key number is one of the list's keys.
+        let key = &keys[span.key as usize];
+        let whole = key.strip_prefix("cas/l/").and_then(TreeDigest::from_hex);
+        if whole == Some(span.sha256) {
+            found.insert(
+                key.to_string(),
+                ObjectCells {
+                    size: span.size,
+                    digests: vec![*span.sha256.as_bytes()],
+                },
+            );
+        }
+    });
+    match walked {
+        Ok(_) => found,
+        Err(_) => BTreeMap::new(),
+    }
 }
 
 /// The key of the sidecar of the tree `tree`: `cas/l2/` and 64 hex digits, always a key.
