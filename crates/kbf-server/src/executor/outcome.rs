@@ -160,10 +160,9 @@
 //! answered at once, spending none of [`RESUBMITS`]: `out-of-memory` is the action's,
 //! `FAILED_PRECONDITION` with `ACTION_OUT_OF_MEMORY`; `host-memory` is the farm's,
 //! `UNAVAILABLE` naming the job's last host, and never `ACTION_OUT_OF_MEMORY`. An input failure
-//! is still read first, as above. The `js-proto` this server is built with predates the
-//! host-memory reason, so it is read as its number ([`HOST_MEMORY`]); a job service of the
-//! release before never sends it, and its host-memory kills stay plain failures, run again as
-//! an `infra` ending.
+//! is still read first, as above. The reason is read as its number ([`HOST_MEMORY`]), so the
+//! check stays the same whatever `js-proto` names; a job service of the release before never
+//! sends it, and its host-memory kills stay plain failures, run again as an `infra` ending.
 //!
 //! What a job that did not end well wrote goes with the status as a detail, cut to a cap
 //! ([`output`](super::output)); the code and the message above are unchanged by it.
@@ -195,9 +194,8 @@ pub(crate) const LIST_REFUSALS: u32 = 2;
 
 /// The number of the job service's `RESULT_REASON_HOST_MEMORY`, appended to `ResultReason` after
 /// input-failed: the job's host ran out of memory, and the job service placed the job again
-/// until it gave up. Read from `JobResult.reason` as a number, since the `js-proto` this server is
-/// built with has no name for it.
-pub(super) const HOST_MEMORY: i32 = 6;
+/// until it gave up. Read from `JobResult.reason` as a number.
+pub(super) const HOST_MEMORY: i32 = ResultReason::HostMemory as i32;
 
 /// The `ErrorInfo.reason` of an action killed at its memory limit at its last attempt.
 pub const OUT_OF_MEMORY_REASON: &str = "ACTION_OUT_OF_MEMORY";

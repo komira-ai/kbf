@@ -1170,13 +1170,15 @@ copies the inputs out of the tree instead of running on it.
   it (`OSFamily` `macos`/`darwin`/`macosx`/`osx`, or `os=macos`), becomes a job of the job service's Macs when the
   executor is given the Macs' task bundle (`--executor-mac-task-bundle`, none by default, so nothing changes until it
   is set), and is refused as the caller's otherwise. `os_version=26` means 26 or newer: the executor refuses an
-  action that asks for more than `--executor-mac-os-version` (26). Nothing else of the platform is read: an `xcode`
-  property is neither required nor sent (the Macs have only the Command Line Tools), and like every property it stays
+  action that asks for more than `--executor-mac-os-version` (26). `kbf-network=loopback` and `kbf-mount=local` ask
+  for Unix sockets and mounts below the job's run directory, sent as the job's native options
+  ([platform-properties.md](../platform-properties.md#unix-sockets-and-mounts-on-a-mac)); an unknown value of either is
+  refused as the caller's. Nothing else of the platform is read: an `xcode` property is neither required nor sent (the Macs have only the Command Line Tools), and like every property it stays
   part of the action digest ([platform-properties.md](../platform-properties.md#macos)).
 - **The job**: the release's `kbf-task` bundle by its darwin manifest digest as the image
   (`--executor-mac-task-bundle`; its entrypoint runs), no layer, constraints of only `os=macos` and `arch=arm64` (no
   `exec`, no `xcode`: the job service runs a macOS job that names an image natively, komira-ai/jobscheduler#1022), no
-  network, a wall limit of the action's timeout plus the run margin (3300 s with the defaults); the action tree
+  network beyond the Mac's loopback, the native options the action asked for (none by default), a wall limit of the action's timeout plus the run margin (3300 s with the defaults); the action tree
   read-only at `/work/.kbf-tree` and the put mount read-write at `/work/.kbf-out`, both `no_exec`. The tree is a
   mount from tierstore's mount provider (`provider: tierstore`, `ref`: the key of the tree's tree list, as a Linux
   job's provider layer names it), which on a Mac answers with the tree on tierstore's NFS loopback mount, made

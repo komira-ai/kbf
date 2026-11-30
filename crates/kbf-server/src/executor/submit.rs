@@ -57,7 +57,7 @@ use ring::digest::{SHA256, digest};
 use tokio::time::Instant;
 
 use crate::executor::config::{Config, InputTree};
-use crate::executor::mac::{MacJob, System, check_version, mac_argv, mac_spec};
+use crate::executor::mac::{MacJob, MacOptions, System, check_version, mac_argv, mac_spec};
 use crate::executor::metrics::Metrics;
 use crate::executor::out::{PutDirRoots, TASK_IN_TREE, provider_layer};
 use crate::executor::outcome::Settled;
@@ -218,10 +218,15 @@ pub(super) async fn prepare(
     })?;
     pinned(&facts.image)?;
     let wall = ctx.cfg.wall(timeout);
-    if let System::Macos { os_version } = facts.system {
+    if let System::Macos {
+        os_version,
+        options,
+    } = facts.system
+    {
         let times = (timeout, wall);
         let action = (action, decoded);
-        return prepare_mac(ctx, run, action, booking, times, os_version, (class, sent)).await;
+        let asked = (os_version, options);
+        return prepare_mac(ctx, run, action, booking, times, asked, (class, sent)).await;
     }
     let Some(roots) = &ctx.cfg.task_out else {
         return Err(no_roots("a Linux action"));
@@ -266,17 +271,18 @@ fn no_roots(what: &str) -> Settled {
 }
 
 /// The Mac job of `run`, which runs `action` with `booking` for `times` (the timeout and the
-/// wall limit) on a Mac of at least `os_version` when it names one, labelled with `class`:
-/// refused as the caller's when this executor has no Macs, when the action asks for a newer
-/// macOS than they run, when it asks for a whole machine, or when the executor has no roots for
-/// its put directory. Nothing else of the action's platform (an `xcode`, say) is read or sent.
+/// wall limit) on a Mac of at least `os_version` when it names one, with the native `options` it
+/// asked for, labelled with `class`: refused as the caller's when this executor has no Macs, when
+/// the action asks for a newer macOS than they run, when it asks for a whole machine, or when the
+/// executor has no roots for its put directory. Nothing else of the action's platform (an
+/// `xcode`, say) is read or sent.
 async fn prepare_mac(
     ctx: &Preparer<'_>,
     run: RunId,
     (action, decoded): (&Digest, Option<&DecodedAction>),
     booking: Booking,
     (timeout, wall): (Duration, Duration),
-    os_version: Option<u32>,
+    (os_version, options): (Option<u32>, MacOptions),
     (class, sent): (&SizeClass, &ActionLabel),
 ) -> Result<Prepared, Settled> {
     let Some(pool) = &ctx.cfg.mac else {
@@ -311,6 +317,7 @@ async fn prepare_mac(
         wall_seconds: wall_seconds(wall),
         labels: labels(ctx, Some(class)),
         history_key: class.history_key(sent).unwrap_or_default(),
+        options,
     });
     Ok(Prepared {
         spec,
@@ -402,6 +409,8 @@ fn put_dir_spec(
         network: NetworkLevel::None.into(),
         ports: Vec::new(),
         host_ports: Vec::new(),
+        // The native options are a Mac job's only.
+        native: None,
         layers: vec![match job.form {
             InputTree::Manifests => job.roots.layer(job.tree),
             InputTree::Provider => provider_layer(job.tree),

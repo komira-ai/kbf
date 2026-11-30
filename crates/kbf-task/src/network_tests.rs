@@ -58,12 +58,41 @@ fn the_commands_platform_is_read_only_when_the_action_has_none() {
     );
 }
 
+/// Asserts that `kbf-network=loopback`, under any case of the name, from the Action's platform
+/// or the Command's, runs the Command as no property does: loopback and Unix sockets only
+/// ([`Network::Denied`]). Catches a task that refuses the value a Mac action names to ask the
+/// job service for Unix sockets (the job would fail at its start), or that opens the network
+/// for it.
+#[test]
+fn loopback_runs_the_command_as_no_property_does() {
+    let loopback = platform(&[("kbf-network", "loopback")]);
+    assert_eq!(read(Some(loopback.clone()), None).unwrap(), Network::Denied);
+    assert_eq!(read(None, Some(loopback)).unwrap(), Network::Denied);
+    assert_eq!(
+        read(Some(platform(&[("KBF-Network", "loopback")])), None).unwrap(),
+        Network::Denied
+    );
+}
+
+/// Asserts the refusal of a value the tool does not take names it and both values it takes.
+#[test]
+fn an_unknown_value_is_refused_naming_it_and_the_values_taken() {
+    let error = read(Some(platform(&[("kbf-network", "on")])), None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid command: the platform property kbf-network=\"on\" is neither \"allow\" nor \
+         \"loopback\", the values it takes"
+    );
+}
+
 #[test]
 fn every_other_value_and_a_repeat_is_invalid() {
     for pairs in [
         vec![("kbf-network", "ALLOW")],
+        vec![("kbf-network", "Loopback")],
         vec![("kbf-network", "")],
         vec![("kbf-network", "off")],
+        vec![("kbf-network", "loopback"), ("kbf-network", "loopback")],
         vec![("kbf-network", "allow"), ("kbf-network", "allow")],
         vec![("kbf-network", "allow"), ("KBF-network", "allow")],
     ] {
