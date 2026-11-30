@@ -91,6 +91,10 @@ executor-input-tree = "manifests"
 # executor-insecure-argv-secrets = "VALUE"
 # The CA certificate (PEM) the job service's certificate chains to: the only trust anchor, no system roots are consulted. Needed for an `https` job service and refused for an `http` one. Used only with `--executor js-agent`
 # executor-job-ca-file = "PATH"
+# A file with the bearer token of the job service's client of the pull-request-check class, readable by its owner alone (mode 0600 or 0400). Given, the jobs of a build whose CI run token GitHub signed for a `pull_request` run of a `komira-ai` repository are submitted, read and cancelled with it. Left out, such jobs are the default class's. Used only with `--executor js-agent`
+# executor-job-pr-check-token-file = "PATH"
+# A file with the bearer token of the job service's client of the release class, readable by its owner alone (mode 0600 or 0400). Given, the jobs of a build whose CI run token (header `x-ci-oidc-token`) GitHub signed for a run of `release.yml` on `main` or a tag of a `komira-ai` repository are submitted, read and cancelled with it. Left out, such jobs are the default class's. Used only with `--executor js-agent`
+# executor-job-release-token-file = "PATH"
 # A file with the bearer token of the job service, readable by its owner alone (mode 0600 or 0400). The secret is never a flag: a command line is world-readable. Used only with `--executor js-agent`
 # executor-job-token-file = "PATH"
 # The job service, as `https://host[:port]`, or `http://` to a loopback host. Used only with `--executor js-agent`

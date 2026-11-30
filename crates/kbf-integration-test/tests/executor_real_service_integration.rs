@@ -265,7 +265,7 @@ impl Rig {
         metrics: &Arc<Metrics>,
     ) -> Executor {
         let deps = Deps {
-            client,
+            clients: client.into(),
             ingest: ingest.clone(),
             inputs: inputs.clone(),
             metrics: Arc::clone(metrics),
@@ -302,6 +302,7 @@ impl Rig {
             decoded: None,
             arrival: kbf_front::Arrival::now(),
             presubmit: kbf_front::PresubmitSplit::default(),
+            run_token: None,
         };
         let ticket = self.exec.submit(submission).expect("the executor takes it");
         Caller {

@@ -103,7 +103,7 @@ pub async fn idle_executor() -> (Executor, Arc<FakeJobServer>) {
     cfg.poll = Duration::from_millis(20);
     let seams = Arc::new(Idle);
     let deps = Deps {
-        client: fake.client().expect("a job client"),
+        clients: fake.client().expect("a job client").into(),
         ingest: seams.clone(),
         inputs: seams,
         metrics: Arc::new(Metrics::default()),

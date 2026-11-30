@@ -85,6 +85,8 @@ struct Record {
     /// The order the job was recorded in, which listings follow.
     seq: u64,
     id: String,
+    /// The name of the client that submitted the job (`Job.client`).
+    client: String,
     /// The job as submitted, file contents included: what a host would be sent.
     spec: JobSpec,
     state: JobState,
@@ -116,8 +118,8 @@ fn live(state: JobState) -> bool {
     state == JobState::Queued || on_host(state)
 }
 
-/// The name the service records on a job submitted with its `--token-file` token, the one
-/// token the fake takes (`Job.client`).
+/// The name the service records on a job submitted with [`TOKEN`](super::TOKEN), the token
+/// the fake takes before any client is added (`Job.client`).
 pub const CLIENT: &str = "default";
 
 /// The job as a read answers it: the file contents and the callback's key empty, the
@@ -141,7 +143,7 @@ fn view(record: &Record, hosts: &BTreeMap<String, Host>) -> Job {
         times: Some(record.times),
         host_silent_since_ms: silent,
         cancel_requested: record.cancel_requested,
-        client: Some(CLIENT.to_owned()),
+        client: Some(record.client.clone()),
         queue_status: None,
         attempts: 0,
         events: Vec::new(),
@@ -335,7 +337,13 @@ impl State {
     /// A network level left unspecified is recorded, and compared and answered, as `none`, the
     /// level the proto reads it as: the released service stores it so, and a repeat that names
     /// `none` or leaves it unspecified is the same job.
-    pub(super) fn submit(&mut self, mut spec: JobSpec) -> Result<Job, Status> {
+    pub(super) fn submit(&mut self, spec: JobSpec) -> Result<Job, Status> {
+        self.submit_as(CLIENT, spec)
+    }
+
+    /// [`submit`](Self::submit) by the client `client`: an id another client holds is
+    /// `job-id-conflict`, even for the same job.
+    pub(super) fn submit_as(&mut self, client: &str, mut spec: JobSpec) -> Result<Job, Status> {
         self.sweep();
         if spec.network == i32::from(NetworkLevel::Unspecified) {
             spec.set_network(NetworkLevel::None);
@@ -374,7 +382,7 @@ impl State {
             return Err(refusal_status(RefusalCode::WallTimeAboveCeiling, detail));
         }
         if let Some(held) = self.jobs.get(&spec.job_id) {
-            if same_job(&held.spec, &spec) {
+            if held.client == client && same_job(&held.spec, &spec) {
                 return Ok(view(held, &self.hosts));
             }
             let detail = format!("{} names another job", spec.job_id);
@@ -392,6 +400,7 @@ impl State {
         let record = Record {
             seq: self.seq,
             id: id.clone(),
+            client: client.to_owned(),
             spec,
             state: JobState::Queued,
             start_failure: StartFailureCode::Unspecified,
@@ -425,17 +434,40 @@ impl State {
         }
     }
 
-    /// `GetJob`.
+    /// The job `id` as the client `client` may see it: a job another client submitted is
+    /// answered as one no row holds.
+    fn owned(&self, client: &str, id: &str) -> Result<&Record, Status> {
+        let held = self.jobs.get(id).filter(|record| record.client == client);
+        held.ok_or_else(|| not_found(id))
+    }
+
+    /// `GetJob` by the default client.
+    #[cfg(test)]
     pub(super) fn get(&mut self, id: &str) -> Result<Job, Status> {
+        self.get_as(CLIENT, id)
+    }
+
+    /// `GetJob` by the client `client`.
+    pub(super) fn get_as(&mut self, client: &str, id: &str) -> Result<Job, Status> {
         self.sweep();
-        let record = self.jobs.get(id).ok_or_else(|| not_found(id))?;
+        let record = self.owned(client, id)?;
         Ok(view(record, &self.hosts))
     }
 
     /// `ListJobs`: the matching jobs in the order they were recorded, a page at a time. A
     /// page token is one this fake gave (`p<n>`), bound to the filters of the listing it
     /// continues; any other token, or one given with other filters, is `INVALID_ARGUMENT`.
+    #[cfg(test)]
     pub(super) fn list(&mut self, request: &ListJobsRequest) -> Result<ListJobsResponse, Status> {
+        self.list_as(CLIENT, request)
+    }
+
+    /// `ListJobs` by the client `client`: only its own jobs, whatever the filter.
+    pub(super) fn list_as(
+        &mut self,
+        client: &str,
+        request: &ListJobsRequest,
+    ) -> Result<ListJobsResponse, Status> {
         self.sweep();
         let filter = without_page(request);
         let after = match request.page_token.as_str() {
@@ -455,7 +487,9 @@ impl State {
         let mut matching: Vec<&Record> = self
             .jobs
             .values()
-            .filter(|record| record.seq > after && listed(record, request))
+            .filter(|record| {
+                record.client == client && record.seq > after && listed(record, request)
+            })
             .collect();
         matching.sort_by_key(|record| record.seq);
         let more = matching.len() > size;
@@ -482,10 +516,20 @@ impl State {
     /// `CancelJob` (design section 5.3): a queued job is cancelled at once, and has ended, so
     /// it answers without the intent (`cancel_requested`); a job on a host gets the intent and
     /// ends when the host reports it stopped; an ended job is unchanged.
+    #[cfg(test)]
     pub(super) fn cancel(&mut self, id: &str) -> Result<Job, Status> {
+        self.cancel_as(CLIENT, id)
+    }
+
+    /// `CancelJob` by the client `client`.
+    pub(super) fn cancel_as(&mut self, client: &str, id: &str) -> Result<Job, Status> {
         self.sweep();
         let now = self.now_ms;
-        let record = self.jobs.get_mut(id).ok_or_else(|| not_found(id))?;
+        let held = self
+            .jobs
+            .get_mut(id)
+            .filter(|record| record.client == client);
+        let record = held.ok_or_else(|| not_found(id))?;
         if record.state == JobState::Queued {
             record.reason = ResultReason::Cancelled;
             end(record, JobState::Cancelled, now);
@@ -496,9 +540,15 @@ impl State {
     }
 
     /// `GetResult`: the result of an ended job, refused for a live one.
+    #[cfg(test)]
     pub(super) fn result(&mut self, id: &str) -> Result<JobResult, Status> {
+        self.result_as(CLIENT, id)
+    }
+
+    /// `GetResult` by the client `client`.
+    pub(super) fn result_as(&mut self, client: &str, id: &str) -> Result<JobResult, Status> {
         self.sweep();
-        let record = self.jobs.get(id).ok_or_else(|| not_found(id))?;
+        let record = self.owned(client, id)?;
         if live(record.state) {
             return Err(Status::failed_precondition(format!(
                 "job {id} has not ended, so it has no result"
@@ -521,9 +571,15 @@ impl State {
     /// `GetLogs` without a stream (the one call the client makes): the job's state, and the
     /// tails of its result once it has one; a live job answers empty tails. A stream, an
     /// offset, a page size and a follow are not read.
+    #[cfg(test)]
     pub(super) fn logs(&mut self, id: &str) -> Result<GetLogsResponse, Status> {
+        self.logs_as(CLIENT, id)
+    }
+
+    /// `GetLogs` by the client `client`.
+    pub(super) fn logs_as(&mut self, client: &str, id: &str) -> Result<GetLogsResponse, Status> {
         self.sweep();
-        let record = self.jobs.get(id).ok_or_else(|| not_found(id))?;
+        let record = self.owned(client, id)?;
         let ended = !live(record.state);
         Ok(GetLogsResponse {
             state: record.state.into(),
@@ -697,6 +753,12 @@ impl State {
             .into_iter()
             .map(|record| view(record, &self.hosts))
             .collect()
+    }
+
+    /// The name of the client that submitted the job `id`.
+    pub(super) fn submitter(&mut self, id: &str) -> Option<String> {
+        self.sweep();
+        self.jobs.get(id).map(|record| record.client.clone())
     }
 
     /// The job `id` as it was submitted, file contents included.

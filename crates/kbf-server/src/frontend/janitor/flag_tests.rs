@@ -366,6 +366,7 @@ fn open_row(n: u64, dir: &str) -> (OperationId, OpRow) {
         key: Some(dir.to_owned()),
         whole_machine: false,
         tree: None,
+        class: None,
     };
     (OperationId(n), row)
 }

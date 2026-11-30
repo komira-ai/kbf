@@ -190,6 +190,7 @@ async fn a_follower_is_answered_with_the_failure_of_the_operation_it_follows() {
         key: Some("cas/b/1/aa".to_owned()),
         whole_machine: false,
         tree: None,
+        class: None,
     };
     let other = kbf_types::OperationId(900_000);
     assert_eq!(theirs.open_op(other, &row), Ok(rows::Opened::Ours));

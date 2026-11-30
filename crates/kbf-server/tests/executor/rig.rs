@@ -367,7 +367,7 @@ impl Rig {
         let (inputs, ingest) = (Arc::new(FakeInputs::new()), Arc::new(FakeIngest::new()));
         let metrics = Arc::new(Metrics::default());
         let deps = Deps {
-            client: fake.client().expect("a client"),
+            clients: fake.client().expect("a client").into(),
             ingest: ingest.clone(),
             inputs: inputs.clone(),
             metrics: Arc::clone(&metrics),
@@ -390,7 +390,7 @@ impl Rig {
     /// An executor of `cfg` over this rig's job service and fakes.
     pub fn executor_of(&self, cfg: Config, store: Option<Arc<dyn Store>>) -> Executor {
         let deps = Deps {
-            client: self.fake.client().expect("a client"),
+            clients: self.fake.client().expect("a client").into(),
             ingest: self.ingest.clone(),
             inputs: self.inputs.clone(),
             metrics: Arc::clone(&self.metrics),
@@ -456,6 +456,7 @@ impl Rig {
                 decoded: None,
                 arrival: kbf_front::Arrival::now(),
                 presubmit: kbf_front::PresubmitSplit::default(),
+                run_token: None,
             })
             .expect("the executor takes the action");
         Caller {

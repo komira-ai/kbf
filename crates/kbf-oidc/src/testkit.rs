@@ -291,6 +291,24 @@ pub fn good_claims(issuer: &str) -> Value {
     })
 }
 
+/// The claims of the token of a CI run (a push to main of a release workflow), valid at [`NOW`]
+/// for `issuer` and `audience`.
+pub fn run_claims(issuer: &str, audience: &str) -> Value {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let workflow = "komira-ai/komira/.github/workflows/release.yml@refs/heads/main";
+    json!({
+        "iss": issuer, "aud": audience,
+        "exp": NOW + 300, "iat": NOW, "nbf": NOW,
+        "jti": format!("run-jti-{}", SERIAL.fetch_add(1, Ordering::SeqCst)),
+        "repository": "komira-ai/komira", "repository_owner": "komira-ai",
+        "repository_id": "7777",
+        "workflow_ref": workflow, "job_workflow_ref": workflow,
+        "ref": "refs/heads/main", "event_name": "push",
+        "runner_environment": "github-hosted",
+        "sha": "0123456789abcdef0123456789abcdef01234567",
+    })
+}
+
 /// `claims` signed by `key` under its own `kid`.
 pub fn mint(key: &TestKey, claims: &Value) -> String {
     mint_with(

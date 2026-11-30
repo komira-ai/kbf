@@ -140,6 +140,11 @@ These are the settings kbf's own Buck2 sample projects use.
   for a proxy that wants one.
 - For a plain-text address on a trusted network, use `tls = false` and
   `grpc://<host>:8980`.
+- A CI job can send its run's token for the job queue's priority:
+  `http_headers = x-ci-oidc-token:<token>`. The token is the GitHub Actions OIDC token of the
+  run, requested with `id-token: write` and the audience `kbf-job-class`. It is for priority
+  only: it is not authentication (`buck2_auth` still is), and a build without one runs as the
+  default class. See [direct-js.md](../design/direct-js.md), "Job classes".
 
 The properties go in the execution platform's `CommandExecutorConfig`. This is a platform
 rule for a Linux container image:

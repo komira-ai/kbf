@@ -249,6 +249,7 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
             decoded: None,
             arrival: kbf_front::Arrival::now(),
             presubmit: kbf_front::PresubmitSplit::default(),
+            run_token: None,
         })
         .expect("the executor takes the action");
     let mut stage = ticket.stage;

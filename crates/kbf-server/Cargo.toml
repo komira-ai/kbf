@@ -43,6 +43,8 @@ kbf-job-client.workspace = true
 kbf-log.workspace = true
 kbf-map.workspace = true
 kbf-mapsync.workspace = true
+# The check of a CI run's token, which classes a build's jobs (src/executor/class.rs).
+kbf-oidc.workspace = true
 kbf-caps.workspace = true
 kbf-enroll-registry.workspace = true
 kbf-meta.workspace = true
@@ -121,6 +123,8 @@ tierstore-list.workspace = true
 kbf-sim.workspace = true
 # An in-process job service on loopback (src/executor, tests/executor).
 kbf-job-client = { workspace = true, features = ["fake"] }
+# Signed run tokens and a key source with no socket (src/executor/class_tests.rs, tests/executor).
+kbf-oidc = { workspace = true, features = ["testkit"] }
 # The in-memory state store (src/start.rs, src/frontend, src/farm/durable and tests/), and a
 # Postgres database of its own for a test (tests/state_store_postgres.rs).
 kbf-pack-index = { workspace = true, features = ["test-database", "test-support"] }

@@ -111,6 +111,7 @@ fn op_row(tag: u8) -> kbf_server::executor::rows::OpRow {
         key: None,
         whole_machine: false,
         tree: None,
+        class: None,
     }
 }
 

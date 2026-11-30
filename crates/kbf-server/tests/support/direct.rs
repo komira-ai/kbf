@@ -186,7 +186,7 @@ impl Direct {
             cache,
         });
         let deps = Deps {
-            client: self.fake.client().expect("a job client"),
+            clients: self.fake.client().expect("a job client").into(),
             ingest: seams.clone(),
             inputs: seams,
             metrics: Arc::clone(&self.metrics),

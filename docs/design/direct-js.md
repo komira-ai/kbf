@@ -117,7 +117,7 @@ once; an operation left with no stream for `--executor-no-caller-grace-secs` (60
 |---|---|
 | `meta/next_op` | the shared counter operation ids are reserved from, in blocks of 1024 (the format of earlier releases) |
 | `exec/live/<instance>` | this process is alive; renewed every quarter of `--executor-live-secs` (20 s), with that time to live |
-| `exec/op/<operation>` | an unfinished operation: owner, instance, action, attempt, job id, put directory, and the tree list its job reads when it has one (version byte + JSON) |
+| `exec/op/<operation>` | an unfinished operation: owner, instance, action, attempt, job id, put directory, the tree list its job reads when it has one, and the job class when it is not the default (version byte + JSON) |
 | `exec/act/<hash>-<size>/<instance, hex>` | the unfinished operation of an action (version byte + 8-byte id), written with the first attempt's `exec/op/` row and deleted with its answer |
 | `exec/watch/<operation>/<instance, hex>` | a caller of this process waits on an operation another process runs; renewed every quarter of `--executor-live-secs` while one does, with that time to live |
 | `done/<operation>`, `doneof/<operation>` | how it finished and what it ran (the format of earlier releases), at least 10 minutes |
@@ -151,12 +151,73 @@ reads (the provider form, and every Mac job), is a field an earlier release igno
 such a row has an earlier release's bytes. A row an earlier release writes names no list (one it takes up and writes again
 loses the field), so the collector of tree lists protects that release's lists by their age alone.
 
-## 4. What is kept as a bound
+## 4. Job classes
+
+A job has a class, `default`, `pr-check` or `release`, which the job service uses to order its queue. The class is the job
+service's: kbf does not send it in a request. The job service reads it from the client whose token submitted the job, so kbf
+holds one client per class and submits each job with the client of its class.
+
+**Where the class comes from.** A build sends its CI run's GitHub Actions OIDC token in the request header `x-ci-oidc-token`
+(Buck2: `[buck2_re_client] http_headers = x-ci-oidc-token:<token>`). The name does not start with `x-kbf-` because the farm's
+proxy strips those. The front passes the header on unchecked, in `Submission::run_token`; a header given twice, empty, not
+visible ASCII or over 8 KiB is no token. The executor decides the class once, when it opens an operation (a fresh start in
+`run::run`), with `RunVerifier` of `kbf-oidc`:
+
+- The token is RS256-signed with GitHub's keys (issuer `https://token.actions.githubusercontent.com`; the keys are fetched
+  over https with the host's roots, at most every 30 s, with a 5 s timeout). Its `aud` must be `kbf-job-class`. Its times are
+  checked.
+- It is not spent: there is no `jti` replay check, because the same token comes on every request of a build. It is taken for
+  6 hours after its `iat` (the limit of a GitHub-hosted job) instead of its own 5-minute `exp`.
+- `release`: the run's `workflow_ref` is `<repository>/.github/workflows/release.yml@<ref>` with `<ref>` either
+  `refs/heads/main` or `refs/tags/` followed by a name; the event is `push`, `workflow_dispatch` or `release`; the runner is
+  GitHub-hosted; and the owner is `komira-ai`, both in the `repository_owner` claim and in the owner part of `repository`.
+- `pr-check`: a `komira-ai` repository's run with the event `pull_request` or `pull_request_target`.
+- Everything else is `default`: `merge_group`, `schedule`, other workflows, other branches, a self-hosted runner.
+
+An absent token, one that does not verify, and one that cannot be checked (GitHub's keys cannot be reached) are `default`. A
+class never refuses an Execute. Nothing a pull request can write is read for the class: not a header such as `farm-qos:
+release`, not a label, not a platform property. The token only chooses a priority; it does not authenticate the caller.
+
+**One client per class.** `--executor-job-token-file` is the `default` client and stays required.
+`--executor-job-release-token-file` and `--executor-job-pr-check-token-file` are each optional (the `[executor]` keys of the
+same names), files read like the first. With either given, run tokens are verified; with neither, nothing changes and every
+job is the default client's. A class with no client is submitted as `default`. The class recorded for an operation is the
+class whose client submitted its job.
+
+**The row.** The class is the optional field `class` of the operation's `exec/op/` row (`"release"` or `"pr-check"`), left
+out for `default`, so a default row has an earlier release's bytes. A row with no `class`, or with a name this release does not
+know, reads as `default`.
+
+**Every later call uses the same client.** `GetJob`, `GetResult`, `GetLogs` and `CancelJob`, and the follower's `ListJobs`,
+use the client of the job's class, also on a frontend that takes the operation up from its row. The job service shows a
+`client`-role caller only its own jobs; another client's job answers as unknown, and the executor would run the action again.
+The follower sends one `ListJobs` for each class among the jobs it follows, each with its class's client; a failure of any is a
+failure of the round. The readiness probe (`/readyz`) reads the probe job with every class's client and fails naming the class
+whose client is not served.
+
+**Joins.** The join key is the instance and the action, not the class. Two operations of one action from builds of different
+classes join; the joiner gets the first one's answer, and the job keeps the class it was submitted with.
+
+**Failure modes.** A token that does not verify costs the build its priority and nothing else. A class client whose token the
+job service does not serve keeps `/readyz` failing, naming the class, as a refused default token does. Class clients are a setting of the
+job service as well: its `[[client]]` entries have an optional `class` (`"release"`, `"pr-check"` or `"default"`), and the farm
+needs two entries beside kbf's own, for example `kbf-release` with `class = "release"` and `kbf-pr-check` with
+`class = "pr-check"`, each with a token file of its own. Making the entries, placing the token files on each frontend host and
+setting the flags is a step the owner takes by hand ([job-service-cutover.md](../deploy/job-service-cutover.md)). The CI
+workflows must fetch the token (`id-token: write`, audience `kbf-job-class`) and put it in the header; a build whose workflow
+does not is `default`.
+
+**What an earlier release loses by not knowing `class` (B8).** It ignores the field and reads a classed job with its one
+default client; the job service answers that client as unknown, and the earlier release runs the action again. That happens
+only in a rollback with class clients configured. The safe order: configure class tokens only when every frontend runs this
+release, and take the flags out before any frontend goes back.
+
+## 5. What is kept as a bound
 
 Nothing counts jobs. The one bound is a memory guard: at most 65 536 open operations per process (`MAX_OPEN`), past which an
 Execute is refused `UNAVAILABLE`.
 
-## 5. Measured
+## 6. Measured
 
 `kbf_executor_phase_seconds` has `submit` (the Execute to the job service's answer to its submit) and `execute` (the Execute
 to its callers answered) beside the earlier phases; their medians, before and after on the farm, are the numbers this change is

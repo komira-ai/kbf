@@ -595,6 +595,7 @@ fn js_flags(config: crate::executor::Config) -> super::super::JsAgentFlags {
         config,
         job_url: String::new(),
         token_file: "/nowhere/token".into(),
+        class_token_files: Default::default(),
         ca_file: None,
         base_image: image.clone(),
         kbf_image: image,

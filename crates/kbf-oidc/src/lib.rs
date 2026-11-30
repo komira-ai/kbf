@@ -1,6 +1,9 @@
 //! Verifies a GitHub Actions OIDC token against an allow-list
-//! (`docs/design/updates.md` section 5.1). The caller is the coordinator (`kbf-coordinator`),
-//! which verifies the token of a CI job; nothing else uses it.
+//! (`docs/design/updates.md` section 5.1). The caller of [`Verifier`] is the coordinator
+//! (`kbf-coordinator`), which verifies the token of a CI job. [`RunVerifier`] (module `run`) is
+//! for the frontend's executor (`kbf-server`), which classes a build's jobs by its CI run: it
+//! checks the token's authenticity and time, spends nothing, and leaves who the run is to its
+//! caller.
 //!
 //! One rule set, in this order (RFC 8725): the token's shape and header ([`jwt`]: `alg`
 //! is `RS256` by fiat, no key-locating headers), the key by `kid` and the signature
@@ -15,6 +18,7 @@ mod config;
 mod https;
 mod jwt;
 mod keys;
+mod run;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -25,6 +29,7 @@ use serde_json::{Map, Value};
 pub use config::{AllowList, ConfigError, DEFAULT_SERVICES, LEEWAY_SECS, OidcConfig};
 pub use https::{HttpsKeys, Roots};
 pub use keys::{KeyCache, KeySource};
+pub use run::{RUN_WINDOW_SECS, RunClaims, RunVerifier};
 
 /// The most `jti`s remembered. A full cache refuses new tokens rather than forget one.
 pub const MAX_REMEMBERED_JTIS: usize = 10_000;
@@ -217,12 +222,8 @@ impl Verifier {
     /// # Errors
     /// The first [`Refusal`] in the rule set's order.
     pub async fn verify(&self, token: &str) -> Result<Verified, Refusal> {
-        let parsed = jwt::parse(token)?;
         let now = (self.clock)();
-        let key = self.keys.key(&parsed.kid, now).await?;
-        if !jwt::signature_holds(&key.n, &key.e, parsed.signing_input, &parsed.signature) {
-            return Err(Refusal::BadSignature);
-        }
+        let parsed = authentic(token, &self.keys, now).await?;
         let claims = &parsed.claims;
         // The first entry that admits the token wins; when none does, the refusal is the
         // first entry's, which for a one-entry list is the entry's own.
@@ -339,6 +340,21 @@ impl Verifier {
     }
 }
 
+/// `token` taken apart, its key found by `kid` and its signature checked: the steps both
+/// verifiers share. Nothing in the returned claims is trusted for anything else yet.
+async fn authentic<'a>(
+    token: &'a str,
+    keys: &KeyCache,
+    now: u64,
+) -> Result<jwt::Parsed<'a>, Refusal> {
+    let parsed = jwt::parse(token)?;
+    let key = keys.key(&parsed.kid, now).await?;
+    if !jwt::signature_holds(&key.n, &key.e, parsed.signing_input, &parsed.signature) {
+        return Err(Refusal::BadSignature);
+    }
+    Ok(parsed)
+}
+
 /// `aud` is one string equal to `want`, or an array of exactly that one string.
 fn audience_is(claims: &Map<String, Value>, want: &str) -> Result<bool, Refusal> {
     match claims.get("aud") {
@@ -356,6 +372,8 @@ mod tests;
 mod tests_edges;
 #[cfg(test)]
 mod tests_entries;
+#[cfg(test)]
+mod tests_run;
 
 #[cfg(any(test, feature = "testkit"))]
 #[allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]

@@ -61,6 +61,7 @@ fn row(tag: u8) -> OpRow {
         key: Some(format!("cas/b/{tag}-1/aa")),
         whole_machine: true,
         tree: None,
+        class: None,
     }
 }
 

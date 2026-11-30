@@ -328,6 +328,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "executor-input-tree",
             "executor-insecure-argv-secrets",
             "executor-job-ca-file",
+            "executor-job-pr-check-token-file",
+            "executor-job-release-token-file",
             "executor-job-token-file",
             "executor-job-url",
             "executor-kbf-image",
