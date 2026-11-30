@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use js_proto::v1::{ExecMode, Shape};
+use js_proto::v1::{ExecMode, RetryPolicy, Shape};
 use kbf_front::{
     ActionLabel, DecodedAction, Described, Finished, Recorder, Stage, Submission, Ticket,
 };
@@ -26,6 +26,14 @@ use crate::executor::task::{RunId, build_id};
 
 pub(crate) const IMAGE: &str =
     "registry.test/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The retry policy every job of the executor asks for, written out here rather than taken from
+/// `submit::ONE_ATTEMPT`, so a test fails when that constant asks for more than one attempt.
+pub(crate) const ONE_ATTEMPT_ASKED: Option<RetryPolicy> = Some(RetryPolicy {
+    max_attempts: 1,
+    initial_backoff_seconds: None,
+    max_backoff_seconds: None,
+});
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
