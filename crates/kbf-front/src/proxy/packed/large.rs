@@ -9,14 +9,34 @@
 //!
 //! **Write** ([`Packs::put_large`]). The index is asked first: a blob it has is held and nothing
 //! is read from the client. Otherwise one HEAD of the key: an object of the right length is
-//! present (the key is content-bound and create-only, so whoever wrote it wrote these bytes) and
-//! only the row is recorded; an object of another length is refused and never replaced; no
-//! object is a streamed put of exactly the blob's size ([`LargeStore::put`]). The bytes are
-//! hashed as they pass and the put is given the blob one piece behind, so the store has not
-//! received its last byte until the digest has checked: bytes that are not the digest end the
-//! body in an error and the store leaves nothing under the key. The row is recorded only after
-//! the object is stored, so a row never points at an object that is not there; a crash between
-//! the two leaves an object no row names, which the next write of the blob records.
+//! present (the key is content-bound, so whoever wrote it wrote these bytes) and only the row is
+//! recorded. No object, or one of another length, is a content-bound streamed put of exactly
+//! the blob's size ([`ObjectStore::put_stream_content_bound`](kbf_objstore::ObjectStore)): the
+//! store is given the digest and refuses a body that is not it, and an object of another length
+//! is replaced on the condition that it is still the one the store judged. A store can keep a
+//! put whose body was cut short as the bytes that came, 0 of them when it failed before the
+//! first (SeaweedFS 4.54 does, for a put that names no digest), and such an object under the key
+//! would refuse every create-only write after it: the digest keeps it from being made, and the
+//! replace mends one that was. The bytes are hashed as they pass and the put is given the blob
+//! one piece behind, so the store has not received its last byte until the digest has checked:
+//! bytes that are not the digest end the body in an error. The row is recorded only after the
+//! object is stored whole: an object the store kept as it was, by its own HEAD or because
+//! another write made the key first, is recorded only once a HEAD finds it of the blob's length,
+//! and one of another length is refused, as a store that cannot replace an object leaves it. A
+//! row never points at an object that is not there; a crash between the two leaves an object no
+//! row names, which the next write of the blob records.
+//!
+//! **Held** ([`Packs::missing_checked`], FindMissingBlobs). A large blob the index has a row for
+//! is held only while the store has its object whole: the object's length is asked of the store
+//! (one HEAD per blob, at most [`MAX_LARGE_CHECKS`] blobs per question, [`HEADS_IN_FLIGHT`] at
+//! once, each within [`LARGE_CHECK_TIMEOUT`]), and an object shorter than the blob (a write the
+//! store kept cut short) is an absence of it for the packs' loss guard ([`Packs::absent`]), which
+//! has the index forget it once a second look some time later confirms it. The blob is then
+//! missing, and the client uploads it again, which replaces the object. Nothing on the farm reads
+//! a large blob through the frontend for a job (tierstore reads `cas/l/` itself), so without this
+//! no read would ever tell the guard. An object the store does not have at all is left to the
+//! reads, as before. A length the store does not answer, or not in time, and a blob past the
+//! first [`MAX_LARGE_CHECKS`], are answered from the row.
 //!
 //! **Read** ([`Packs::read_large`]). The range is read from the object in windows of
 //! [`READ_WINDOW_BYTES`] and sent as it is read; when the range is the whole blob it is hashed on
@@ -28,12 +48,15 @@
 //! goes to the packs' loss guard, which has the index forget the object once a second look
 //! some time later confirms it ([`Packs::absent`], [`Packs::unreadable`]).
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::StreamExt as _;
+use futures::future::OptionFuture;
 use futures::stream::{self, BoxStream};
-use kbf_objstore::{BodyStream, ByteRange, ObjectKey, ObjectStoreError};
+use kbf_objstore::{BodyStream, ByteRange, ContentBoundPut, ObjectKey, ObjectStoreError};
 use kbf_pack::is_unreadable;
 use kbf_pack_index::{Location, NewPack, PackBlob};
 use kbf_types::Digest;
@@ -43,12 +66,23 @@ use tonic::Status;
 use super::Packs;
 use super::store::{from_index, index_failed, offload, to_index};
 use crate::READ_WINDOW_BYTES;
+use crate::action_tree::HEADS_IN_FLIGHT;
 
 /// The pieces of a large blob as a client sends them, or the client's own error.
 pub type Pieces = BoxStream<'static, Result<Bytes, Status>>;
 
 /// The windows of a range of a large blob, or the failure that ended it.
 pub type LargeRead = BoxStream<'static, Result<Bytes, Status>>;
+
+/// The most large blobs of one FindMissingBlobs whose objects are asked for their length: the
+/// digests of a question are the client's, so the HEADs one makes are bounded without trusting
+/// them. A large blob past them is answered from its row.
+const MAX_LARGE_CHECKS: usize = 64;
+
+/// How long the length of one large blob's object is waited for (the store's own retries
+/// included) before the blob is answered from its row: a store that does not answer does not
+/// hold FindMissingBlobs up.
+const LARGE_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The key a large blob is stored under.
 #[must_use]
@@ -115,6 +149,84 @@ impl Packs {
         ))
     }
 
+    /// The digests among `asked` that are not held, in the order asked: those the index has no
+    /// row for ([`Packs::missing`]), and a large blob (over [`Packs::max_blob_bytes`]) whose row
+    /// the index forgot because the store does not have its object whole (the module's
+    /// **Held**). FindMissingBlobs answers this, so a client uploads such a blob again.
+    ///
+    /// # Errors
+    /// UNAVAILABLE when the index fails.
+    pub async fn missing_checked(&self, asked: &[Digest]) -> Result<Vec<Digest>, Status> {
+        let absent = self.missing(asked).await?;
+        let lacking: BTreeSet<Digest> = absent.iter().copied().collect();
+        let large: BTreeSet<Digest> = (asked.iter())
+            .filter(|digest| !self.fits(digest) && !lacking.contains(digest))
+            .copied()
+            .collect();
+        let gone: BTreeSet<Digest> = stream::iter(large.into_iter().take(MAX_LARGE_CHECKS))
+            .map(|digest| async move { self.large_gone(&digest).await.then_some(digest) })
+            .buffer_unordered(HEADS_IN_FLIGHT)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        if gone.is_empty() {
+            return Ok(absent);
+        }
+        Ok((asked.iter())
+            .filter(|digest| lacking.contains(digest) || gone.contains(digest))
+            .copied()
+            .collect())
+    }
+
+    /// Whether the index forgot the large blob `digest` because the store has its object shorter
+    /// than the blob ([`Packs::large_forgotten`]), asked within [`LARGE_CHECK_TIMEOUT`]. A length
+    /// not answered, or not in time, and a failure of the index are not a forget.
+    async fn large_gone(&self, digest: &Digest) -> bool {
+        let check = self.large_forgotten(digest);
+        match tokio::time::timeout(LARGE_CHECK_TIMEOUT, check).await {
+            Ok(Ok(forgotten)) => forgotten,
+            Ok(Err(status)) => {
+                tracing::warn!(blob = %digest, %status, "a large blob's object could not be checked: answered from its row");
+                false
+            }
+            Err(_) => {
+                tracing::warn!(blob = %digest, "a large blob's object was not checked in time: answered from its row");
+                false
+            }
+        }
+    }
+
+    /// The check of [`Packs::large_gone`], unbounded in time: an object the store has shorter
+    /// than the blob is an absence of it for the packs' loss guard ([`Packs::absent`]), whose
+    /// answer this is. An object of the blob's length, or longer, and one the store does not have
+    /// at all (which the reads of it tell the guard, as before), are left as they are: a length
+    /// asked here does not clear what a read noted.
+    ///
+    /// # Errors
+    /// UNAVAILABLE when the index fails, or the store does not answer the length.
+    async fn large_forgotten(&self, digest: &Digest) -> Result<bool, Status> {
+        // A row gone since the index was asked (another forget) is no forget of this one's.
+        let located = self.locate_stored(digest).await?;
+        let checked = located.map(|location| self.short_forgotten(location, digest));
+        Ok(OptionFuture::from(checked)
+            .await
+            .transpose()?
+            .unwrap_or(false))
+    }
+
+    /// Whether the index forgot the pack `location` names, the large blob `digest`'s place,
+    /// because the store has the object shorter than the blob's end ([`Packs::absent`]).
+    ///
+    /// # Errors
+    /// UNAVAILABLE when the store does not answer the length.
+    async fn short_forgotten(&self, location: Location, digest: &Digest) -> Result<bool, Status> {
+        let end = location.offset.saturating_add(digest.size_bytes);
+        match self.object_len(&location.pack_key).await? {
+            Some(len) if len < end => Ok(self.absent(&location.pack_key, end).await.forgotten()),
+            _ => Ok(false),
+        }
+    }
+
     /// Stores the blob `digest` (over [`Packs::max_blob_bytes`], or any other) as the object
     /// [`large_key`] from `pieces`, as it arrives, and records it in the index. Nothing is held
     /// whole. A blob the index already has is held: `open` is not called, so nothing is read.
@@ -122,7 +234,8 @@ impl Packs {
     /// # Errors
     /// INVALID_ARGUMENT when the pieces `open` gives are not exactly the digest's bytes (nothing is stored);
     /// the client's own error when a piece is one; UNAVAILABLE when the object store or the
-    /// index fails, or an object of another length is under the key.
+    /// index fails, or an object of another length is under the key and the store did not
+    /// replace it.
     pub async fn put_large(
         &self,
         digest: &Digest,
@@ -135,33 +248,33 @@ impl Packs {
         let key = ObjectKey::new(&name)
             .map_err(|e| Status::unavailable(format!("the key of {digest}: {e}")))?;
         let failed = |e: &dyn std::fmt::Display| Status::unavailable(format!("object store: {e}"));
-        match self.store.len(&key).await.map_err(|e| failed(&e))? {
-            Some(len) if len == digest.size_bytes => {}
-            Some(len) => {
-                return Err(Status::unavailable(format!(
-                    "object {name} is {len} bytes, not the {} bytes of {digest}: not replaced",
-                    digest.size_bytes
-                )));
+        let held = self.store.len(&key).await.map_err(|e| failed(&e))?;
+        if held != Some(digest.size_bytes) {
+            let refused = Arc::new(Mutex::new(None));
+            let body = verified(open(), *digest, Arc::clone(&refused));
+            let size = digest.size_bytes;
+            let written = self
+                .store
+                .put_stream_content_bound(&key, size, body, digest.hash);
+            let put = written.await;
+            let refusal = refused
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(status) = refusal {
+                return Err(status);
             }
-            None => {
-                let refused = Arc::new(Mutex::new(None));
-                let body = verified(open(), *digest, Arc::clone(&refused));
-                let put = self.store.put_stream(&key, digest.size_bytes, body).await;
-                let refusal = refused
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
-                if let Some(status) = refusal {
-                    return Err(status);
+            match put {
+                Ok(ContentBoundPut::Created) => {}
+                Ok(ContentBoundPut::Replaced { size }) => {
+                    tracing::warn!(blob = %digest, replaced_bytes = size, "a large blob's object of another length was replaced");
                 }
-                match put {
-                    // The key is content-bound: whoever wrote it wrote these bytes.
-                    Ok(()) | Err(ObjectStoreError::AlreadyExists(_)) => {}
-                    Err(e) => {
-                        self.metrics.write_failures.add(1);
-                        tracing::warn!(error = %e, blob = %digest, "a large blob was not stored");
-                        return Err(failed(&e));
-                    }
+                // Kept as it was: recorded only if it is the blob's length.
+                Ok(ContentBoundPut::Existed) => self.whole(&key, digest).await?,
+                Err(e) => {
+                    self.metrics.write_failures.add(1);
+                    tracing::warn!(error = %e, blob = %digest, "a large blob was not stored");
+                    return Err(failed(&e));
                 }
             }
         }
@@ -181,6 +294,24 @@ impl Packs {
         self.metrics.written_bytes.add(digest.size_bytes);
         self.metrics.written_blobs.add(1);
         Ok(())
+    }
+
+    /// Checks that the object `key`, which a write left as the store had it, is the blob
+    /// `digest`'s length.
+    ///
+    /// # Errors
+    /// UNAVAILABLE when the store does not answer, has no object, or has one of another length,
+    /// which is not replaced.
+    async fn whole(&self, key: &ObjectKey, digest: &Digest) -> Result<(), Status> {
+        let held = self.store.len(key).await;
+        match held.map_err(|e| Status::unavailable(format!("object store: {e}")))? {
+            Some(len) if len == digest.size_bytes => Ok(()),
+            held => Err(Status::unavailable(format!(
+                "object {key} is {}, not the {} bytes of {digest}: not replaced",
+                held.map_or_else(|| "absent".to_owned(), |len| format!("{len} bytes")),
+                digest.size_bytes
+            ))),
+        }
     }
 }
 

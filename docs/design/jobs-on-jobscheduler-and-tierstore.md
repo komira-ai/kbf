@@ -216,14 +216,20 @@ Requirement for job-rootfs build item 8 (an end-to-end run on one Linux node, a 
 - kbf-front, a frontend with no storage node (`Stored`, `Backend::stored`; `crates/kbf-front/src/proxy/stored/`,
   `src/backend/stored.rs`, `src/proxy/packed/large.rs`). What the storage node did, the frontend does with the pack
   index, the packs' object store (tierstore) and the action table, and it dials nothing:
-  - Held is the pack index, whatever the size. FindMissingBlobs asks it alone; there is no node to ask for the rest.
+  - Held is the pack index, whatever the size; there is no node to ask for the rest. FindMissingBlobs and the
+    action-cache closure check also ask the store for the length of a large blob's object (one HEAD each, at most 64
+    blobs per question): an object shorter than the blob is an absence for the packs' loss guard, so its row is
+    forgotten once a second look confirms it (`Packs::missing_checked`).
   - A blob a client uploads within the packs' bound (`Packs::max_blob_bytes`) is received whole, hashed and packed as
     today. A larger one (ByteStream `Write`, and a large output a job hands `Backend::put_streamed`) is streamed to the
     object `cas/l/<sha256>` as it arrives, hashed on the way and given to the put one piece behind so the store never
     has its last byte before the digest checked, then recorded in the pack index as a pack of one blob at offset 0.
-    An existing object of the right length is only recorded (the key is content-bound and create-only), one of another
-    length is never replaced and fails the write. The row is recorded after the object, so it never names an object
-    that is not there.
+    An existing object of the right length is only recorded (the key is content-bound). The put names the digest
+    (`put_stream_content_bound`), so the store refuses a body cut short instead of keeping what came of it (SeaweedFS
+    4.54 keeps such a put that names no digest, 0 bytes when it failed before its first), and an object of another
+    length is replaced, on the condition that it is still the object the store judged; a store that cannot replace one
+    fails the write. The row is recorded after the object, and only once the object is the blob's length, so it never
+    names an object that is not there.
   - Reads are ranged reads of the object the index names: a blob within the bound whole (BatchReadBlobs, `Read`),
     any blob in windows (`Read`; a whole-blob read is hashed on the way with its last window held until the digest
     checked, and a mismatch drops the row). `Backend::read_blob` of a large blob is refused (it is read as a stream).
