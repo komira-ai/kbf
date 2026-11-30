@@ -58,7 +58,7 @@ impl<D: Dispatch> ExecutionService<D> {
         window: &mut Presubmit<'_>,
     ) -> Result<(Submission, Digest), Status> {
         let Some(bytes) = read else {
-            return Err(missing(&[action]));
+            return Err(self.refuse_missing(&[action]));
         };
         let decoded = Action::decode(bytes).map_err(|e| {
             Status::invalid_argument(format!("action {action} does not decode: {e}"))
@@ -144,7 +144,7 @@ impl<D: Dispatch> ExecutionService<D> {
                     .join(","),
                 "execute refused: input blob(s) are not in the CAS"
             );
-            return Err(missing(&absent));
+            return Err(self.refuse_missing(&absent));
         }
         // The Command and every input held: the run's preparation need not ask again, and a
         // tree written beside the check may be trusted.
@@ -176,6 +176,14 @@ impl<D: Dispatch> ExecutionService<D> {
             run_token: None,
         };
         Ok((submission, command_digest))
+    }
+
+    /// The refusal of an Execute whose blobs `absent` are not in the CAS
+    /// (FAILED_PRECONDITION, a `MISSING` violation each), counted in
+    /// [`crate::metrics::CacheMetrics::execute_missing_inputs`].
+    fn refuse_missing(&self, absent: &[Digest]) -> Status {
+        self.cache.metrics().execute_missing_inputs.add(1);
+        missing(absent)
     }
 
     /// Refuses, for an Execute the action cache answers, the platform of the action that

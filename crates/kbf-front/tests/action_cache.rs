@@ -410,3 +410,77 @@ async fn action_entry_reports_the_closure_the_entry_was_committed_with() {
     wanted.sort();
     assert_eq!(closure, wanted);
 }
+
+/// Catches an entry answered as a miss for a blob that is not held without being counted, or
+/// counted when it is served or has no entry: in `kbf_action_cache_hits_unheld_total` a lookup
+/// of an action with no entry and a served hit count nothing; a lookup whose output the index
+/// collected counts one; a lookup whose output object the store lost counts one, and so does
+/// the next lookup of it, which the index's own check (the object marked unreachable) answers.
+#[tokio::test]
+async fn a_hit_answered_as_a_miss_for_a_blob_not_held_is_counted() {
+    use kbf_objstore::{ByteRange, KeyPrefix, ObjectStore, PageSize};
+    let farm = Farm::start().await;
+    let unheld = || farm.cache.metrics().action_hits_unheld.get();
+    let collected = Blob::new("an output the index collects");
+    let lost = Blob::new("an output whose object the store loses");
+    // Apart, so that the object the store loses holds no other output.
+    farm.upload(&[&collected]).await;
+    farm.upload(&[&lost]).await;
+    let (first, second) = (Blob::new("compile a.c"), Blob::new("compile b.c"));
+    let names = |output: &Blob| ActionResult {
+        output_files: vec![output_file("out", output)],
+        ..Default::default()
+    };
+    for (action, output) in [(&first, &collected), (&second, &lost)] {
+        farm.cache
+            .write_action_result(Role::Daemon, action.digest, &names(output))
+            .await
+            .expect("daemon write");
+    }
+
+    assert_eq!(
+        get(&farm, &Blob::new("no entry")).await,
+        Err(Code::NotFound)
+    );
+    assert_eq!(get(&farm, &first).await, Ok(names(&collected)));
+    assert_eq!(unheld(), 0, "no entry and a served hit count nothing");
+
+    // Keep the second entry's blobs fresh, then let the first one's output expire.
+    let kept = [
+        &Blob::of(&names(&collected)),
+        &Blob::of(&names(&lost)),
+        &lost,
+    ];
+    farm.cache.tick(days(5)).await.expect("tick");
+    assert!(farm.find_missing(&kept).await.is_empty());
+    farm.cache.tick(days(9)).await.expect("tick");
+    farm.cache.collect().await.expect("collect");
+    assert!(farm.find_missing(&kept).await.is_empty());
+    assert_eq!(farm.find_missing(&[&collected]).await, [collected.digest]);
+    assert_eq!(get(&farm, &first).await, Err(Code::NotFound));
+    assert_eq!(unheld(), 1, "the collected output");
+
+    let store = farm.cache.objects();
+    let everything = KeyPrefix::new("").expect("the empty prefix");
+    let listed = store
+        .list(&everything, None, PageSize::MAX)
+        .await
+        .expect("list");
+    for object in listed.objects {
+        let range = ByteRange::new(0, object.size).expect("a non-empty object");
+        let bytes = store.get_range(&object.key, range).await.expect("read");
+        if bytes.windows(lost.data.len()).any(|w| w == lost.data) {
+            store.delete(&object.key).await.expect("delete");
+        }
+    }
+    assert_eq!(get(&farm, &second).await, Err(Code::NotFound));
+    assert_eq!(unheld(), 2, "the object the store lost");
+    assert_eq!(get(&farm, &second).await, Err(Code::NotFound));
+    assert_eq!(unheld(), 3, "the object marked unreachable");
+    let text = farm.cache.metrics().render();
+    assert!(
+        text.lines()
+            .any(|l| l == "kbf_action_cache_hits_unheld_total 3"),
+        "{text}"
+    );
+}

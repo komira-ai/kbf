@@ -703,7 +703,9 @@ fn missing(digests: &[Digest]) -> Status {
 /// The status REAPI asks for when inputs are not in the CAS: FAILED_PRECONDITION with
 /// exactly one detail, a `PreconditionFailure` with one `MISSING` violation per blob
 /// (subject `blobs/<hash>/<size>`). Bazel re-uploads the blobs and executes again only
-/// on this shape: any other detail makes the error permanent. The front answers an
+/// on this shape: any other detail makes the error permanent. Buck2's open-source client
+/// reads neither the details nor the code as retryable: it fails the action
+/// (`remote_call_error`, `re_code=FAILED_PRECONDITION`) and uploads nothing. The front answers an
 /// Execute with it before queueing, and the server answers an operation with it when
 /// the worker could not fetch an input.
 #[must_use]

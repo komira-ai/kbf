@@ -130,7 +130,7 @@ impl Stored {
             ))
         })?;
         let hit = Some((kbf_segments::sha256(&entry.result), result));
-        served(hit, &self.held()).await
+        served(hit, &self.held(), &self.packs).await
     }
 
     /// Writes `result` as the action cache entry of `action`, replacing an entry it has; the
