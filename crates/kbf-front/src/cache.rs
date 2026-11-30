@@ -9,8 +9,8 @@ use bytes::Bytes;
 use futures::future;
 use kbf_meta::{
     ActionAnswer, ActionRecord, ActionWriteError, Applied, BlobAnswer, Closure, Collected, Command,
-    Epoch, MetaState, NodeWriter, ObjectId, Retention, Role, StaleWriter, Touch, UnreachableReason,
-    Writer as ObjectWriter,
+    Epoch, MetaState, Miss, NodeWriter, ObjectId, Retention, Role, StaleWriter, Touch,
+    UnreachableReason, Writer as ObjectWriter,
 };
 use kbf_objstore::{
     Capabilities, KeyError, KeyPrefix, MemoryStore, ObjectKey, ObjectStore, ObjectStoreError,
@@ -652,6 +652,10 @@ impl<M: MetaLog, O: ObjectStore> Cache<M, O> {
             .await?;
         let (result, objects, closure) = match answer {
             Ok(hit) => hit,
+            Err(miss @ (Miss::Absent(_) | Miss::Unreachable(_))) => {
+                tracing::warn!(%action, ?miss, "an action-cache hit needs a blob not held: a miss");
+                return Ok(self.unheld());
+            }
             Err(miss) => {
                 tracing::debug!(%action, ?miss, "action cache miss");
                 return Ok(None);
@@ -659,11 +663,11 @@ impl<M: MetaLog, O: ObjectStore> Cache<M, O> {
         };
         self.used(objects.iter().copied());
         if !self.store_may_hold(action, objects).await? {
-            return Ok(None);
+            return Ok(self.unheld());
         }
         let bytes = match self.read_blob(&result).await {
             Ok(bytes) => bytes,
-            Err(CacheError::NotFound(_) | CacheError::Unreachable(_)) => return Ok(None),
+            Err(CacheError::NotFound(_) | CacheError::Unreachable(_)) => return Ok(self.unheld()),
             Err(e) => return Err(e),
         };
         match reapi::ActionResult::decode(bytes) {
@@ -842,6 +846,13 @@ impl<M: MetaLog, O: ObjectStore> Cache<M, O> {
                 .await?;
         }
         Ok(false)
+    }
+
+    /// A hit answered as a miss because a blob it needs is not held: counted in
+    /// [`CacheMetrics::action_hits_unheld`], and `None`.
+    fn unheld<T>(&self) -> Option<T> {
+        self.metrics().action_hits_unheld.add(1);
+        None
     }
 
     async fn mark_unreachable(

@@ -61,23 +61,41 @@ pub(crate) async fn checked(result: &ActionResult, blobs: &dyn Blobs) -> Answer<
 }
 
 /// `hit` if every blob its result names is held by `blobs`; a miss if one is not, or a tree of
-/// the result is not there or does not decode.
+/// the result is not there or does not decode, counted in `packs`'
+/// [`PackMetrics::action_hits_unheld`](crate::PackMetrics::action_hits_unheld) and logged with
+/// the first blob it lacks. A miss is what a client runs the action again on; a hit whose
+/// outputs it could not fetch would fail its build instead.
 ///
 /// # Errors
 /// `blobs` could not say.
 pub(crate) async fn served(
     hit: Option<(Digest, ActionResult)>,
     blobs: &dyn Blobs,
+    packs: &Packs,
 ) -> Answer<Option<(Digest, ActionResult)>> {
-    let Some((_, result)) = &hit else {
+    let Some((stored, result)) = &hit else {
         return Ok(None);
     };
-    let looked = lacking(result, blobs).await;
-    match looked {
-        Ok((_, missing)) if missing.is_empty() => Ok(hit),
-        Ok(_) | Err(StorageError::NotFound(_) | StorageError::Invalid(_)) => Ok(None),
-        Err(other) => Err(other),
+    let lacked = match lacking(result, blobs).await {
+        Ok((_, missing)) if missing.is_empty() => return Ok(hit),
+        Ok((_, missing)) => missing,
+        Err(StorageError::NotFound(digest)) => vec![digest],
+        Err(StorageError::Invalid(why)) => {
+            tracing::warn!(result = %stored, %why, "a hit's output tree does not decode: a miss");
+            Vec::new()
+        }
+        Err(other) => return Err(other),
+    };
+    packs.metrics().action_hits_unheld.add(1);
+    if let Some(first) = lacked.first() {
+        tracing::warn!(
+            result = %stored,
+            count = lacked.len(),
+            %first,
+            "an action-cache hit names blobs that are not held: a miss, the action runs again"
+        );
     }
+    Ok(None)
 }
 
 /// `record` with only the blobs of its closure that no pack holds: the ones a node holds itself,

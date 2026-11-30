@@ -44,7 +44,7 @@ pub(in crate::proxy) async fn held(
         packs,
         rest: &nodes,
     };
-    Ok(served(hit, &layered).await?)
+    Ok(served(hit, &layered, packs).await?)
 }
 
 /// The storage nodes, as the closure check reads them.

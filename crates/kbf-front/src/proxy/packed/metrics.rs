@@ -51,6 +51,10 @@ pub struct PackMetrics {
     pub asked: Counter,
     /// Of those, the digests the index had.
     pub found: Counter,
+    /// Action-cache hits answered as a miss by the check against these packs
+    /// (`crate::backend::closed::served`): a blob the result names, an output tree or a file the
+    /// tree names, is not held, or a tree is gone or does not decode, so the action runs again.
+    pub action_hits_unheld: Counter,
     /// Blobs served from a pack.
     pub reads: Counter,
     /// Bytes of those blobs.
@@ -271,6 +275,11 @@ impl PackMetrics {
                 "kbf_pack_find_missing_found_total",
                 "Of those, the digests the pack index had",
                 &self.found,
+            ),
+            (
+                "kbf_pack_action_hits_unheld_total",
+                "Action-cache entries answered as a miss because a blob they need is not held",
+                &self.action_hits_unheld,
             ),
             (
                 "kbf_pack_reads_total",

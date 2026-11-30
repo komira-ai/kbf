@@ -618,7 +618,7 @@ impl Plane for Remote {
                 let hit = storage.action_result(action).await?;
                 let held = Held(&**storage);
                 let layered = Layered { packs, rest: &held };
-                served(hit, &layered).await
+                served(hit, &layered, packs).await
             }),
         }
     }
@@ -809,7 +809,7 @@ impl Plane for RoutedPlane {
                     packs,
                     rest: router,
                 };
-                served(hit, &layered).await
+                served(hit, &layered, packs).await
             }),
             (None, _) => self.bootstrap.action_result(action),
         }
