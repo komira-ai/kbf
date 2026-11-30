@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use kbf_pack_index::PackIndex as _;
 use sha2::{Digest as _, Sha256};
 use tierstore_list::{CELL_BYTES, PackCells, PackInfo, TreeListL2};
 
