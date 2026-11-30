@@ -62,7 +62,7 @@ fn name(flag: &str) -> &str {
 }
 
 /// [`JS`] with `more` given, a flag of `more` taking the place of the one of that name.
-fn js_with(more: &[&str]) -> Result<FrontendFlags, String> {
+pub(super) fn js_with(more: &[&str]) -> Result<FrontendFlags, String> {
     let mut all: Vec<&str> = JS
         .iter()
         .copied()
@@ -346,12 +346,13 @@ fn the_base_tree_flag_is_the_directory_of_the_bundles_and_unread_with_no_executo
     assert!(flags.executor.js.is_none());
 }
 
-fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFlags {
+pub(super) fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFlags {
     let config = Config::new("front-1");
     JsAgentFlags {
         config,
         job_url: url.to_owned(),
         token_file: token.to_path_buf(),
+        class_token_files: Default::default(),
         ca_file: ca.map(Path::to_path_buf),
         base_image: ImageRef::parse(&format!("docker://{BASE}")).expect("an image"),
         kbf_image: ImageRef::parse(&format!("docker://{KBF}")).expect("an image"),
@@ -366,7 +367,7 @@ fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFlags {
     }
 }
 
-fn write_private(path: &Path, text: &str, mode: u32) {
+pub(super) fn write_private(path: &Path, text: &str, mode: u32) {
     std::fs::write(path, text).expect("written");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
 }

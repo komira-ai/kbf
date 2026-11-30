@@ -57,7 +57,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use js_proto::v1::{Job, JobResult, JobSpec, JobState};
-use kbf_front::{ActionLabel, Arrival, DecodedAction, Finished, PresubmitSplit, Stage};
+use kbf_front::{ActionLabel, Arrival, DecodedAction, Finished, PresubmitSplit, RunToken, Stage};
 use kbf_proto::google::rpc;
 use kbf_proto::reapi::{self, ActionResult};
 use kbf_types::{ActionKey, OperationId};
@@ -67,7 +67,8 @@ use tonic::Code;
 
 use super::Inner;
 use super::InputTree;
-use super::api::{answered, not_found, note};
+use super::api::not_found;
+use super::class::RunClass;
 use super::follow::Follow;
 use super::mac::{PACK_WAIT, is_mac};
 use super::metrics::{IngestEnd, RunEnd};
@@ -90,6 +91,10 @@ use super::traits::{Ingested, RejectReason, UntrustedLimits};
 #[path = "run_line.rs"]
 mod line;
 use self::line::log_submitted;
+
+#[path = "run_withdraw.rs"]
+mod withdraw;
+use self::withdraw::withdraw;
 
 /// An operation, as its task holds it.
 pub(crate) struct Op {
@@ -114,6 +119,10 @@ pub(crate) struct Op {
     /// Where that Execute spent its time at the front; all zero for an operation taken up from
     /// the state store. For the line only.
     presubmit: PresubmitSplit,
+    /// The class its jobs are submitted, read and cancelled as ([`super::class`]).
+    pub(crate) class: RunClass,
+    /// The run token its Execute carried, until the class is decided from it.
+    token: Option<RunToken>,
 }
 
 impl Op {
@@ -138,7 +147,23 @@ impl Op {
             arrived: SystemTime::now(),
             reapi: reapi.map(|(arrival, _)| arrival),
             presubmit: reapi.map(|(_, split)| split).unwrap_or_default(),
+            class: RunClass::Default,
+            token: None,
         }
+    }
+
+    /// This operation, its class to be decided from `token` when its task starts fresh.
+    #[must_use]
+    pub(crate) fn with_token(mut self, token: Option<RunToken>) -> Self {
+        self.token = token;
+        self
+    }
+
+    /// This operation, of `class`: an operation taken up from its row.
+    #[must_use]
+    pub(crate) fn of_class(mut self, class: RunClass) -> Self {
+        self.class = class;
+        self
     }
 }
 
@@ -263,10 +288,13 @@ async fn write_later(
 /// Drives `op` from `start` until a run answers its callers.
 pub(crate) async fn run(
     inner: Arc<Inner>,
-    op: Op,
+    mut op: Op,
     start: Start,
     mut cancel: watch::Receiver<bool>,
 ) {
+    if matches!(start, Start::Fresh) {
+        op.class = inner.deps.clients.class_of(op.token.take().as_ref()).await;
+    }
     let (mut attempt, mut attached) = match start {
         Start::Fresh => (0, None),
         Start::Attached(row) => (row.attempt, Some(row)),
@@ -459,6 +487,7 @@ async fn fresh(
         key: Some(prepared.key.as_str().to_owned()),
         whole_machine: op.whole_machine,
         tree: super::out::tree_list_of(&prepared.spec).map(str::to_owned),
+        class: (op.class != RunClass::Default).then(|| op.class.name().to_owned()),
     };
     let id = op.id;
     let first = run.attempt == 0;
@@ -495,10 +524,10 @@ async fn fresh(
         biased;
         () = cancel_asked(cancel) => {
             // The submit may have been taken with its answer lost.
-            withdraw(inner, &job).await;
+            withdraw(inner, op.class, &job).await;
             return Ended::Cancelled;
         }
-        answer = submit_job(inner, &prepared.spec, form) => answer,
+        answer = submit_job(inner, op.class, &prepared.spec, form) => answer,
     };
     if let Err(settled) = answer {
         return Ended::Again(settled, None);
@@ -527,8 +556,13 @@ async fn fresh(
 ///
 /// # Errors
 /// What the service's refusal of the job settles the run as.
-async fn submit_job(inner: &Inner, spec: &JobSpec, form: InputTree) -> Result<(), Settled> {
-    let (api, metrics) = (inner.api(), &inner.deps.metrics);
+async fn submit_job(
+    inner: &Inner,
+    class: RunClass,
+    spec: &JobSpec,
+    form: InputTree,
+) -> Result<(), Settled> {
+    let (api, metrics) = (inner.api(class), &inner.deps.metrics);
     loop {
         let started = Instant::now();
         let answer = api.submit_job(spec.clone()).await;
@@ -590,7 +624,7 @@ async fn resume(
     timeline: &mut Timeline,
 ) -> Ended {
     let Some(key) = row.key else {
-        withdraw(inner, &row.job).await;
+        withdraw(inner, op.class, &row.job).await;
         let why = "the operation's row names no put directory to read the job's pack from";
         return Ended::Again(Settled::Lost(why), None);
     };
@@ -601,45 +635,6 @@ async fn resume(
         timeout: inner.cfg.default_timeout,
     };
     watch_job(inner, op, run, &submitted, cancel, timeline).await
-}
-
-/// How many cancels of a job that failed for a reason other than a busy service are sent.
-const CANCEL_TRIES: u32 = 3;
-
-/// Cancels `job` for its operation's callers. The first cancel is sent at once; a cancel the
-/// service did not answer is sent again after the same wait as any call
-/// ([`Busy::pause`](super::busy::Busy::pause)), on a task of its own so the callers are answered
-/// at once: while the service is busy, until it answers, and for any other error, up to
-/// [`CANCEL_TRIES`] cancels in all.
-async fn withdraw(inner: &Arc<Inner>, job: &str) {
-    let mut left = CANCEL_TRIES;
-    if cancel_once(inner, job, &mut left).await {
-        return;
-    }
-    let (inner, job) = (Arc::clone(inner), job.to_owned());
-    tokio::spawn(async move {
-        loop {
-            sleep(inner.busy.pause()).await;
-            if cancel_once(&inner, &job, &mut left).await {
-                return;
-            }
-        }
-    });
-}
-
-/// One cancel of `job`: whether no other is to be sent, because the service answered or `left`,
-/// the tries for errors other than a busy service, ran out.
-async fn cancel_once(inner: &Inner, job: &str, left: &mut u32) -> bool {
-    let answer = inner.api().cancel_job(job).await;
-    if answer.is_ok() {
-        inner.deps.metrics.job_cancelled();
-    }
-    let busy = inner.busy.saw("cancelling a job", &answer).busy();
-    if !busy {
-        note("cancelling a job", &answer);
-        *left = left.saturating_sub(1);
-    }
-    answered(&answer) || *left == 0
 }
 
 /// Reads the job back until it ends, and makes what it ended as of it: the first read at once,
@@ -658,14 +653,14 @@ async fn watch_job(
     let metrics = &inner.deps.metrics;
     let job = submitted.job.as_str();
     let (mut running, mut silence) = (false, false);
-    let (mut pace, mut follow) = (Pace::new(inner.cfg.poll), Follow::new(inner, job));
+    let (mut pace, mut follow) = (Pace::new(inner.cfg.poll), Follow::new(inner, job, op.class));
     // No wait before the first read; a read that fails, or a result not read, waits a poll.
     let mut wait = None;
     let (read, result) = loop {
         let read = tokio::select! {
             biased;
             () = cancel_asked(cancel) => {
-                withdraw(inner, job).await;
+                withdraw(inner, op.class, job).await;
                 return Ended::Cancelled;
             }
             read = follow.read(wait) => read,
@@ -709,7 +704,7 @@ async fn watch_job(
             // A state this server does not know may be live or ended: the result says which.
             _ => {}
         }
-        let result = inner.api().get_result(job).await;
+        let result = inner.api(op.class).get_result(job).await;
         let busy = inner
             .busy
             .saw("reading the result of a job", &result)
@@ -717,7 +712,7 @@ async fn watch_job(
         match result {
             Ok(result) => break (read, result),
             Err(error) if not_found(&error) => {
-                let output = output(inner, run, job, None).await;
+                let output = output(inner, op.class, run, job, None).await;
                 return Ended::Again(forgotten(), Some(output));
             }
             // Asked again after the wait.
@@ -731,25 +726,25 @@ async fn watch_job(
     timeline.stamp(Mark::Ended, Instant::now(), metrics);
     match judge(&read, &result) {
         Verdict::Settled(settled) => {
-            let output = output(inner, run, job, Some(&result)).await;
+            let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Again(settled, Some(output))
         }
         Verdict::ListRefused => {
             // Before the next attempt is prepared: its tree is then written as the miss path says.
             let action = reapi_digest(&op.key.action);
             let path = inner.deps.ingest.list_refused(&action).await;
-            let output = output(inner, run, job, Some(&result)).await;
+            let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Again(Settled::ListRefused(path), Some(output))
         }
         Verdict::Refused(refusal) => {
-            let output = output(inner, run, job, Some(&result)).await;
+            let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Refused(refusal, submitted.timeout, Some(output))
         }
         Verdict::StoreLost { object, settled } => {
             // Before the next attempt is prepared: its tree is then written checked.
             let action = reapi_digest(&op.key.action);
             inner.deps.ingest.lost(&action, &object).await;
-            let output = output(inner, run, job, Some(&result)).await;
+            let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Again(settled, Some(output))
         }
         Verdict::Ingest => {
@@ -852,10 +847,16 @@ async fn ingest(inner: &Inner, run: RunId, action: &ActionKey, key: &PackKey) ->
 /// The output of `job`, which did not end well: the tails of its `result` if they hold any,
 /// else one `GetLogs`; cut to the cap. The lengths are logged, and the end of the standard
 /// error as a second line at WARN.
-async fn output(inner: &Inner, run: RunId, job: &str, result: Option<&JobResult>) -> Output {
+async fn output(
+    inner: &Inner,
+    class: RunClass,
+    run: RunId,
+    job: &str,
+    result: Option<&JobResult>,
+) -> Output {
     let tail = match result.and_then(Tail::of_result) {
         Some(tail) => Ok(tail),
-        None => inner.api().logs_tail(job).await,
+        None => inner.api(class).logs_tail(job).await,
     };
     let output = match tail {
         Ok(tail) => Output::of(&tail),

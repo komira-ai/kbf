@@ -13,6 +13,7 @@ use prost::Message as _;
 use tonic::Code;
 
 use super::{LIVE, News, PAGE, Registry, live_jobs, names, news};
+use crate::executor::RunClass;
 use crate::executor::submit::INSTANCE_LABEL;
 use crate::executor::tests::Rig;
 
@@ -298,15 +299,15 @@ async fn an_executor_with_no_job_to_follow_lists_nothing() {
 #[test]
 fn a_job_handed_over_while_a_listing_is_out_is_not_missing_from_it() {
     let mut registry = Registry::default();
-    let (early, start) = registry.join("early");
+    let (early, start) = registry.join("early", RunClass::Default);
     assert!(start, "the first job starts the listing");
-    let mark = registry.round().expect("a job is followed");
-    let (late, start) = registry.join("late");
+    let mark = registry.round().expect("a job is followed").0;
+    let (late, start) = registry.join("late", RunClass::Default);
     assert!(!start, "the listing already runs");
     registry.tell(mark, Some(Vec::new()));
     assert_eq!(heard(&early), Some(News::Missing));
     assert_eq!(heard(&late), None, "the next listing says");
-    let mark = registry.round().expect("jobs are followed");
+    let mark = registry.round().expect("jobs are followed").0;
     registry.tell(mark, Some(Vec::new()));
     assert_eq!(heard(&late), Some(News::Missing));
 }
@@ -317,9 +318,9 @@ fn a_job_handed_over_while_a_listing_is_out_is_not_missing_from_it() {
 #[test]
 fn a_listing_tells_each_followed_job_what_it_has() {
     let mut registry = Registry::default();
-    let (listed, _) = registry.join("listed");
-    let (gone, _) = registry.join("gone");
-    let mark = registry.round().expect("jobs are followed");
+    let (listed, _) = registry.join("listed", RunClass::Default);
+    let (gone, _) = registry.join("gone", RunClass::Default);
+    let mark = registry.round().expect("jobs are followed").0;
     let running = job("listed", JobState::Running, Some("me"));
     let other = job("other", JobState::Running, Some("me"));
     registry.tell(mark, Some(vec![running.clone(), other]));
@@ -333,9 +334,9 @@ fn a_listing_tells_each_followed_job_what_it_has() {
 #[test]
 fn a_failed_listing_tells_every_job_to_read_itself() {
     let mut registry = Registry::default();
-    let (one, _) = registry.join("one");
-    let mark = registry.round().expect("a job is followed");
-    let (two, _) = registry.join("two");
+    let (one, _) = registry.join("one", RunClass::Default);
+    let mark = registry.round().expect("a job is followed").0;
+    let (two, _) = registry.join("two", RunClass::Default);
     registry.tell(mark, None);
     assert_eq!(heard(&one), Some(News::Unlisted));
     assert_eq!(heard(&two), Some(News::Unlisted));
@@ -347,12 +348,12 @@ fn a_failed_listing_tells_every_job_to_read_itself() {
 fn the_listing_ends_with_the_last_job_and_the_next_starts_it() {
     let mut registry = Registry::default();
     assert_eq!(registry.round(), None, "no job: no listing");
-    let (_one, start) = registry.join("one");
+    let (_one, start) = registry.join("one", RunClass::Default);
     assert!(start);
     assert!(registry.round().is_some());
     registry.leave("one");
     assert_eq!(registry.round(), None, "the last job left");
-    let (_two, start) = registry.join("two");
+    let (_two, start) = registry.join("two", RunClass::Default);
     assert!(start, "a new task lists the next job");
 }
 
@@ -416,7 +417,12 @@ async fn a_listing_follows_its_pages_from_token_to_token() {
         .inject_on("ListJobs", page(vec![first.clone()], "t1"));
     rig.fake
         .inject_on("ListJobs", page(vec![second.clone()], ""));
-    let listed = rig.exec.inner().api().list_live("me").await;
+    let listed = rig
+        .exec
+        .inner()
+        .api(RunClass::Default)
+        .list_live("me")
+        .await;
     assert_eq!(listed.expect("listed"), [first, second]);
     assert_eq!(tokens(&rig), ["", "t1"]);
 }
@@ -428,7 +434,12 @@ async fn a_listing_stops_at_a_page_token_given_twice() {
     let rig = Rig::start().await;
     rig.fake.inject_on("ListJobs", page(Vec::new(), "t1"));
     rig.fake.inject_on("ListJobs", page(Vec::new(), "t1"));
-    let listed = rig.exec.inner().api().list_live("me").await;
+    let listed = rig
+        .exec
+        .inner()
+        .api(RunClass::Default)
+        .list_live("me")
+        .await;
     assert!(
         matches!(&listed, Err(Error::Stuck(Stuck::RepeatedToken(token))) if token == "t1"),
         "{listed:?}"
@@ -445,7 +456,12 @@ async fn a_listing_stops_past_the_most_jobs_it_holds() {
         .map(|n| job(&format!("j{n}"), JobState::Running, None))
         .collect();
     rig.fake.inject_on("ListJobs", page(many, "t1"));
-    let listed = rig.exec.inner().api().list_live("me").await;
+    let listed = rig
+        .exec
+        .inner()
+        .api(RunClass::Default)
+        .list_live("me")
+        .await;
     assert!(
         matches!(listed, Err(Error::TooMany(cap)) if cap == Client::MAX_LISTED),
         "a listing over the cap"

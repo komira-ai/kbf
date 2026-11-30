@@ -194,6 +194,49 @@ which is all the executor does. Give it an entry of its own on the service rathe
    old one from its next tick; then write it into the frontend's file. Run the check again after
    both.
 
+### The class clients
+
+The job service orders its queue by a job's class, and it reads the class from the client whose
+token submitted the job. kbf gives a build's jobs a class when the build sends its CI run's
+token ([direct-js.md](../design/direct-js.md), "Job classes"), and then submits them with the
+client of that class. This is optional, and it is a held step: the owner takes it by hand, and no
+code does. A frontend without the two flags below submits every job as kbf's client above, as
+before.
+
+1. **Make two more tokens** on the job service's host, as for kbf's own, and add two clients
+   beside `kbf`, then restart the lease server:
+
+   ```toml
+   [[client]]
+   name       = "kbf-release"
+   token_file = "/run/credentials/js/kbf-release-token"
+   class      = "release"
+
+   [[client]]
+   name       = "kbf-pr-check"
+   token_file = "/run/credentials/js/kbf-pr-check-token"
+   class      = "pr-check"
+   ```
+
+   The `kbf` client keeps the `default` class. The server chooses the class from the client's
+   token; no request names one.
+2. **Deliver each token to the frontend's host** as in step 3 above, to
+   `/etc/kbf/job-service-release.token` and `/etc/kbf/job-service-pr-check.token`, each with mode
+   0600 or 0400 and owned by the user the frontend runs as.
+3. **Set the flags**, `--executor-job-release-token-file` and `--executor-job-pr-check-token-file`
+   (the keys `executor-job-release-token-file` and `executor-job-pr-check-token-file` of
+   `[executor]`). Each is optional and is read like `--executor-job-token-file`, which stays
+   required. With either given, the frontend verifies run tokens; a class with no file is
+   submitted as `default`.
+
+**The order.** The service first, then the frontends. Give the flags only when every frontend
+runs a release that knows them: an earlier release reads a classed job with its one `default`
+client, gets "unknown" from the service and runs the action again.
+
+**Back out.** Remove the two flags. The frontends then submit every job as the `default` client.
+A job a class client submitted stays readable only by that client, so keep the two token files
+(and the service's two entries) until those operations have ended.
+
 ## The check
 
 ```text

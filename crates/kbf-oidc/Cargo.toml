@@ -8,7 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 # Verifies a GitHub Actions OIDC token against an allow-list (the claim set in src/lib.rs). The
-# coordinator (`kbf-coordinator`) is the caller. The issuer's keys are fetched over https
+# coordinator (`kbf-coordinator`) is the caller of `Verifier`; `RunVerifier` is for the
+# frontend's executor (`kbf-server`), which classes a build's jobs by its CI run. The issuer's keys are fetched over https
 # (hyper on rustls, the ring provider, the host's roots); the RS256 signature is checked by
 # ring. `testkit` is a fake issuer with RSA key fixtures (testdata/), for the tests of the
 # callers; it is never in a release build.

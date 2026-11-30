@@ -237,7 +237,11 @@ digest, and the host pulls the kbf image. An action's `container-image` platform
 another image is refused as invalid (the message names both), one that names none gets the base,
 and a tag is refused. It needs both image flags, and the job service (`--executor-job-url`,
 `https://`, or `http://` to loopback only; `--executor-job-token-file`, mode 0600 or 0400;
-`--executor-job-ca-file` for an `https` URL), `--executor-frontend-id` (the `kbf-frontend` label
+`--executor-job-ca-file` for an `https` URL; optionally `--executor-job-release-token-file` and
+`--executor-job-pr-check-token-file`, files of the same kind that are the job service's clients for
+the release and pull request classes of [direct-js.md](../design/direct-js.md), "Job classes":
+with either given, a build's run token is verified and its jobs are submitted by the client of its
+class, and with neither every job is the `--executor-job-token-file` client's), `--executor-frontend-id` (the `kbf-frontend` label
 on the frontend's jobs, hashed into every job id; every frontend of one farm that shares a
 `--state-store` gives the same one), the packs (`--pack-store-endpoint`, through which the
 pack a task writes is read, hashed and turned into the action's result) and nothing else for the

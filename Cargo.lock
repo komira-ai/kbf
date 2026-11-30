@@ -2044,6 +2044,7 @@ dependencies = [
  "kbf-mapsync",
  "kbf-meta",
  "kbf-objstore",
+ "kbf-oidc",
  "kbf-pack",
  "kbf-pack-index",
  "kbf-peer",

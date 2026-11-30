@@ -8,8 +8,10 @@
 //! whole poll, the job is handed to the executor's [`Follower`] and is no longer read on its
 //! own. The follower sends one `ListJobs` each poll, for every job of this process that has not
 //! ended: the four live states, and the `kbf-instance` label with this process's id
-//! ([`Config::instance`](super::Config::instance)), a page of [`PAGE`] jobs at a time. Each job
-//! it follows gets one of three answers, [`News`]:
+//! ([`Config::instance`](super::Config::instance)), a page of [`PAGE`] jobs at a time. The job
+//! service lists a client's own jobs only, so it sends one for each class of the jobs it
+//! follows, with that class's client ([`super::class`]), and takes the listings together as
+//! one: one that fails fails them all. Each job it follows gets one of three answers, [`News`]:
 //!
 //! - **Listed**: the job is in the listing, and the listed job is taken as a read of it.
 //! - **Missing**: the job is not in a listing that started after the job was handed over. Its
@@ -37,7 +39,7 @@
 //! The follower runs a task only while it follows a job. Its first listing goes out a poll after
 //! the first job is handed over, and it ends when no job is left.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -47,6 +49,7 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 
 use super::Inner;
+use super::class::RunClass;
 use super::submit::INSTANCE_LABEL;
 
 /// The most jobs one page of a listing asks for. A job's record (its spec and its newest
@@ -113,6 +116,8 @@ struct Registry {
 
 /// One followed job.
 struct Entry {
+    /// The class of its operation, whose client lists it.
+    class: RunClass,
     /// [`Registry::next`] when it was handed over.
     since: u64,
     /// The last news of it.
@@ -120,12 +125,13 @@ struct Entry {
 }
 
 impl Registry {
-    /// Follows `job`, and whether the task that lists is to be started.
-    fn join(&mut self, job: &str) -> (watch::Receiver<Option<News>>, bool) {
+    /// Follows `job`, of `class`, and whether the task that lists is to be started.
+    fn join(&mut self, job: &str, class: RunClass) -> (watch::Receiver<Option<News>>, bool) {
         let (news, heard) = watch::channel(None);
         let since = self.next;
         self.next += 1;
-        self.jobs.insert(job.to_owned(), Entry { since, news });
+        let entry = Entry { class, since, news };
+        self.jobs.insert(job.to_owned(), entry);
         let start = !std::mem::replace(&mut self.listing, true);
         (heard, start)
     }
@@ -135,14 +141,14 @@ impl Registry {
         self.jobs.remove(job);
     }
 
-    /// The mark of a listing that starts now, or `None` when no job is followed, and the task
-    /// that lists ends.
-    fn round(&mut self) -> Option<u64> {
+    /// The mark of a listing that starts now and the classes of the jobs it lists, or `None`
+    /// when no job is followed, and the task that lists ends.
+    fn round(&mut self) -> Option<(u64, BTreeSet<RunClass>)> {
         if self.jobs.is_empty() {
             self.listing = false;
             return None;
         }
-        Some(self.next)
+        Some((self.next, self.jobs.values().map(|e| e.class).collect()))
     }
 
     /// Tells each followed job what the listing that started at `mark` found: `listed`, the
@@ -174,10 +180,10 @@ impl Registry {
 async fn rounds(inner: Arc<Inner>) {
     loop {
         sleep(inner.busy.pause_or(inner.cfg.poll)).await;
-        let Some(mark) = inner.follower.registry().round() else {
+        let Some((mark, classes)) = inner.follower.registry().round() else {
             return;
         };
-        let answer = inner.api().list_live(&inner.cfg.instance).await;
+        let answer = list_classes(&inner, classes).await;
         let seen = inner.busy.saw("listing the jobs it follows", &answer);
         let listed = match answer {
             Ok(jobs) => Some(jobs),
@@ -192,11 +198,23 @@ async fn rounds(inner: Arc<Inner>) {
     }
 }
 
+/// The live jobs of this process of each of `classes`, each class's listed by its own client;
+/// the first listing that fails is the answer.
+async fn list_classes(inner: &Inner, classes: BTreeSet<RunClass>) -> Result<Vec<Job>, Error> {
+    let mut jobs = Vec::new();
+    for class in classes {
+        jobs.extend(inner.api(class).list_live(&inner.cfg.instance).await?);
+    }
+    Ok(jobs)
+}
+
 /// The reads of one job, by the operation that waits on it: its own `GetJob` until its wait is
 /// a whole poll, then the follower's listings. Dropped, it stops following the job.
 pub(crate) struct Follow {
     inner: Arc<Inner>,
     job: String,
+    /// The class of its operation, whose client reads it.
+    class: RunClass,
     /// The follower's news of the job, once it follows it.
     heard: Option<watch::Receiver<Option<News>>>,
     /// Whether the last read of the job names this process in its `kbf-instance` label.
@@ -206,11 +224,12 @@ pub(crate) struct Follow {
 }
 
 impl Follow {
-    /// The reads of `job`, which no read has looked at yet.
-    pub(crate) fn new(inner: &Arc<Inner>, job: &str) -> Self {
+    /// The reads of `job`, of an operation of `class`, which no read has looked at yet.
+    pub(crate) fn new(inner: &Arc<Inner>, job: &str, class: RunClass) -> Self {
         Self {
             inner: Arc::clone(inner),
             job: job.to_owned(),
+            class,
             heard: None,
             ours: false,
             alone: false,
@@ -226,7 +245,7 @@ impl Follow {
         let poll = self.inner.cfg.poll;
         let due = wait.is_some_and(|wait| wait >= poll);
         if self.heard.is_none() && self.ours && !self.alone && due {
-            let (heard, start) = self.inner.follower.registry().join(&self.job);
+            let (heard, start) = self.inner.follower.registry().join(&self.job, self.class);
             if start {
                 tokio::spawn(rounds(Arc::clone(&self.inner)));
             }
@@ -244,7 +263,7 @@ impl Follow {
             },
             None => waited(wait.map(|quiet| self.inner.busy.pause_or(quiet))).await,
         }
-        let read = self.inner.api().get_job(&self.job).await;
+        let read = self.inner.api(self.class).get_job(&self.job).await;
         if let Ok(job) = &read {
             self.ours = names(job, &self.inner.cfg.instance);
         }

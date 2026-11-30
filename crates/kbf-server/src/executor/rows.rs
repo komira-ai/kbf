@@ -65,6 +65,8 @@ use kbf_state::{Cond, Store, StoreError, Txn, Version};
 use kbf_types::{ActionKey, Digest, DigestFunction, OperationId};
 use serde::{Deserialize, Serialize};
 
+use super::class::RunClass;
+
 /// The first key component of every row family of the executor. No scan prefix of any other
 /// family of the state store is a prefix of it.
 pub const ROOT: &str = "exec/";
@@ -165,9 +167,27 @@ pub struct OpRow {
     /// tree lists keeps every list an open operation's row names ([`Rows::named_lists`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
+    /// The class of the operation's jobs (`release`, `pr-check`): the class whose client of the
+    /// job service submitted them, and so the one any frontend reads and cancels them with
+    /// ([`super::class`]). Left out of the row for the default class, so such a row has the
+    /// bytes an earlier release wrote, and an earlier release (whose one client is the default
+    /// class's) skips it. Read with [`OpRow::class`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
 }
 
 impl OpRow {
+    /// The class of the operation's jobs: the default class for a row that names none, and for
+    /// a name this release has no class of (written by a later release; its jobs are then read
+    /// with the default class's client).
+    #[must_use]
+    pub fn class(&self) -> RunClass {
+        self.class
+            .as_deref()
+            .and_then(RunClass::from_name)
+            .unwrap_or_default()
+    }
+
     /// The instance and action of the operation.
     ///
     /// # Errors

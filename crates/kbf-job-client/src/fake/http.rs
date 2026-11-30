@@ -33,7 +33,7 @@ use tonic::body::Body;
 use tonic::{Code, Status};
 
 use super::service::Service;
-use super::{Call, Fault, Shared, TOKEN};
+use super::{Call, Caller, Fault, Shared};
 
 /// A connection, over TLS or not.
 trait Conn: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -126,17 +126,18 @@ impl tonic::codegen::Service<http::Request<Incoming>> for Gate {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, request: http::Request<Incoming>) -> Self::Future {
+    fn call(&mut self, mut request: http::Request<Incoming>) -> Self::Future {
         let mut inner = self.inner.clone();
         let shared = Arc::clone(&self.shared);
         let lose = Arc::clone(&self.lose);
         Box::pin(async move {
-            let bearer = format!("Bearer {TOKEN}");
             let presented = request.headers().get(AUTHORIZATION);
-            if presented.is_none_or(|value| value.as_bytes() != bearer.as_bytes()) {
+            let token = presented.and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
+            let Some(client) = token.and_then(|token| shared.client_of(token)) else {
                 let refused = Status::unauthenticated("the bearer token is missing or wrong");
                 return Ok(refused.into_http());
-            }
+            };
+            request.extensions_mut().insert(Caller(client.clone()));
             let path = request.uri().path();
             let method = path.rsplit('/').next().unwrap_or_default().to_owned();
             let mut applied = |request: http::Request<Incoming>| {
@@ -145,12 +146,12 @@ impl tonic::codegen::Service<http::Request<Incoming>> for Gate {
             match shared.fault_for(&method) {
                 None => applied(request).await,
                 Some(Fault::Hang) => {
-                    record_unapplied(&shared, &method, request).await;
+                    record_unapplied(&shared, &client, &method, request).await;
                     shared.hung.notify_one();
                     std::future::pending().await
                 }
                 Some(Fault::Status { code, message }) => {
-                    record_unapplied(&shared, &method, request).await;
+                    record_unapplied(&shared, &client, &method, request).await;
                     Ok(Status::new(code, message).into_http())
                 }
                 Some(Fault::LoseAnswer) => {
@@ -173,12 +174,18 @@ impl tonic::codegen::Service<http::Request<Incoming>> for Gate {
 
 /// Reads the request of a call a fault answers without applying it, and logs it as the
 /// service would have; a body that is not one message of `method` is not logged.
-async fn record_unapplied(shared: &Shared, method: &str, request: http::Request<Incoming>) {
+async fn record_unapplied(
+    shared: &Shared,
+    client: &str,
+    method: &str,
+    request: http::Request<Incoming>,
+) {
     let body = request.into_body().collect().await;
     let body = body.map(|whole| whole.to_bytes()).unwrap_or_default();
     let message = body.get(5..).unwrap_or_default();
     let call = decode_call(method, message);
-    call.into_iter().for_each(|call| shared.record(call));
+    call.into_iter()
+        .for_each(|call| shared.record(client, call));
 }
 
 /// The call `method` with `message` as its request, decoded.
