@@ -820,29 +820,28 @@ impl JsAgentFlags {
     /// # Panics
     /// Outside a Tokio runtime, as [`Client::new`].
     pub fn clients(&self) -> Result<JobClients, Box<dyn Error>> {
-        if self.class_token_files.is_empty() {
-            return Ok(self.client()?.into());
-        }
-        let keys = HttpsKeys::new(GITHUB_ISSUER, Roots::System, KEY_FETCH_TIMEOUT)
-            .map_err(|e| format!("GitHub's keys, for the run tokens: {e}"))?;
-        self.clients_with(Arc::new(keys))
+        self.clients_with(github_keys)
     }
 
-    /// [`JsAgentFlags::clients`], a run token's keys read from `keys` when a class has a token
-    /// file.
+    /// [`JsAgentFlags::clients`], a run token's keys read from the source `keys` makes, which
+    /// is called only when a class has a token file.
     ///
     /// # Errors
-    /// As [`JsAgentFlags::client`] for each token file.
-    pub fn clients_with(&self, keys: Arc<dyn KeySource>) -> Result<JobClients, Box<dyn Error>> {
+    /// As [`JsAgentFlags::client`] for each token file, and what `keys` answers.
+    pub fn clients_with(
+        &self,
+        keys: impl FnOnce() -> Result<Arc<dyn KeySource>, String>,
+    ) -> Result<JobClients, Box<dyn Error>> {
         let mut clients = JobClients::from(self.client()?);
+        if self.class_token_files.is_empty() {
+            return Ok(clients);
+        }
         for (_, flag, class) in CLASS_TOKEN_FILES {
             if let Some(file) = self.class_token_files.get(&class) {
                 clients = clients.with(class, self.client_of(file, flag)?);
             }
         }
-        if self.class_token_files.is_empty() {
-            return Ok(clients);
-        }
+        let keys = keys().map_err(|e| format!("GitHub's keys, for the run tokens: {e}"))?;
         let clock = kbf_oidc::system_clock();
         let verifier = RunVerifier::new(GITHUB_ISSUER, RUN_AUDIENCE, keys, KEY_REFETCH, clock);
         Ok(clients.verifying(Arc::new(verifier)))
@@ -878,6 +877,16 @@ impl JsAgentFlags {
     }
 }
 
+/// GitHub's keys, fetched from the issuer over https with the host's roots, on the first run
+/// token and not here.
+fn github_keys() -> Result<Arc<dyn KeySource>, String> {
+    let keys = HttpsKeys::new(GITHUB_ISSUER, Roots::System, KEY_FETCH_TIMEOUT)?;
+    Ok(Arc::new(keys))
+}
+
+#[cfg(test)]
+#[path = "executor_flags_class_tests.rs"]
+mod class_tests;
 #[cfg(test)]
 #[path = "executor_flags_tests.rs"]
 mod tests;

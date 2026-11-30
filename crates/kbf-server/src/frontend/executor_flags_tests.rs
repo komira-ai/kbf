@@ -62,7 +62,7 @@ fn name(flag: &str) -> &str {
 }
 
 /// [`JS`] with `more` given, a flag of `more` taking the place of the one of that name.
-fn js_with(more: &[&str]) -> Result<FrontendFlags, String> {
+pub(super) fn js_with(more: &[&str]) -> Result<FrontendFlags, String> {
     let mut all: Vec<&str> = JS
         .iter()
         .copied()
@@ -346,7 +346,7 @@ fn the_base_tree_flag_is_the_directory_of_the_bundles_and_unread_with_no_executo
     assert!(flags.executor.js.is_none());
 }
 
-fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFlags {
+pub(super) fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFlags {
     let config = Config::new("front-1");
     JsAgentFlags {
         config,
@@ -367,7 +367,7 @@ fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFlags {
     }
 }
 
-fn write_private(path: &Path, text: &str, mode: u32) {
+pub(super) fn write_private(path: &Path, text: &str, mode: u32) {
     std::fs::write(path, text).expect("written");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
 }
@@ -856,73 +856,5 @@ fn an_unknown_input_tree_is_refused() {
             why.contains("manifests") && why.contains("provider"),
             "{why}"
         );
-    }
-}
-
-/// The class token flags become the token files of their classes; with neither given, there is
-/// none and every job is the default class's.
-#[test]
-fn the_class_token_flags_name_the_token_file_of_each_class() {
-    let flags = js_with(&[
-        "--executor-job-release-token-file=/etc/kbf/job-service-release.token",
-        "--executor-job-pr-check-token-file=/etc/kbf/job-service-pr-check.token",
-    ])
-    .expect("flags");
-    let js = flags.executor.js.expect("js-agent");
-    let files: Vec<_> = js.class_token_files.into_iter().collect();
-    assert_eq!(
-        files,
-        [
-            (
-                RunClass::PrCheck,
-                "/etc/kbf/job-service-pr-check.token".into()
-            ),
-            (
-                RunClass::Release,
-                "/etc/kbf/job-service-release.token".into()
-            ),
-        ]
-    );
-    let plain = js_with(&[]).expect("flags").executor.js.expect("js-agent");
-    assert!(plain.class_token_files.is_empty());
-}
-
-/// Catches a class token file that is not used, or one that is used though it should be
-/// refused: each class's file is a client of that class, the default's is always there, and a
-/// file the job client refuses is refused naming its own flag. With no class file, the clients
-/// are the default's alone and no key of GitHub's is needed.
-#[tokio::test]
-async fn each_class_token_file_is_a_client_and_a_bad_one_is_refused_naming_its_flag() {
-    let dir = scratch_dir("executor-class-clients");
-    let token = dir.path().join("token");
-    write_private(&token, "a-token-of-printable-bytes-0123456789\n", 0o600);
-    let release = dir.path().join("release");
-    write_private(&release, "a-release-token-of-printable-bytes-0123\n", 0o400);
-    let open = dir.path().join("open");
-    write_private(&open, "an-open-token-of-printable-bytes-012345\n", 0o644);
-    let keys = || -> Arc<dyn KeySource> {
-        let jwks = kbf_oidc::testkit::jwks_of(&[&kbf_oidc::testkit::keys()[0]]);
-        Arc::new(kbf_oidc::testkit::StaticKeys(jwks))
-    };
-
-    let plain = flags_of("http://127.0.0.1:7", &token, None);
-    let clients = plain.clients().expect("the default client alone");
-    assert_eq!(clients.classes(), [RunClass::Default]);
-
-    let mut classed = flags_of("http://127.0.0.1:7", &token, None);
-    classed
-        .class_token_files
-        .insert(RunClass::Release, release.clone());
-    let clients = classed.clients_with(keys()).expect("clients");
-    assert_eq!(clients.classes(), [RunClass::Default, RunClass::Release]);
-
-    for (class, flag) in [
-        (RunClass::Release, "--executor-job-release-token-file"),
-        (RunClass::PrCheck, "--executor-job-pr-check-token-file"),
-    ] {
-        let mut bad = flags_of("http://127.0.0.1:7", &token, None);
-        bad.class_token_files.insert(class, open.clone());
-        let why = bad.clients_with(keys()).expect_err("refused").to_string();
-        assert!(why.starts_with(flag), "{why}");
     }
 }
