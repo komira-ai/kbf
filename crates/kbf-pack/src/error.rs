@@ -59,8 +59,8 @@ pub enum PackError {
     Index(#[from] PackIndexError),
 }
 
-/// Why reading blobs failed. A blob that is missing, lost or damaged is not an error of the
-/// call: it is the blob's [`Fetch`](crate::Fetch).
+/// Why reading blobs failed. A blob that is missing, lost, damaged or in a pack the store failed
+/// to read is not an error of the call: it is the blob's [`Fetch`](crate::Fetch).
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
     /// The index names a pack by a string that is not an object key.
@@ -70,6 +70,8 @@ pub enum ReadError {
     #[error(transparent)]
     Index(#[from] PackIndexError),
     /// The store failed a read for a reason other than a missing object or range.
+    /// [`Reader::read`](crate::Reader::read) does not fail the call with it: its text is the
+    /// [`Fetch::Unreadable`](crate::Fetch::Unreadable) of each blob of that pack.
     #[error("reading pack {pack}: {source}")]
     Store {
         /// The key of the pack.

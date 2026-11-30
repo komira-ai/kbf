@@ -26,7 +26,8 @@
 //! | succeeded for a reason other than exit | `infra` | `UNAVAILABLE`: not a clean result, rerun |
 //! | succeeded, its result in another state | `infra` | `UNAVAILABLE`: not a clean result, rerun |
 //! | failed, reason wall limit | `timeout` | `DEADLINE_EXCEEDED`: the action's own timeout, since nothing cuts a job's wall limit |
-//! | failed, reason memory | `out-of-memory` | killed at its own limit: rerun, sized again from its class's history; at the last attempt `FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY` |
+//! | failed, reason memory | `out-of-memory` | killed at its own limit once the job service gave up running it again with a larger booking: `FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY`, at once and never rerun |
+//! | failed, reason host-memory (the job service placed it again after its host ran out of memory, and gave up) | `host-memory` | `UNAVAILABLE` naming the job's host, at once and never rerun: the farm's fault, not the action's own limit, so never `ACTION_OUT_OF_MEMORY` ([`HOST_MEMORY`]) |
 //! | failed, reason exit | `infra` | `UNAVAILABLE`: the task tool exited nonzero, rerun |
 //! | failed, any other reason | `infra` | `UNAVAILABLE`: rerun |
 //! | cancelled by anyone else | `infra` | `UNAVAILABLE`: rerun |
@@ -67,8 +68,7 @@
 //!
 //! Every `infra`, `input-failed` and `lost` row is run again, as the operation's next attempt, at most
 //! [`RESUBMITS`] times, each after a wait ([`rerun`](super::rerun)); then the callers are answered
-//! `UNAVAILABLE`. So is `out-of-memory`, and
-//! the callers are answered as the table says. A `list-refused` row is run again too, but its
+//! `UNAVAILABLE`. A `list-refused` row is run again too, but its
 //! first [`LIST_REFUSALS`] in an operation spend none of those attempts. A `refused` row (a host
 //! that would not start the job now: no room, or held for an update, or tainted, given as the
 //! agent's bare code, which a job service passes on without placing the job again; or the job
@@ -151,6 +151,20 @@
 //! error holds the compiler's own could-not-open line for one of its declared input files with
 //! the text of EIO, the run is `input-failed` as above, naming that file and the host.
 //!
+//! **Memory is the job service's to retry.** This server sends a job no memory request, and
+//! never runs a memory ending again: the job service retries both itself. A job killed at its
+//! own memory is run again with a larger booking, and a job the kernel ended because its host
+//! ran out of memory is placed again (jobscheduler's `docs/design/memory-over-time.md`, build
+//! step 1). It ends the job failed with reason memory or host-memory only once it has given up,
+//! so every such ending this server sees is at the job service's bound, and its callers are
+//! answered at once, spending none of [`RESUBMITS`]: `out-of-memory` is the action's,
+//! `FAILED_PRECONDITION` with `ACTION_OUT_OF_MEMORY`; `host-memory` is the farm's,
+//! `UNAVAILABLE` naming the job's last host, and never `ACTION_OUT_OF_MEMORY`. An input failure
+//! is still read first, as above. The `js-proto` this server is built with predates the
+//! host-memory reason, so it is read as its number ([`HOST_MEMORY`]); a job service of the
+//! release before never sends it, and its host-memory kills stay plain failures, run again as
+//! an `infra` ending.
+//!
 //! What a job that did not end well wrote goes with the status as a detail, cut to a cap
 //! ([`output`](super::output)); the code and the message above are unchanged by it.
 //!
@@ -169,7 +183,7 @@ use super::refused::Refusal;
 use super::traits::{LostObject, MissPath};
 
 /// How many times an operation is submitted again after a run that ended for a reason of the
-/// farm's (`infra`, `lost`, `out-of-memory`): each is a new attempt, a new job and a new key.
+/// farm's (`infra`, `lost`, `input-failed`): each is a new attempt, a new job and a new key.
 pub(crate) const RESUBMITS: u32 = 2;
 
 /// How many runs of one operation that ended in a refused tree list are run again without
@@ -178,6 +192,12 @@ pub(crate) const RESUBMITS: u32 = 2;
 /// these is an ordinary `infra` ending. Counted by the operation's task, from zero: an operation
 /// taken up from the state store starts its count again.
 pub(crate) const LIST_REFUSALS: u32 = 2;
+
+/// The number of the job service's `RESULT_REASON_HOST_MEMORY`, appended to `ResultReason` after
+/// input-failed: the job's host ran out of memory, and the job service placed the job again
+/// until it gave up. Read from `JobResult.reason` as a number, since the `js-proto` this server is
+/// built with has no name for it.
+pub(super) const HOST_MEMORY: i32 = 6;
 
 /// The `ErrorInfo.reason` of an action killed at its memory limit at its last attempt.
 pub const OUT_OF_MEMORY_REASON: &str = "ACTION_OUT_OF_MEMORY";
@@ -213,8 +233,13 @@ pub(crate) enum Settled {
     Infra(String),
     /// The action's timeout: the caller's.
     Timeout,
-    /// Killed at its own memory limit.
+    /// Killed at its own memory limit, once the job service gave up running it again with a
+    /// larger booking: the action's, answered at once.
     OutOfMemory,
+    /// Ended because its host ran out of memory, once the job service gave up placing it again:
+    /// the farm's, answered at once, naming `0`, the job's last host as the job service names it
+    /// (empty when it named none).
+    HostMemory(String),
     /// Lost to the host or the job service: the action runs again.
     Lost(&'static str),
     /// The action cannot run here: the caller's to fix.
@@ -432,6 +457,7 @@ pub(super) fn judge(job: &Job, result: &JobResult) -> Verdict {
     }
     match job.state() {
         JobState::Succeeded => promote(job, result),
+        JobState::Failed if result.reason == HOST_MEMORY => host_memory(job),
         JobState::Failed => match result.reason() {
             ResultReason::WallLimit => Verdict::Settled(Settled::Timeout),
             ResultReason::Memory => Verdict::Settled(Settled::OutOfMemory),
@@ -451,6 +477,14 @@ pub(super) fn judge(job: &Job, result: &JobResult) -> Verdict {
         }
         _ => infra(job, "the job ended in a state this server does not know"),
     }
+}
+
+/// The verdict on `job`, which failed because its host ran out of memory after the job service
+/// placed it again until it gave up ([`HOST_MEMORY`]): the farm's, answered at once, naming the
+/// job's host.
+fn host_memory(job: &Job) -> Verdict {
+    tracing::warn!(job = %job.id, host = %job.host_id, "the job's host ran out of memory, and the job service gave up placing it again");
+    Verdict::Settled(Settled::HostMemory(job.host_id.clone()))
 }
 
 /// The verdict on `job`, which succeeded, by the promotion rule: its pack is ingested only
@@ -631,16 +665,13 @@ pub(super) fn refused(error: &Error) -> Option<Settled> {
 
 impl Settled {
     /// Whether the operation is submitted again, if it has an attempt left ([`RESUBMITS`]):
-    /// every ending of the farm's, and a tree list the host refused. The action's own timeout, an action that cannot run here and
-    /// inputs the client is to upload again are answered at once.
+    /// an infrastructure, lost or input-failed ending, and a tree list the host refused. The
+    /// action's own timeout, an action that cannot run here, inputs the client is to upload again
+    /// and a memory ending (the job service's to retry, and it has given up) are answered at once.
     pub(super) const fn retried(&self) -> bool {
         matches!(
             self,
-            Self::Infra(_)
-                | Self::Lost(_)
-                | Self::OutOfMemory
-                | Self::ListRefused(_)
-                | Self::InputFailed(_)
+            Self::Infra(_) | Self::Lost(_) | Self::ListRefused(_) | Self::InputFailed(_)
         )
     }
 
@@ -672,10 +703,25 @@ impl Settled {
             Self::OutOfMemory => with_reason(
                 status(
                     Code::FailedPrecondition,
-                    "the action passed its memory limit at every attempt",
+                    "the action passed its memory limit, and the job service gave up running it \
+                     again with a larger booking",
                 ),
                 OUT_OF_MEMORY_REASON,
             ),
+            Self::HostMemory(host) => {
+                let host = match host.as_str() {
+                    "" => "its host".to_owned(),
+                    host => format!("host {host}"),
+                };
+                status(
+                    Code::Unavailable,
+                    &format!(
+                        "the job's host ran out of memory (host-memory, last on {host}), and the \
+                         job service placed it again until it gave up (not the action's own \
+                         memory limit)"
+                    ),
+                )
+            }
             Self::Invalid(why) => status(Code::InvalidArgument, why),
             Self::Missing(digests) => kbf_front::missing_status(digests),
         }
@@ -711,3 +757,7 @@ mod input_tests;
 #[cfg(test)]
 #[path = "outcome_refused_tests.rs"]
 mod refused_tests;
+
+#[cfg(test)]
+#[path = "outcome_host_memory_tests.rs"]
+mod host_memory_tests;

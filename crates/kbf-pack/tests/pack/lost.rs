@@ -1,6 +1,7 @@
 //! A pack the store answers absent for: the reader has the index forget it whole only once a
 //! second look, some time after the first absence, confirms it, and only a pack old enough; a
-//! store that fails to answer (a 503, a reset connection, a timeout) is never a look at all.
+//! request that gets no answer (a reset connection, a timeout) is never a look at all. A pack
+//! whose bytes the store refuses with a 5xx is the subject of `crate::unreadable`.
 //! Time is the rig's manual clock, which the index and the loss guard read.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -282,23 +283,28 @@ async fn reads_before_the_cut_of_a_short_pack_do_not_clear_its_absence() {
     assert_eq!(rig.index.find_missing(&all).unwrap(), all);
 }
 
-/// Asserts that a store that fails to answer forgets nothing, even for a pack that is gone: a
-/// read answered 503 or cut by a reset connection fails the read and is no first look, at any
-/// time; a second look answered 503 or a timeout keeps the rows; and only then, with the store
-/// answering, does a second look forget the pack.
+/// Asserts that a store that gives no answer forgets nothing, even for a pack that is gone: a
+/// read cut by a reset connection fails the pack's blob and is no first look, at any time (no
+/// length is asked, and the absence after them is a first look); a second look answered 503 or
+/// a timeout keeps the rows; and only then, with the store answering, does a second look forget
+/// the pack. (A read the store answers 503 is a look: `crate::unreadable`.)
 #[tokio::test]
-async fn a_store_that_fails_to_answer_forgets_nothing() {
+async fn a_store_that_gives_no_answer_forgets_nothing() {
     let gone = blob("a blob whose pack was deleted");
     let rig = packed(std::slice::from_ref(&gone)).await;
     rig.store.delete(&keys().key(0)).await.unwrap();
     rig.wait(MIN_AGE);
     let reader = rig.reader(None, ReaderConfig::default());
     let failed = |answer: Result<Vec<Fetch>, ReadError>| {
-        assert!(matches!(answer, Err(ReadError::Store { .. })), "{answer:?}");
+        let reset = format!(
+            "reading pack {}: request to the store failed: connection reset",
+            pack_key(0)
+        );
+        assert_eq!(answer.unwrap(), [Fetch::Unreadable(reset)]);
     };
 
     for _ in 0..2 {
-        rig.store.fail_gets(1);
+        rig.store.reset_gets(1);
         failed(reader.read(&[gone.digest]).await);
         rig.store.reset_gets(1);
         failed(reader.read(&[gone.digest]).await);

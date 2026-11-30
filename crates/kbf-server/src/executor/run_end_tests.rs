@@ -70,28 +70,27 @@ async fn an_invalid_job_is_answered_at_once_from_its_refused_submit() {
     );
 }
 
-/// Catches an out-of-memory kill answered as a plain failure: it is run again, and at the last
-/// attempt answered FAILED_PRECONDITION with the reason ACTION_OUT_OF_MEMORY.
+/// Catches an out-of-memory kill answered as a plain failure, or run again here: the job service
+/// runs such a job again itself with a larger booking and has given up, so the first is
+/// answered FAILED_PRECONDITION with the reason ACTION_OUT_OF_MEMORY, with no second job.
 #[tokio::test(start_paused = true)]
-async fn out_of_memory_is_run_again_then_answered_failed_precondition_with_its_reason() {
+async fn out_of_memory_is_answered_failed_precondition_at_once_and_not_run_again() {
     let rig = Rig::start().await;
-    for _ in 0..3 {
-        rig.fake.inject_on("GetJob", job_ended(JobState::Failed));
-        rig.fake.inject_on(
-            "GetResult",
-            result_of(JobState::Failed, ResultReason::Memory, b"killed"),
-        );
-    }
+    rig.fake.inject_on("GetJob", job_ended(JobState::Failed));
+    rig.fake.inject_on(
+        "GetResult",
+        result_of(JobState::Failed, ResultReason::Memory, b"killed"),
+    );
     let caller = rig.submit(1);
     let status = status_of(rig.until_done(&caller).await);
     assert_eq!(status.code, Code::FailedPrecondition as i32);
     assert!(error_info(&status, OUT_OF_MEMORY_REASON).is_some());
-    assert_eq!(rig.fake.jobs().len(), 3);
+    assert_eq!(rig.fake.jobs().len(), 1);
     assert_eq!(
         rig.counted("kbf_executor_runs_total{outcome=\"out_of_memory\"} "),
-        3
+        1
     );
-    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 2);
+    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
 }
 
 /// A job in a state this server does not know has its result read, and runs again.

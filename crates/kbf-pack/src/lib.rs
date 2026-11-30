@@ -68,7 +68,7 @@ pub use kbf_task_pack::{
 pub use keys::{PackKeys, WriterKind};
 pub use lost::{
     CONFIRM_AFTER, CONFIRM_WITHIN, FORGET_INTERVAL, Loss, LossClock, LossGuard, LossRules,
-    MAX_NOTED, MIN_AGE,
+    MAX_NOTED, MIN_AGE, is_unreadable,
 };
 pub use packer::{
     Blob, FRONTEND_PACK_BYTES, Packed, Packer, PackerConfig, StoredPack, check_create_only,

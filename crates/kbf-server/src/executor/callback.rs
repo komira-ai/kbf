@@ -32,8 +32,9 @@
 //! call that never comes ends the run by polling, as before callbacks: a lost call, one
 //! refused at every try, a frontend that restarted and so no longer holds the reference, a job
 //! taken up from another process (which polls only), and a job service too old to know the
-//! field, which skips it. The executor asks for no retry policy (`JobSpec.retry` stays unset):
-//! kbf reruns a job itself, under a new id ([`super::outcome`]).
+//! field, which skips it. Arming sets no retry policy: `JobSpec.retry` stays the executor's one
+//! attempt (`submit::ONE_ATTEMPT`), and kbf reruns a job itself, under a new id
+//! ([`super::outcome`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

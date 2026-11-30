@@ -7,7 +7,7 @@ use kbf_front::Finished;
 use tracing::Level;
 
 use super::*;
-use crate::executor::tests::{Rig, settle};
+use crate::executor::tests::{ONE_ATTEMPT_ASKED, Rig, settle};
 use crate::test_log::capture_at;
 
 /// The fixed clock of the tests that do not run a job, in seconds since the epoch.
@@ -125,7 +125,7 @@ fn the_callback_origin_is_an_https_host_and_port_only() {
 /// Asserts what arming a job does: with no origin, nothing (the spec keeps no callback and no
 /// run waits); with one, the spec's callback is `<origin>/js-done/<32 hex digits>` with the 32
 /// minted bytes as its key and a deadline of [`DEADLINE_SECONDS`], one run waits, and dropping
-/// the hold forgets it. The spec asks for no retry policy either way. Catches a key or a
+/// the hold forgets it. Arming sets no retry policy either way. Catches a key or a
 /// reference not minted for the job, a reference that is not the one held, and a hold that
 /// outlives its run.
 #[test]
@@ -410,7 +410,7 @@ fn held_callback(rig: &Rig, job: &str) -> (String, Vec<u8>) {
 }
 
 /// Asserts the wake end to end: a job submitted with the origin set carries its callback (and
-/// no retry policy), and once it has ended no read is made while the clock stands still; a
+/// the executor's one-attempt retry policy, unchanged by the callback), and once it has ended no read is made while the clock stands still; a
 /// call that verifies then makes one read at once, without the clock moving, and the run is
 /// answered from it. The run's place is forgotten once it is over, so the same call is then
 /// 404. Catches a call that wakes nothing (the run would wait for its poll), a run that takes
@@ -421,7 +421,7 @@ async fn a_verified_call_reads_the_ended_job_back_at_once() {
     let caller = rig.submit(1);
     let job = rig.submitted(&caller, 0).await;
     let spec = rig.fake.submitted(&job).expect("submitted");
-    assert_eq!(spec.retry, None);
+    assert_eq!(spec.retry, ONE_ATTEMPT_ASKED);
     assert_eq!(
         spec.callback.as_ref().and_then(|c| c.deadline_seconds),
         Some(600)
@@ -496,8 +496,9 @@ async fn a_lost_or_refused_call_still_ends_the_job_by_polling() {
     assert_eq!(callbacks.waiting_count(), 0);
 }
 
-/// Asserts that without the origin a job asks for no callback and no retry policy, and no run
-/// waits for a call: the job service is asked exactly what it was before callbacks. Catches a
+/// Asserts that without the origin a job asks for no callback, its retry policy is the
+/// executor's one attempt, and no run waits for a call: the job service is asked exactly what
+/// it was before callbacks. Catches a
 /// callback sent to a service that may refuse it, which would fail every job.
 #[tokio::test(start_paused = true)]
 async fn without_the_origin_a_job_asks_for_no_callback() {
@@ -505,7 +506,7 @@ async fn without_the_origin_a_job_asks_for_no_callback() {
     let caller = rig.submit(3);
     let job = rig.submitted(&caller, 0).await;
     let spec = rig.fake.submitted(&job).expect("submitted");
-    assert_eq!((spec.callback, spec.retry), (None, None));
+    assert_eq!((spec.callback, spec.retry), (None, ONE_ATTEMPT_ASKED));
     assert_eq!(rig.exec.callbacks().waiting_count(), 0);
     rig.host_finishes(&job, 0);
     assert!(matches!(rig.until_done(&caller).await, Finished::Ran(_)));

@@ -50,8 +50,8 @@
 //! With [`Config::callback_origin`], each job also asks the job service to call this frontend
 //! when it ends ([`callback`]): the call wakes the run's reads, which then read the job at once
 //! instead of at the next poll. The reads stay as they are without it, and they alone end a run
-//! whose call never comes. No job asks the service for a retry policy: kbf reruns a job
-//! itself, under a new id.
+//! whose call never comes. The callback changes no job's retry policy, which stays one attempt
+//! (`submit::ONE_ATTEMPT`): kbf reruns a job itself, under a new id.
 
 mod api;
 mod busy;

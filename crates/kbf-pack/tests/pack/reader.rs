@@ -177,18 +177,25 @@ async fn bytes_that_are_not_the_digest_are_damaged() {
     assert_eq!(reader.flush_touches().await.unwrap(), 1);
 }
 
-/// Asserts that a store that fails a read fails the call and names the pack.
+/// Asserts that a store that fails the read of one pack fails that pack's blobs only, each
+/// answered with the store's failure and the pack's key, while the blob of the other pack of the
+/// same call is served; and that the index still holds the failed blob.
 #[tokio::test]
-async fn a_store_that_fails_fails_the_call() {
-    let blobs = [blob("alpha")];
-    let rig = packed(&blobs).await;
-    rig.store.fail_gets(1);
+async fn a_store_that_fails_one_pack_fails_its_blobs_only() {
+    let blobs = [blob("alpha"), blob("bravo")];
+    let rig = Rig::new();
+    pack_all(&rig.packer(limits(1 << 20, 1)), &blobs).await;
+    rig.store.refuse_reads_of(&pack_key(0), u32::MAX);
     let reader = rig.reader(None, ReaderConfig::default());
 
-    let error = reader.read(&digests(&blobs)).await.unwrap_err();
+    let got = reader.read(&digests(&blobs)).await.unwrap();
 
-    assert!(matches!(error, ReadError::Store { .. }), "{error}");
-    assert!(error.to_string().contains(&pack_key(0)), "{error}");
+    let failure = format!(
+        "reading pack {}: store answered 503 SlowDown: injected",
+        pack_key(0)
+    );
+    assert_eq!(got, [Fetch::Unreadable(failure), found(&blobs[1])]);
+    assert!(rig.index.find_missing(&digests(&blobs)).unwrap().is_empty());
 }
 
 /// Asserts that an index that fails a lookup fails the call.

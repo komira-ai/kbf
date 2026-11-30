@@ -9,9 +9,9 @@
 //! `size-fallback`, the class of its kind (what runs), whose history sizes the job while its
 //! own class has too few runs; a whole-host job, which books a whole host and so is never
 //! sized, has neither, and an action with no program has no kind. The job's `history_key` is
-//! the key the job service keeps its usage history under, `<target> <action kind>` as they are
-//! (the client's when it sent both, else the action's paths'; [`SizeClass::history_key`]), and
-//! empty for an action with none and for a whole-host job.
+//! the key the job service keeps its usage history under, `<target> <action kind>` as they are,
+//! less a Rust unit's cargo unit hash (the client's when it sent both, else the action's paths';
+//! [`SizeClass::history_key`]), and empty for an action with none and for a whole-host job.
 //!
 //! A Linux run commits into a put directory (`--task-out-root`, [`Config::task_out`]) and is a
 //! job ([`put_dir_spec`]): no image, its root the action tree as its one layer (the host
@@ -35,13 +35,22 @@
 //! an executor with no Macs, when it asks for a newer macOS than they run, and as for Linux for
 //! a whole machine or with no roots.
 //!
+//! Every job, Linux and Mac, asks the job service for one attempt ([`ONE_ATTEMPT`]): the service
+//! starts no further attempt of it after a lost host or a start failure, so the only reruns of
+//! such an ending are kbf's own, each a new job under the next attempt's id with a new put
+//! directory (`RESUBMITS` in `crate::executor::outcome`). A job service that requeues a job
+//! with no policy under the same id would otherwise run it again into the put directory it
+//! already wrote, up to its own bound for each of kbf's reruns. Neither the placements the
+//! service makes again within the one attempt (a host's refusal such as no-capacity or
+//! host-held) nor the memory endings it runs again whatever the policy says are changed by it.
+//!
 //! A [`JobSpec`] is sent and kept, and never logged.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use js_proto::v1::{JobSpec, Needs, NetworkLevel};
+use js_proto::v1::{JobSpec, Needs, NetworkLevel, RetryPolicy};
 use kbf_front::{ActionLabel, DecodedAction};
 use kbf_proto::reapi::Digest;
 use ring::digest::{SHA256, digest};
@@ -63,6 +72,14 @@ pub(super) const FRONTEND_LABEL: &str = "kbf-frontend";
 /// The label every job carries beside the frontends': valued with the id of the process that
 /// submitted it.
 pub(super) const INSTANCE_LABEL: &str = "kbf-instance";
+
+/// The retry policy of every job kbf submits: one attempt, the first, and no backoff, which a
+/// job that is never retried has no use for.
+pub(super) const ONE_ATTEMPT: RetryPolicy = RetryPolicy {
+    max_attempts: 1,
+    initial_backoff_seconds: None,
+    max_backoff_seconds: None,
+};
 
 /// The id of the job of `run`:
 /// `k<the first 8 hex digits of the sha256 of the frontend id>-<operation>-<attempt>`.
@@ -394,8 +411,7 @@ fn put_dir_spec(
         priority: 0,
         labels: labels(ctx, booking.class(class)),
         history_key: history_key(booking.class(class), sent),
-        // kbf reruns a job itself, under a new id (`outcome`): the service is asked for none.
-        retry: None,
+        retry: Some(ONE_ATTEMPT),
         callback: None,
     }
 }

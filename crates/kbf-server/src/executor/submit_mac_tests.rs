@@ -13,6 +13,7 @@ use super::tests::{Harness, RUN, built_class};
 use super::{Booking, FRONTEND_LABEL, INSTANCE_LABEL, Preparer, Settled, job_id, prepare};
 use crate::executor::mac::mac_argv;
 use crate::executor::metrics::Metrics;
+use crate::executor::tests::ONE_ATTEMPT_ASKED;
 use crate::executor::traits::InputsError;
 use crate::executor::{
     ActionFacts, DEFAULT_MAC_OS_VERSION, Inputs, MAC_OUT_TARGET, MacPool, PutDirRoots, RunId,
@@ -152,9 +153,9 @@ fn source(mount: &js_proto::v1::Mount) -> String {
 /// `os=macos` and `arch=arm64` with every other field empty or unspecified (no `exec`, no
 /// `xcode`), the share booked (no CPU, memory or disk named: the service sizes the job from its
 /// class), no network, no file, the wall limit and the labels of any job, the size class
-/// included; and that the key kept for the ingest is the directory. Catches a komira Mac action
-/// refused for naming no Xcode, a job that still asks for `exec=sandbox-exec`, and a change of
-/// the mounts the Mac's agent reads.
+/// included, one attempt asked of the service and no callback; and that the key kept for the
+/// ingest is the directory. Catches a komira Mac action refused for naming no Xcode, a job that
+/// still asks for `exec=sandbox-exec`, and a change of the mounts the Mac's agent reads.
 #[tokio::test(start_paused = true)]
 async fn a_komira_darwin_action_is_a_job_of_os_and_arch_only_with_the_tree_and_the_put_target() {
     let prepared = prepared(Case::default()).await.expect("prepared");
@@ -231,6 +232,8 @@ async fn a_komira_darwin_action_is_a_job_of_os_and_arch_only_with_the_tree_and_t
         Some(js_proto::v1::Needs::default()),
         "no CPU, memory or disk: the service sizes the job from its class"
     );
+    assert_eq!(spec.retry, ONE_ATTEMPT_ASKED);
+    assert_eq!(spec.callback, None);
 }
 
 /// Asserts that a Mac job whose Execute's client sent a target and an action kind is sent them

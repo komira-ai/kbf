@@ -205,12 +205,13 @@ the frontend minted for the job and keeps only in memory; kbf-proxy forwards tha
 the operator API, and a call that verifies makes the frontend read the job back at once instead of
 at its next poll. The reads stay, and end a job whose call never comes. Set it only once the job
 service takes callbacks (jobscheduler's accept release): an earlier one that knows the field refuses
-every such job. No job asks the service for a retry policy. Stopping the
+every such job. The callback leaves each job's retry policy at one attempt. Stopping the
 frontend cancels nothing: its jobs run on, and over a `--state-store` another frontend, or the same
 one restarted, takes the operations up (below). A Linux job is the kbf image (`--executor-kbf-image`), whose `ENTRYPOINT` is the task tool:
 the job's arguments are the tool's flags and nothing is mounted into the container. It names no
 cores and no memory: it carries a `history_key`, the action's build target and the words of its kind as
-they are (`root//crates/kbf-server:kbf-server rustc`; the client's `target_id` and `action_mnemonic` when it
+they are (`root//crates/kbf-server:kbf-server rustc`; a buildrules Rust unit's target without its cargo unit hash,
+`kbf-front-0.1.0_lint` for `kbf-front-0.1.0_ef71487f6b_lint`; the client's `target_id` and `action_mnemonic` when it
 sends both, which Buck2 does not), under which the job service keeps its history, and a `size-class` label, the action's build target, the words of its
 kind (below) and whether it is a test run (`rustc` building `root//crates/kbf-server:kbf-server` is
 `root.crates.kbf-server.kbf-server.rustc.build`, so one target's compile, link, gate and coverage
@@ -286,13 +287,17 @@ again. A token the job service no longer accepts so holds the frontend's Execute
 failing, until it is fixed: `/readyz` reports the frontend unready meanwhile, and a caller's
 cancel or its own deadline ends an Execute. `CancelOperation` is a cancel of the job, sent again until the service answers it. How a job ends is mapped to
 failure classes as the table in `crates/kbf-server/src/executor/outcome.rs` says: a job
-stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; one
-killed for memory, a lost job (the host's fault) and any other ending of the farm's are submitted again as
+stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; a
+memory ending is the job service's to retry (it runs a job killed at its own memory again with a
+larger booking, and places a job whose host ran out of memory again), so once it gives up the
+callers are answered at once, spending no attempt: `FAILED_PRECONDITION` with reason
+`ACTION_OUT_OF_MEMORY` for the job's own memory, `UNAVAILABLE` naming the host for host memory; a
+lost job (the host's fault) and any other ending of the farm's are submitted again as
 the next attempt, a new job and a new key, at most 2 times, each after a wait (8 polls before the first,
 doubling, at most 80 polls: 2 s and 20 s at the default `--executor-poll-ms`; each lengthened by
 up to half again by jitter) that must end before the
 action's deadline, after which the callers are answered
-`UNAVAILABLE` (`FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY` for memory). A job its
+`UNAVAILABLE`. A job its
 host would not start now (no room, `no-capacity`, the agent's or the job service's own, its queue
 wait run out; the host held while it is drained for an update,
 `host-held`; or tainted, `host-tainted`) is not the action's failure: it is submitted again after a
@@ -350,9 +355,15 @@ Beside each tree list the frontend stores its L2 sidecar (`cas/l2/<sha256>`, the
 `docs/design/fetch-cache-serve.md`, 3.5): the list's entries with the SHA-256 of every 1 MiB cell of
 each object it names, so a tierstore that reads only L2 lists verifies any cell on arrival. Older
 tierstores read the list and never the sidecar. The cells are recorded in the pack index as objects
-are written (each pack the frontend packs, each whole object the tree writer writes); a list that
-names an object with none recorded is stored without a sidecar and recorded unlisted, for
-`kbf-l2-backfill` (docs/deploy/l2-backfill.md). The miss path above reads each such object once.
+are written (each pack the frontend packs, each whole object the tree writer writes, and each object
+of the kbf base tree as the frontend publishes it, since every list names the whole base); a list
+that names an object with none recorded (a large blob a client uploaded, a whole object a tree found
+in the store, a pack written before cells were recorded) is stored without a sidecar and recorded
+unlisted, and the frontend's fill then reads each such object once, records its cells and writes the
+list's sidecar, one list at a time, so the next list naming those objects has its sidecar at its
+write. A list the fill could not take (its queue of 256 MiB of lists was full, or it failed) is left
+to `kbf-l2-backfill` (docs/deploy/l2-backfill.md). The miss path above reads each such object once.
+`kbf_l2_tree_lists_total{sidecar}` counts every list by whether it had its sidecar at its write.
 
 **Over a state store.** With `--state-store` the executor keeps the rows `exec/op/<operation>` (owner,
 action, attempt, job id), `exec/act/` (the open operation of each action, so an Execute of an action

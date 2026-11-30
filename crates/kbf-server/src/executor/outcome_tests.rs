@@ -183,6 +183,17 @@ fn cases() -> Vec<(&'static str, Case)> {
             judged(ended(JobState::Failed), result(ResultReason::Memory, None)),
         ),
         (
+            "failed, reason host-memory (the job service placed it again after its host ran out of memory, and gave up)",
+            judged(
+                ended(JobState::Failed),
+                JobResult {
+                    reason: super::HOST_MEMORY,
+                    exit_code: Some(137),
+                    ..JobResult::default()
+                },
+            ),
+        ),
+        (
             "failed, reason exit",
             judged(
                 ended(JobState::Failed),
@@ -376,6 +387,7 @@ fn class_of(verdict: &Verdict) -> &'static str {
             Settled::Infra(_) => "infra",
             Settled::Timeout => "timeout",
             Settled::OutOfMemory => "out-of-memory",
+            Settled::HostMemory(_) => "host-memory",
             Settled::Lost(_) => "lost",
             Settled::Invalid(_) => "invalid",
             Settled::Missing(_) => "missing",
@@ -440,7 +452,8 @@ fn each_job_end_maps_to_one_failure_class() {
         let (code, retried) = match class {
             "infra" | "lost" | "input-failed" => (Code::Unavailable, true),
             "timeout" => (Code::DeadlineExceeded, false),
-            "out-of-memory" => (Code::FailedPrecondition, true),
+            "out-of-memory" => (Code::FailedPrecondition, false),
+            "host-memory" => (Code::Unavailable, false),
             "invalid" => (Code::InvalidArgument, false),
             other => panic!("{what}: {other}"),
         };
@@ -686,6 +699,11 @@ fn a_settled_run_becomes_the_status_the_callers_are_answered_with() {
 
     let oom = Settled::OutOfMemory.status();
     assert_eq!(oom.code, Code::FailedPrecondition as i32);
+    assert_eq!(
+        oom.message,
+        "the action passed its memory limit, and the job service gave up running it again with \
+         a larger booking"
+    );
     let [detail] = oom.details.as_slice() else {
         panic!("one detail: {:?}", oom.details);
     };
@@ -695,15 +713,16 @@ fn a_settled_run_becomes_the_status_the_callers_are_answered_with() {
     assert!(info.metadata.is_empty());
 }
 
-/// Catches an ending run again that should be answered at once, or the reverse: the farm's
-/// endings (infrastructure, lost, killed at the memory limit) are submitted again, the action's
-/// own timeout and an action that cannot run here are answered, and an operation has two more
-/// attempts than its first.
+/// Catches an ending run again that should be answered at once, or the reverse: infrastructure
+/// and lost endings are submitted again; the action's own timeout, an action that cannot run
+/// here, and either memory ending (the job service retries those itself, and has given up) are
+/// answered; and an operation has two more attempts than its first.
 #[test]
-fn only_an_ending_of_the_farms_is_run_again() {
+fn only_an_infrastructure_or_lost_ending_is_run_again_not_a_memory_one() {
     assert!(Settled::Infra(String::new()).retried());
     assert!(Settled::Lost("gone").retried());
-    assert!(Settled::OutOfMemory.retried());
+    assert!(!Settled::OutOfMemory.retried());
+    assert!(!Settled::HostMemory("host-a".to_owned()).retried());
     assert!(!Settled::Timeout.retried());
     assert!(!Settled::Invalid(String::new()).retried());
     assert_eq!(RESUBMITS, 2);

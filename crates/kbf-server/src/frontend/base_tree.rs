@@ -34,6 +34,7 @@ use kbf_front::action_tree::BaseTree;
 use kbf_front::base_publish::{PublishError, Published, publish};
 use kbf_front::start_retry::StartRetry;
 use kbf_state::Store;
+use tokio::task::JoinHandle;
 
 use super::JsAgentFlags;
 use super::base_fetch::Cache;
@@ -102,6 +103,17 @@ impl Start {
         commit: &str,
         now: fn() -> SystemTime,
     ) -> Result<Published, ServeError> {
+        let published = self.publish_recording(commit, now).await;
+        published.map(|(published, _recording)| published)
+    }
+
+    /// [`Start::publish_as`], and the task that records the cells of the base tree's objects,
+    /// which the start does not wait for: its handle says when it ended.
+    async fn publish_recording(
+        self,
+        commit: &str,
+        now: fn() -> SystemTime,
+    ) -> Result<(Published, JoinHandle<()>), ServeError> {
         let refused = |why: &dyn std::fmt::Display| ServeError::BaseTree(why.to_string());
         let packs = Arc::new(self.packs);
         let (dir, origin) = self
@@ -112,7 +124,7 @@ impl Start {
         tracing::info!(dir = %dir.display(), ?origin, "the kbf base tree bundle is ready");
         let store: Arc<Packs> = Arc::clone(&packs);
         let published = publish(&dir, commit, &self.platform, store, self.list, &self.retry).await;
-        let published = published.map_err(|why| match why {
+        let mut published = published.map_err(|why| match why {
             PublishError::GaveUp(_) => gave_up_at("--executor-base-tree", &self.retry, &why),
             why => refused(&why),
         })?;
@@ -136,6 +148,10 @@ impl Start {
         }
         // A frontend publishes once; a slot set already holds the same release's base.
         let _ = self.slot.set(published.base.clone());
+        // The cells of a listed base tree's objects (only a tree list's sidecar is made from
+        // them), recorded in a task of their own: the start does not wait on the pack index.
+        let cells = std::mem::take(&mut published.cells);
+        let recording = packs.sidecars().record_missing_later(cells);
         let again = again(
             self.cache,
             commit,
@@ -144,7 +160,7 @@ impl Start {
             (self.list, self.retry),
         );
         let _ = self.republish.set(again);
-        Ok(published)
+        Ok((published, recording))
     }
 }
 

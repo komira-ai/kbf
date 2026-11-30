@@ -28,8 +28,8 @@ enum Ending {
 enum Then {
     /// The action runs again, and the rerun's clean end is the caller's answer.
     Rerun,
-    /// The caller is answered `DEADLINE_EXCEEDED`, and the action is not run again.
-    TimedOut,
+    /// The caller is answered this code, and the action is not run again.
+    Answered(Code),
 }
 
 /// The key of the put directory `job` commits into, from the host path it mounts at `/out`.
@@ -48,7 +48,8 @@ fn dir_key(job: &Posted) -> String {
 /// wall limit, the memory limit, and a job that says it succeeded with a result that has no
 /// exit code, a nonzero one, a reason other than its exit, or a state other than succeeded.
 /// For each, the first job's directory is never read; the action runs again (or, for
-/// the wall limit, is answered `DEADLINE_EXCEEDED`), and only the rerun's clean end is read.
+/// the wall limit, is answered `DEADLINE_EXCEEDED`, and for the memory limit
+/// `FAILED_PRECONDITION`), and only the rerun's clean end is read.
 #[tokio::test]
 async fn outputs_are_promoted_only_from_a_clean_result() {
     use JobState::{Failed, Succeeded};
@@ -58,11 +59,11 @@ async fn outputs_are_promoted_only_from_a_clean_result() {
         (Ending::Cancelled, Then::Rerun),
         (
             Ending::Scripted(Failed, Failed, WallLimit, Some(137)),
-            Then::TimedOut,
+            Then::Answered(Code::DeadlineExceeded),
         ),
         (
             Ending::Scripted(Failed, Failed, Memory, Some(137)),
-            Then::Rerun,
+            Then::Answered(Code::FailedPrecondition),
         ),
         (
             Ending::Scripted(Succeeded, Succeeded, Exit, None),
@@ -100,12 +101,12 @@ async fn outputs_are_promoted_only_from_a_clean_result() {
                 rig.script_ending(first.id(), (*job, *result, *reason, *exit_code));
             }
         }
-        if then == Then::TimedOut {
+        if let Then::Answered(code) = then {
             match caller.done().await {
                 Finished::TimedOut { status, .. } | Finished::Failed(status) => {
-                    assert_eq!(Code::from_i32(status.code), Code::DeadlineExceeded);
+                    assert_eq!(Code::from_i32(status.code), code, "{ending:?}");
                 }
-                other => panic!("{ending:?}: not a timeout: {other:?}"),
+                other => panic!("{ending:?}: not answered {code:?}: {other:?}"),
             }
             assert_eq!(rig.jobs_of(1).len(), 1, "{ending:?} was run again");
             assert_eq!(rig.ingest.keys_read(), Vec::<String>::new(), "{ending:?}");

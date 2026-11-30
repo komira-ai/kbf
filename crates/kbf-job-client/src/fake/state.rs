@@ -146,7 +146,7 @@ fn view(record: &Record, hosts: &BTreeMap<String, Host>) -> Job {
         attempts: 0,
         events: Vec::new(),
         dropped_events: 0,
-        // The fake never retries a job: it has one attempt, which 0 names.
+        // The fake never places a job again: it has one attempt, which 0 names.
         attempt: 0,
         attempt_history: Vec::new(),
         retry_not_before_ms: None,

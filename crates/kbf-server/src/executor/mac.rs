@@ -78,6 +78,7 @@ use js_proto::v1::{
 use kbf_proto::reapi::{Digest, Platform};
 
 use crate::executor::out::{PROVIDER, PutDirRoots};
+use crate::executor::submit::ONE_ATTEMPT;
 use crate::executor::task::{RunId, build_id};
 
 /// The `os` of a Mac, as the job service spells it.
@@ -353,8 +354,7 @@ pub(super) fn mac_spec(job: MacJob<'_>) -> JobSpec {
         priority: 0,
         labels: job.labels,
         history_key: job.history_key,
-        // kbf reruns a job itself, under a new id (`outcome`): the service is asked for none.
-        retry: None,
+        retry: Some(ONE_ATTEMPT),
         callback: None,
     }
 }

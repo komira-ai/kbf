@@ -27,6 +27,10 @@ use tierstore::{EntryKind, TreeDigest, flatten};
 
 #[path = "base_publish/busy.rs"]
 mod busy;
+#[path = "base_publish/cells.rs"]
+mod cells;
+#[path = "base_publish/in_flight.rs"]
+mod in_flight;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLATFORM: &str = "linux-x86_64";
@@ -450,8 +454,8 @@ async fn a_failing_length_check_fails_by_name_with_the_key() {
     );
 }
 
-/// Asserts that a failing write refuses the publish, naming the key and the call, and writes no
-/// object after it. Catches: a write failure that is skipped, and objects written past it.
+/// Asserts that a failing write refuses the publish, naming the key and the call, and the root
+/// is not written. Catches: a write failure that is skipped, and a root named over it.
 #[tokio::test]
 async fn a_failing_write_fails_by_name_with_the_key() {
     let dir = scratch("base-publish-put-fails");
@@ -505,9 +509,10 @@ async fn an_object_of_the_wrong_length_at_its_key_fails() {
     assert!(!store.state().puts.contains(failed), "not replaced");
 }
 
-/// Asserts that objects are written in the bundle's order: every file, then each manifest after
-/// the manifests it names, the root's last. Catches: a root written before what it names, which
-/// a reader of a half-published tree would follow into a missing object.
+/// Asserts that every object of the bundle is written and the root once, last: its write is the
+/// last one begun and the last one ended. The objects are written several at a time, so the
+/// order among the others is the store's. Catches: a root written before what it names,
+/// which a reader of a half-published tree would follow into a missing object.
 #[tokio::test]
 async fn the_writes_have_the_root_last() {
     let dir = scratch("base-publish-order");
@@ -517,9 +522,16 @@ async fn the_writes_have_the_root_last() {
 
     run(&dir, &store).await.expect("published");
 
-    let want: Vec<String> = release.objects.iter().map(|(hex, _)| key(hex)).collect();
-    assert_eq!(store.writes(), want);
-    assert_eq!(store.writes().last(), Some(&key(&release.built.root)));
+    let root = key(&release.built.root);
+    let mut want: Vec<String> = release.objects.iter().map(|(hex, _)| key(hex)).collect();
+    want.sort();
+    let mut writes = store.writes();
+    assert_eq!(writes.last(), Some(&root));
+    writes.sort();
+    assert_eq!(writes, want);
+    let puts = store.state().puts.clone();
+    assert_eq!(puts.last(), Some(&root));
+    assert_eq!(puts.iter().filter(|put| **put == root).count(), 1);
 }
 
 /// Asserts that a bundle the sums file does not list is refused by name before anything is read

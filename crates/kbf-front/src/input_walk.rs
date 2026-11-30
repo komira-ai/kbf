@@ -90,9 +90,11 @@
 //! - **A deadline.** A walk over the packs ([`Blobs::walk_deadline`]) ends within
 //!   `--pack-input-walk-secs`: each of its reads is retried while the store fails in a way that
 //!   may pass, within its own budget ([`crate::store_wait`]), and a walk still running at the
-//!   deadline is dropped, its reads with it, and answered UNAVAILABLE ([`walk_cut`]), which the
-//!   client makes again: a store that stays down costs an Execute the deadline, never more, and
-//!   never ends it as the action's own failure.
+//!   deadline is dropped and answered UNAVAILABLE ([`walk_cut`]), which the client makes again:
+//!   a store that stays down costs an Execute the deadline, never more, and never ends it as the
+//!   action's own failure. The ranged reads of packs it had begun are not dropped with it: each
+//!   runs on a task of its own to its end, within its budget, so a pack whose bytes the store
+//!   refuses is still told to the packs' loss guard (`kbf_pack::Reader`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -442,8 +444,9 @@ pub(crate) async fn walk_told(
         return walk.await;
     };
     let Ok(walked) = tokio::time::timeout(deadline, walk).await else {
-        // The reads in flight are dropped with the walk: each is a read, which nothing else
-        // waits on, and a walk that failed vouches for nothing.
+        // Nothing waits on the reads in flight once the walk is dropped, and a walk that failed
+        // vouches for nothing; a ranged read of a pack goes on to its end on its own task and
+        // may still tell the loss guard of a pack it could not read (`kbf_pack::Reader`).
         counted.walk_cut();
         return Err(walk_cut(root, deadline));
     };

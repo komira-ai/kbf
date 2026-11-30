@@ -39,10 +39,14 @@ sequenceDiagram
 
 - **Joining.** An Execute of an action that is open on this frontend joins its operation: one job, every caller answered.
 - **The job.** As before ([jobs-on-jobscheduler-and-tierstore.md](jobs-on-jobscheduler-and-tierstore.md)): the kbf image or the
-  action tree, no CPU and no memory, its `history_key` the build target and its kind as they are (the client's `target_id` and
+  action tree, no CPU and no memory, its `history_key` the build target (less a Rust unit's cargo unit hash) and its kind as they are (the client's `target_id` and
   `action_mnemonic` when it sends both), labelled `size-class` with the build target, its kind's words and whether it is a test (the job
   service sizes it from that class's history), `size-fallback` with its kind, what runs (whose history sizes it while the class
   has too few runs; jobscheduler's `docs/design/sizing.md`, section 7.8), `kbf-frontend` and `kbf-instance`. A platform that names `kbf-lease=whole_machine` gets a whole host.
+  Every job, Linux and Mac, has the retry policy `max_attempts = 1` (`ONE_ATTEMPT` in `executor/submit.rs`): the job service
+  starts no further attempt of it under its id after a lost host or a start failure, which would run it into the put directory
+  it already wrote, and the reruns of such an ending are kbf's own (section 2). The service's placements again within the one
+  attempt (a host's refusal such as no-capacity) and its memory reruns are unchanged.
 - **The id.** `k<first 8 hex of sha256(--executor-frontend-id)>-<operation>-<attempt>`: a submit whose answer was lost is sent
   again unchanged and makes no second job, and a frontend that takes the operation up computes the same id. It has three parts
   where the ids of earlier releases had four.
@@ -70,17 +74,21 @@ sequenceDiagram
   wakes the run's read at once, a `GetJob` of the job also while the follower's listing follows it; the read, not the call,
   says how the job ended. The reads above stay as they are and end every
   run whose call never comes: a call lost or refused at every try, a frontend restarted (it holds no reference any more), an
-  operation taken up from another frontend (it polls only), and a job service that does not know the field. A job asks the
-  service for no retry policy: kbf reruns a job itself, under a new id (below).
+  operation taken up from another frontend (it polls only), and a job service that does not know the field. The callback
+  leaves a job's retry policy at one attempt (above): kbf reruns a job itself, under a new id (below).
 
 ## 2. Endings, retries and cancel
 
 `executor/outcome.rs` keeps the table of how a job ends. A clean result (succeeded, exit 0) is ingested and answers the callers.
 An ending of the farm's (the host lost, the job unknown to the service, failed at its start, the task tool failing, a pack the
-ingest refuses, killed at its memory limit) runs the operation again as its next attempt, a new job and a new key, at most
+ingest refuses) runs the operation again as its next attempt, a new job and a new key, at most
 **2** times (`RESUBMITS`), each after a wait that grows from 8 polls (2 s at the default), doubling, at most 80 polls, jittered up by up to half,
-and ends before the action's deadline (`executor/rerun.rs`); then the callers are answered `UNAVAILABLE` (or, for memory, `FAILED_PRECONDITION` with
-`ACTION_OUT_OF_MEMORY`). The action's own timeout is `DEADLINE_EXCEEDED`, and an action that cannot run here
+and ends before the action's deadline (`executor/rerun.rs`); then the callers are answered `UNAVAILABLE`. A memory ending
+is never run again here: kbf sends no memory request, and the job service retries both kinds itself. It runs a job killed
+at its own memory again with a larger booking, and places a job whose host ran out of memory again. It ends the job failed
+with reason memory or host-memory only once it gives up, so the callers are answered at once, spending none of those
+attempts: the job's own memory is `FAILED_PRECONDITION` with `ACTION_OUT_OF_MEMORY`, and host memory, the farm's fault, is
+`UNAVAILABLE` naming the job's host (`HOST_MEMORY` in `executor/outcome.rs`). The action's own timeout is `DEADLINE_EXCEEDED`, and an action that cannot run here
 `INVALID_ARGUMENT`, at once (a Mac action on an executor with no Macs is one). A start its host would not make now (`no-capacity`, the agent's or the job service's own, `host-held` while the host is drained for
 an update, `host-tainted`) spends no attempt: the job is submitted again after a wait (the poll, doubling up to 30 s) while
 the next job would be submitted before the action's deadline (its timeout, from when it was asked for) and at most 100 times
