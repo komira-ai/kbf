@@ -126,6 +126,7 @@ fn the_flags_make_the_setting() {
             cache: None,
             retry: RetryPolicy::DEFAULT,
             input_walk: kbf_front::PackSettings::default().input_walk,
+            warm: None,
         }
     );
     let mut more = STORE.to_vec();
@@ -284,6 +285,7 @@ fn flags(dir: &Path) -> PackFlags {
         cache: None,
         retry: RetryPolicy::DEFAULT,
         input_walk: Duration::from_secs(120),
+        warm: None,
     }
 }
 

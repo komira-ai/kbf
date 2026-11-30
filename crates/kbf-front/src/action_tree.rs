@@ -102,6 +102,9 @@ mod tstree;
 #[cfg(test)]
 mod tstree_tests;
 mod waits;
+mod warm;
+#[cfg(test)]
+mod warm_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,6 +129,7 @@ pub use self::sidecar::{
 pub(crate) use self::waits::tallied;
 pub use self::waits::{WriteTimed, WriteWaits};
 pub(crate) use self::waits::{in_tree_write, waited_for_slot};
+pub use self::warm::SidecarWarm;
 
 use self::encode::{Child, Manifest};
 use self::flight::Flights;

@@ -39,6 +39,11 @@
 //! `kbf_l2_tree_lists_total`, by whether it had its sidecar when its write ended: the share of
 //! lists with a sidecar is that family's `written` and `present` over its sum.
 //!
+//! - [`Sidecars::with_warm`] warms each sidecar written: once it is in the store, the S3 front of
+//!   each build node's tierstore is asked for its first byte, so each node's cache fills it before
+//!   a job's `Prepare` reads it ([`super::warm`]). The asks run on tasks of their own; the write
+//!   does not wait for them.
+//!
 //! Every pack is written with one PUT (`upload_part_size` 0) and no pack is marked shared (the
 //! `shared` bit is set by a later change). The sidecar is written create-only; one already
 //! written is kept (its `shared` bit may be stale, which costs fetch order and never a byte,
@@ -57,6 +62,7 @@ use tierstore_list::{CELL_BYTES, CellHasher, PackCells, PackInfo};
 use super::fill::Fills;
 use super::place::store_object;
 use super::retry::PutRetry;
+use super::warm::SidecarWarm;
 use crate::large_backfill::LargeStore;
 use crate::metrics::{Counter, Families};
 
@@ -74,6 +80,8 @@ pub struct Sidecars {
     pub(super) counters: Arc<SidecarCounters>,
     /// The queue of lists left unlisted ([`Sidecars::with_fills`]); none, none is queued.
     pub(super) fills: Option<Arc<Fills>>,
+    /// The nodes asked for each sidecar written ([`Sidecars::with_warm`]); none, none is asked.
+    warm: Option<Arc<SidecarWarm>>,
 }
 
 /// What [`Sidecars::emit`] did.
@@ -286,7 +294,16 @@ impl Sidecars {
             retry: PutRetry::default(),
             counters: Arc::default(),
             fills: None,
+            warm: None,
         }
+    }
+
+    /// These sidecars, asking the nodes of `warm` for the first byte of each sidecar they write,
+    /// once it is in the store ([`super::warm`]).
+    #[must_use]
+    pub fn with_warm(mut self, warm: Arc<SidecarWarm>) -> Self {
+        self.warm = Some(warm);
+        self
     }
 
     /// These sidecars, queueing each list dual emission leaves unlisted for a fill, until the
@@ -562,7 +579,7 @@ impl Sidecars {
     }
 
     /// Makes the sidecar of `v2` from `cells` (one for every key it names) and writes it to
-    /// `sidecar`, create-only.
+    /// `sidecar`, create-only; then asks the nodes of the warm for it, if there is one.
     async fn write(
         &self,
         v2: &[u8],
@@ -581,6 +598,10 @@ impl Sidecars {
         })?;
         store_object(&*self.store, &self.retry, sidecar, Bytes::from(bytes)).await?;
         self.counters.written.add(1);
+        if let Some(warm) = &self.warm {
+            // The asks run on their own; the write does not wait for them.
+            drop(warm.ask(sidecar));
+        }
         Ok(())
     }
 }
