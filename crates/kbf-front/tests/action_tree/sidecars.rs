@@ -105,10 +105,9 @@ async fn dual_emission_keeps_the_tree_id() {
 }
 
 /// Catches: a writer that hands out a list with no sidecar while an object it names has no
-/// recorded cells (the fill's lag behind the job), or that reads an object it need not: the list
-/// is returned with its sidecar already stored, each packed object with no cells is read once,
-/// whole, and its cells recorded, the whole object of one cell is not read (the list gives its
-/// cell), and no unlisted row is left.
+/// recorded cells (the fill's lag behind the job), or that reads an object twice: the list is
+/// returned with its sidecar already stored, each object the list names with no recorded cells
+/// is read once, whole, and its cells recorded, and no unlisted row is left.
 #[tokio::test]
 async fn a_list_over_objects_with_no_cells_has_its_sidecar_when_its_write_returns() {
     let (rig, index) = sidecar_rig().await;
@@ -136,10 +135,14 @@ async fn a_list_over_objects_with_no_cells_has_its_sidecar_when_its_write_return
     let sizes: BTreeMap<String, u64> = [
         ("cas/f/base/p0".to_owned(), 64),
         ("cas/f/w/p9".to_owned(), 4096),
+        (
+            whole_key("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+            5,
+        ),
     ]
     .into_iter()
     .collect();
-    assert_eq!(read, sizes, "each packed object read once, whole");
+    assert_eq!(read, sizes, "each object with no cells read once, whole");
     let rows = index
         .unlisted(Duration::from_secs(60), None, 10)
         .expect("rows");
