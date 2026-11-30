@@ -273,8 +273,11 @@ async fn a_node_with_every_ask_in_flight_drops_the_next_and_holds_no_other() {
         .collect();
     let all = keys.len() as u64;
 
+    // Each ask of the free node ends before the next key is asked, so only the held node's
+    // asks stay in flight; the free node's task is the last handle of each ask.
     for key in &keys {
-        warm.ask(key);
+        let free_ask = warm.ask(key).pop().expect("the free node is asked");
+        free_ask.await.expect("the free node's ask ended");
     }
 
     settle(&warm, &family(&[(0, 0, 1), (all, 0, 0)])).await;
