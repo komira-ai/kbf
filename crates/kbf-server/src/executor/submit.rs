@@ -394,6 +394,8 @@ fn put_dir_spec(
         priority: 0,
         labels: labels(ctx, booking.class(class)),
         history_key: history_key(booking.class(class), sent),
+        retry: None,
+        callback: None,
     }
 }
 

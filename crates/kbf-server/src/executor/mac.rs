@@ -353,6 +353,8 @@ pub(super) fn mac_spec(job: MacJob<'_>) -> JobSpec {
         priority: 0,
         labels: job.labels,
         history_key: job.history_key,
+        retry: None,
+        callback: None,
     }
 }
 
