@@ -40,6 +40,9 @@ zeroize.workspace = true
 tierstore.workspace = true
 
 [dev-dependencies]
+# `s3::fake`, an S3 service on loopback: the real store seams (the listing's write times and the
+# delete) are tested against it.
+kbf-objstore = { workspace = true, features = ["testkit"] }
 # The in-memory pack index and its clock.
 kbf-pack-index = { workspace = true, features = ["test-support"] }
 kbf-state = { workspace = true, features = ["test-support"] }

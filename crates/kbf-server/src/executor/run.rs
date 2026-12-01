@@ -367,7 +367,7 @@ pub(crate) async fn run(
             }
             Ended::Again(settled, output) => {
                 metrics.run_ended(RunEnd::of(&settled));
-                let free = matches!(settled, Settled::ListRefused(_)) && free_runs < LIST_REFUSALS;
+                let free = settled.free() && free_runs < LIST_REFUSALS;
                 let spent = attempt.saturating_sub(free_runs + refusals.placed_again());
                 let again = free || (settled.retried() && spent < RESUBMITS);
                 let deadline = op.created + timeout;

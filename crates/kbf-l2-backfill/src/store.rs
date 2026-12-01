@@ -1,11 +1,12 @@
 //! The store as the engine needs it: a `LargeStore` over an object store, and the listing the
-//! scan of every tree list needs.
+//! scan of every tree list and the pass over the older manifests need.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use kbf_front::large_backfill::LargeStore;
+use kbf_objstore::s3::S3Store;
 use kbf_objstore::{
     BodyStream, ByteRange, KeyPrefix, ListToken, ObjectKey, ObjectStore, ObjectStoreError, PageSize,
 };
@@ -54,6 +55,10 @@ impl<S: ObjectStore> LargeStore for Bucket<S> {
             )))),
         }
     }
+
+    fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
+        Box::pin(self.store.delete(key))
+    }
 }
 
 /// One object of a listing.
@@ -63,6 +68,10 @@ pub struct Listed {
     pub key: ObjectKey,
     /// The object's size in bytes.
     pub size: u64,
+    /// When the store says the object was written, in milliseconds since the Unix epoch, or
+    /// `None` from a listing that gives no times. A create-only write of a key the store holds
+    /// changes nothing, so this is the time of the first write.
+    pub written_ms: Option<u64>,
 }
 
 /// One page of a listing, in ascending key order.
@@ -99,6 +108,21 @@ fn refused(error: impl std::fmt::Display) -> ObjectStoreError {
     ObjectStoreError::Protocol(format!("a listing key the store refuses: {error}"))
 }
 
+/// A key or prefix of a listing, checked.
+fn listing_args(
+    prefix: &str,
+    after: Option<&str>,
+) -> Result<(KeyPrefix, Option<ListToken>), ObjectStoreError> {
+    let prefix = KeyPrefix::new(prefix).map_err(refused)?;
+    let token = after
+        .map(ObjectKey::new)
+        .transpose()
+        .map_err(refused)?
+        .map(|key| ListToken::after(&key));
+    Ok((prefix, token))
+}
+
+/// The listing of a store that gives no write times: every [`Listed::written_ms`] is `None`.
 impl<S: ObjectStore> Lister for Bucket<S> {
     fn page<'a>(
         &'a self,
@@ -106,12 +130,7 @@ impl<S: ObjectStore> Lister for Bucket<S> {
         after: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Listing, ObjectStoreError>> {
         Box::pin(async move {
-            let prefix = KeyPrefix::new(prefix).map_err(refused)?;
-            let token = after
-                .map(ObjectKey::new)
-                .transpose()
-                .map_err(refused)?
-                .map(|key| ListToken::after(&key));
+            let (prefix, token) = listing_args(prefix, after)?;
             let page = self
                 .store
                 .list(&prefix, token.as_ref(), PageSize::MAX)
@@ -123,6 +142,49 @@ impl<S: ObjectStore> Lister for Bucket<S> {
                     .map(|info| Listed {
                         key: info.key,
                         size: info.size,
+                        written_ms: None,
+                    })
+                    .collect(),
+                more: page.next.is_some(),
+            })
+        })
+    }
+}
+
+/// The listing of an S3 store with the time it says each object was written
+/// (`ListObjectsV2`'s `LastModified`), which the pass over the older manifests reads.
+pub struct Stamped {
+    store: Arc<S3Store>,
+}
+
+impl Stamped {
+    /// The listing of `store`.
+    #[must_use]
+    pub fn new(store: Arc<S3Store>) -> Self {
+        Self { store }
+    }
+}
+
+impl Lister for Stamped {
+    fn page<'a>(
+        &'a self,
+        prefix: &'a str,
+        after: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Listing, ObjectStoreError>> {
+        Box::pin(async move {
+            let (prefix, token) = listing_args(prefix, after)?;
+            let page = self
+                .store
+                .list_stamped(&prefix, token.as_ref(), PageSize::MAX)
+                .await;
+            page.map(|page| Listing {
+                objects: page
+                    .objects
+                    .into_iter()
+                    .map(|object| Listed {
+                        key: object.key,
+                        size: object.size,
+                        written_ms: Some(object.modified_millis),
                     })
                     .collect(),
                 more: page.next.is_some(),

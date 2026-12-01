@@ -181,6 +181,12 @@ fn a_refused_tree_list_is_counted_by_the_step_taken() {
     for path in [MissPath::Republish, MissPath::Manifests] {
         assert_eq!(RunEnd::of(&Settled::ListRefused(path)), RunEnd::ListRefused);
     }
+    let lost = Settled::ManifestLost("x".to_owned());
+    assert_eq!(
+        RunEnd::of(&lost),
+        RunEnd::Infra,
+        "a lost manifest is counted infra"
+    );
 }
 
 /// Catches the gauge of operations with no caller rendered as a counter, or one that does not
