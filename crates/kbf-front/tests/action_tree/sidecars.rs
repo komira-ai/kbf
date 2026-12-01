@@ -379,3 +379,38 @@ async fn a_list_whose_objects_cannot_be_read_at_its_write_is_filled_and_the_next
         assert!(text.contains(line), "{line}{text}");
     }
 }
+
+/// Catches: a tree whose older-format list `kbf-l2-backfill --scope old-manifests` deleted (a
+/// version 2 list with no sidecar beside it) not written again when the tree is next needed, or
+/// written again without its new manifest. The next write of the tree stores the list at the
+/// same key, and its L2 sidecar beside it, which tierstore's reader opens as the tree's.
+#[tokio::test]
+async fn a_tree_whose_old_list_was_deleted_is_written_again_with_its_new_manifest() {
+    let (rig, _) = sidecar_rig().await;
+    hold_named_objects(&rig);
+    let root = one_file_root(&rig).await;
+    let first = super::listing::list(&rig, &root).await.expect("a listing");
+    let sidecar = tierstore_list::sidecar_key(&id_of(first.key()));
+    {
+        // The older format: the list alone, with no sidecar; then the operator's delete.
+        let mut state = rig.farm.state();
+        state.objects.remove(&sidecar);
+        state.objects.remove(first.key());
+    }
+    assert!(rig.farm.object(first.key()).is_none());
+
+    let again = super::listing::list(&rig, &root).await.expect("a listing");
+
+    assert_eq!(again.key(), first.key(), "the same tree");
+    assert!(
+        rig.farm.object(again.key()).is_some(),
+        "the list is stored again"
+    );
+    let stored = rig
+        .farm
+        .object(&sidecar)
+        .expect("the new manifest is stored beside it");
+    let opened =
+        TreeListL2::open_sidecar(Some(&stored[..]), &id_of(again.key())).expect("it opens");
+    assert_eq!(opened.projection_digest(), id_of(again.key()));
+}

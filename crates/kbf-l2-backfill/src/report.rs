@@ -115,6 +115,65 @@ impl Scan {
     }
 }
 
+/// What the pass over the older manifests did (`--scope old-manifests`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct OldManifests {
+    /// `--older-than-minutes`: an object the store says was written more recently is kept.
+    pub older_than_minutes: u32,
+    /// The keys listed under `cas/l/`.
+    pub keys_listed: u64,
+    /// Those whose name after `cas/l/` is not 64 lowercase hex digits; kept.
+    pub keys_not_ids: u64,
+    /// The ids that have the new manifest `cas/l2/<id>` beside them; kept.
+    pub with_new_manifest: u64,
+    /// The objects too short to be a manifest (under 21 bytes); kept.
+    pub too_small: u64,
+    /// The objects over the longest tree list a reader takes; kept.
+    pub too_large: u64,
+    /// The objects the listing gave no write time for; kept.
+    pub no_time: u64,
+    /// The objects written within `--older-than-minutes`; kept.
+    pub recent: u64,
+    /// The objects the pack index records as a pack (a large blob); kept.
+    pub blobs: u64,
+    /// The objects whose first 8 bytes were read.
+    pub probed: u64,
+    /// The objects that are not a manifest: their first bytes begin neither a version 1
+    /// manifest nor a version 2 tree list, or the whole object is not one tierstore reads
+    /// under its key. Kept.
+    pub not_manifests: u64,
+    /// The objects the store no longer had when they were read or deleted.
+    pub gone: u64,
+    /// The version 1 manifests found.
+    pub v1_manifests: u64,
+    /// The version 2 tree lists found.
+    pub v2_lists: u64,
+    /// The manifests a dry run found: an apply would delete them.
+    pub would_delete: u64,
+    /// Their bytes.
+    pub would_delete_bytes: u64,
+    /// The manifests deleted (an apply).
+    pub deleted: u64,
+    /// Their bytes.
+    pub deleted_bytes: u64,
+    /// The objects a call failed for (the index, a read, a delete); kept.
+    pub failed: u64,
+    /// The id of the last `cas/l/` key handled: `--start-after` resumes after it.
+    pub last_key: Option<String>,
+    /// Whether every key of `cas/l/` was handled (and the pass did not stop at
+    /// `--limit-trees` or at a failed listing).
+    pub finished: bool,
+    /// The first [`MAX_PROBLEMS`] objects that failed.
+    pub problems: Vec<Problem>,
+}
+
+impl OldManifests {
+    /// Notes an object that failed.
+    pub fn problem(&mut self, tree: &str, kind: &'static str, detail: String) {
+        note_problem(&mut self.problems, tree, kind, detail);
+    }
+}
+
 /// What the sample did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Audit {
@@ -140,6 +199,10 @@ pub struct Report {
     /// had none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan: Option<Scan>,
+    /// The pass over the older manifests, if the run had one; left out of the JSON when it had
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_manifests: Option<OldManifests>,
     /// The sample, if the run took one.
     pub audit: Option<Audit>,
 }
@@ -184,6 +247,9 @@ pub fn render(report: &Report) -> String {
     }
     if let Some(scan) = &report.scan {
         render_scan(&mut text, scan);
+    }
+    if let Some(old) = &report.old_manifests {
+        render_old(&mut text, old);
     }
     if let Some(a) = &report.audit {
         let Audit {
@@ -231,6 +297,54 @@ fn render_scan(text: &mut String, scan: &Scan) {
          object lost {lost}, failed {failed}\n\
          scan objects read {objects_read}, bytes read {bytes_read}, last key {last}\n\
          scan problems listed {}\n",
+        problems.len()
+    ));
+    for problem in problems {
+        text.push_str(&format!(
+            "  {} {}: {}\n",
+            problem.tree, problem.kind, problem.detail
+        ));
+    }
+}
+
+/// The lines of the pass over the older manifests.
+fn render_old(text: &mut String, old: &OldManifests) {
+    let OldManifests {
+        older_than_minutes,
+        keys_listed,
+        keys_not_ids,
+        with_new_manifest,
+        too_small,
+        too_large,
+        no_time,
+        recent,
+        blobs,
+        probed,
+        not_manifests,
+        gone,
+        v1_manifests,
+        v2_lists,
+        would_delete,
+        would_delete_bytes,
+        deleted,
+        deleted_bytes,
+        failed,
+        last_key,
+        finished,
+        problems,
+    } = old;
+    let last = last_key.as_deref().unwrap_or("none");
+    text.push_str(&format!(
+        "old manifests: cas/l keys {keys_listed}, with new manifest {with_new_manifest}, \
+         not ids {keys_not_ids}, too small {too_small}, too large {too_large}, \
+         no time {no_time}, written within {older_than_minutes} minutes {recent}, \
+         blobs {blobs}, probed {probed}, not manifests {not_manifests}, \
+         all handled {finished}\n\
+         old manifests found: v1 manifests {v1_manifests}, v2 lists {v2_lists}\n\
+         old manifests would delete {would_delete} ({would_delete_bytes} bytes), \
+         deleted {deleted} ({deleted_bytes} bytes), gone {gone}, failed {failed}, \
+         last key {last}\n\
+         old manifests problems listed {}\n",
         problems.len()
     ));
     for problem in problems {

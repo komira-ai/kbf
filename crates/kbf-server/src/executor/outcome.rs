@@ -46,7 +46,8 @@
 //! | failed to start exclusive-not-ready | `infra` | `UNAVAILABLE`: rerun |
 //! | failed to start input-unavailable | `infra` | `UNAVAILABLE`: a host path the job named could not be read on its host, rerun |
 //! | failed to start host-unsafe | `infra` | `UNAVAILABLE`: rerun |
-//! | failed to start, any code, its detail naming an object of its tree the store answered 404 for | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the object and tells its packs of the absence, and the next attempt's tree is checked against the store, rerun |
+//! | failed to start, any code, its detail naming a manifest of its tree the store answered 404 for (an older manifest an operator deleted, or one the store lost) | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the manifest, and the next attempt's tree is written checked against the store, so every manifest of it is stored again; the run is rerun without spending an attempt, up to [`LIST_REFUSALS`] times in an operation, counted with the refused lists |
+//! | failed to start, any code, its detail naming a span of its tree the store has no object for | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the pack and tells its packs of the absence, and the next attempt's tree is checked against the store, rerun |
 //! | failed to start, any code, its detail saying the host refused the job's tree list as not mountable (`tree list not supported: <reason>`) or found no list at its key (`no tree list at <key>`) | `list-refused` | `UNAVAILABLE`: the frontend takes its miss path, and the next attempt's tree is written again (the first time) or as manifests (after); the run is rerun without spending an attempt, up to [`LIST_REFUSALS`] times in an operation |
 //! | failed to start egress-unchecked | `infra` | `UNAVAILABLE`: the host's agent could not check the limits of the job's network, rerun |
 //! | failed to start, any other code or detail | `infra` | `UNAVAILABLE`, its message led by the code ([`unnamed`]): rerun |
@@ -68,8 +69,9 @@
 //!
 //! Every `infra`, `input-failed` and `lost` row is run again, as the operation's next attempt, at most
 //! [`RESUBMITS`] times, each after a wait ([`rerun`](super::rerun)); then the callers are answered
-//! `UNAVAILABLE`. A `list-refused` row is run again too, but its
-//! first [`LIST_REFUSALS`] in an operation spend none of those attempts. A `refused` row (a host
+//! `UNAVAILABLE`. A `list-refused` row, and an `infra` row of a manifest the store did not have,
+//! is run again too, but the first [`LIST_REFUSALS`] of them in an operation spend none of those
+//! attempts. A `refused` row (a host
 //! that would not start the job now: no room, or held for an update, or tainted, given as the
 //! agent's bare code, which a job service passes on without placing the job again; or the job
 //! service's own no-capacity, no host having had room within the pool's queue wait) is not the
@@ -185,9 +187,11 @@ use super::traits::{LostObject, MissPath};
 /// farm's (`infra`, `lost`, `input-failed`): each is a new attempt, a new job and a new key.
 pub(crate) const RESUBMITS: u32 = 2;
 
-/// How many runs of one operation that ended in a refused tree list are run again without
-/// spending an attempt of [`RESUBMITS`]: the first has the frontend write the list again with its
-/// L2 sidecar, the second has it give the action's jobs the tree as manifests. A refusal after
+/// How many runs of one operation that ended in a refused tree list, or in a manifest of its tree
+/// the store did not have ([`Settled::ManifestLost`]), are run again without spending an attempt
+/// of [`RESUBMITS`]: for a refused list, the first has the frontend write the list again with its
+/// L2 sidecar, the second has it give the action's jobs the tree as manifests; for a lost
+/// manifest, each has it write the next tree checked, every manifest stored again. One after
 /// these is an ordinary `infra` ending. Counted by the operation's task, from zero: an operation
 /// taken up from the state store starts its count again.
 pub(crate) const LIST_REFUSALS: u32 = 2;
@@ -229,6 +233,12 @@ pub(super) enum Verdict {
 pub(crate) enum Settled {
     /// Infrastructure: the action runs again.
     Infra(String),
+    /// The job did not start because the store does not have a manifest of its tree (an older
+    /// manifest an operator deleted, or one the store lost): the frontend has dropped what its
+    /// memos say of it, the next attempt's tree is written checked, and the action runs again.
+    /// An `infra` ending, whose first [`LIST_REFUSALS`] in an operation, counted with the
+    /// refused lists, spend no attempt.
+    ManifestLost(String),
     /// The action's timeout: the caller's.
     Timeout,
     /// Killed at its own memory limit, once the job service gave up running it again with a
@@ -528,10 +538,11 @@ fn failed_to_start(job: &Job, result: &JobResult) -> Verdict {
         };
         tracing::warn!(job = %job.id, detail_bytes, object = %object_named, "the job failed to start: the store does not have an object of its tree");
         let why = "the job failed to start: the store does not have an object of its tree";
-        return Verdict::StoreLost {
-            object,
-            settled: Settled::Infra(why.to_owned()),
+        let settled = match &object {
+            LostObject::Manifest(_) => Settled::ManifestLost(why.to_owned()),
+            LostObject::Source(_) => Settled::Infra(why.to_owned()),
         };
+        return Verdict::StoreLost { object, settled };
     }
     if let Some(verdict) = input_failed(job, result) {
         return verdict;
@@ -669,8 +680,19 @@ impl Settled {
     pub(super) const fn retried(&self) -> bool {
         matches!(
             self,
-            Self::Infra(_) | Self::Lost(_) | Self::ListRefused(_) | Self::InputFailed(_)
+            Self::Infra(_)
+                | Self::ManifestLost(_)
+                | Self::Lost(_)
+                | Self::ListRefused(_)
+                | Self::InputFailed(_)
         )
+    }
+
+    /// Whether the run is one of the operation's [`LIST_REFUSALS`] that spend no attempt while
+    /// that many are left: a refused tree list, or a manifest of its tree the store did not
+    /// have. The frontend writes the next attempt's tree again for either.
+    pub(super) const fn free(&self) -> bool {
+        matches!(self, Self::ListRefused(_) | Self::ManifestLost(_))
     }
 
     /// The status the callers are answered with when this is the operation's last run.
@@ -681,7 +703,7 @@ impl Settled {
             details: Vec::new(),
         };
         match self {
-            Self::Infra(why) => status(Code::Unavailable, why),
+            Self::Infra(why) | Self::ManifestLost(why) => status(Code::Unavailable, why),
             Self::Lost(why) => status(Code::Unavailable, why),
             Self::InputFailed(failure) => status(Code::Unavailable, &failure.message()),
             Self::ListRefused(path) => status(

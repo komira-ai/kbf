@@ -207,3 +207,53 @@ fn the_sample_flags_need_a_file_and_zeros_are_usage_errors() {
         says(&ran.err, "error:");
     }
 }
+
+/// Asserts that `--scope old-manifests` is a run of its own (no backfill, no scan), that its
+/// window defaults to 60 minutes and `--older-than-minutes` reaches the plan, that it takes
+/// `--start-after`, and that it is refused with a sample.
+#[test]
+fn the_pass_over_the_older_manifests_is_a_run_of_its_own_with_a_window_of_an_hour() {
+    let world = World::new("flags-old");
+    let id = "0".repeat(63) + "a";
+
+    let default = plan(&world, &["--scope", "old-manifests"]).expect("accepted");
+    let apply = plan(
+        &world,
+        &[
+            "--scope",
+            "old-manifests",
+            "--mode",
+            "apply",
+            "--older-than-minutes",
+            "90",
+            "--start-after",
+            &id,
+        ],
+    )
+    .expect("accepted");
+    let backfill = plan(&world, &[]).expect("accepted");
+
+    assert_eq!(default.scope, Scope::OldManifests);
+    assert!(default.deletes_old());
+    assert!(!default.backfills());
+    assert!(!default.scans());
+    assert_eq!(default.older_than_minutes, 60);
+    assert_eq!(default.older_than, Duration::from_secs(3600));
+    assert!(apply.deletes_old());
+    assert!(!apply.backfills());
+    assert_eq!(apply.older_than_minutes, 90);
+    assert_eq!(apply.older_than, Duration::from_secs(90 * 60));
+    assert_eq!(apply.start_after.as_deref(), Some(id.as_str()));
+    assert!(!backfill.deletes_old());
+    says(
+        &refusal(plan(
+            &world,
+            &["--scope", "old-manifests", "--audit-keys-out", "k"],
+        )),
+        "--audit-keys-out: not with --scope old-manifests, a run of its own",
+    );
+    says(
+        &refusal(plan(&world, &["--start-after", &id])),
+        "--start-after: needs --scope all-lists or old-manifests",
+    );
+}

@@ -25,16 +25,16 @@ use crate::report::Scan;
 use crate::store::{Listed, Lister, Stores};
 
 /// The prefix of the tree lists.
-const LISTS: &str = "cas/l/";
+pub(crate) const LISTS: &str = "cas/l/";
 
 /// The prefix of the sidecars.
-const SIDECARS: &str = "cas/l2/";
+pub(crate) const SIDECARS: &str = "cas/l2/";
 
 /// The header of a version 2 list: nothing shorter is one.
 const MIN_LIST_BYTES: u64 = 64;
 
 /// The bytes read of a candidate: the magic.
-const PROBE_BYTES: u64 = 8;
+pub(crate) const PROBE_BYTES: u64 = 8;
 
 /// What the scan needs besides the index and the stores.
 pub struct Settings {
@@ -55,7 +55,7 @@ pub fn is_id(text: &str) -> bool {
 }
 
 /// The keys under one prefix, a page at a time.
-struct Keys<'a> {
+pub(crate) struct Keys<'a> {
     lister: &'a dyn Lister,
     prefix: &'static str,
     after: Option<String>,
@@ -64,7 +64,7 @@ struct Keys<'a> {
 }
 
 impl<'a> Keys<'a> {
-    fn new(lister: &'a dyn Lister, prefix: &'static str, after: Option<String>) -> Self {
+    pub(crate) fn new(lister: &'a dyn Lister, prefix: &'static str, after: Option<String>) -> Self {
         Self {
             lister,
             prefix,
@@ -75,7 +75,7 @@ impl<'a> Keys<'a> {
     }
 
     /// The next key, left in place; `None` at the end of the prefix.
-    async fn peek(&mut self) -> Result<Option<Listed>, Error> {
+    pub(crate) async fn peek(&mut self) -> Result<Option<Listed>, Error> {
         while self.page.is_empty() && !self.done {
             self.fill().await?;
         }
@@ -83,7 +83,7 @@ impl<'a> Keys<'a> {
     }
 
     /// Drops the key `peek` returned.
-    fn pop(&mut self) {
+    pub(crate) fn pop(&mut self) {
         self.page.pop_front();
     }
 
@@ -175,7 +175,7 @@ pub async fn run(
 }
 
 /// Whether the sidecar of `id` is listed: the sidecars before it are passed.
-async fn sidecar_of(sides: &mut Keys<'_>, id: &str) -> Result<bool, Error> {
+pub(crate) async fn sidecar_of(sides: &mut Keys<'_>, id: &str) -> Result<bool, Error> {
     while let Some(side) = sides.peek().await? {
         let tail = side.key.as_str().strip_prefix(SIDECARS).unwrap_or_default();
         match tail.cmp(id) {

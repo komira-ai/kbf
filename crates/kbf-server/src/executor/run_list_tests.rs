@@ -208,3 +208,36 @@ async fn a_start_whose_list_was_deleted_writes_it_again_and_spends_no_attempt() 
     );
     assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 1);
 }
+
+/// Catches a start whose manifest an operator deleted (the older manifests that
+/// `kbf-l2-backfill --scope old-manifests` deletes) costing the operation an attempt in the
+/// manifest form: an operation whose first run is lost (an attempt spent), whose second and third
+/// fail to start for a manifest of their tree the store does not have, and whose fourth runs, is
+/// answered the action's result, though the bound of attempts is two. Each of those runs is
+/// counted `infra`.
+#[tokio::test(start_paused = true)]
+async fn a_start_whose_manifest_was_deleted_spends_no_attempt() {
+    let rig = Rig::stored().await;
+    let caller = rig.submit(1);
+    let first = rig.submitted(&caller, 0).await;
+    rig.host_runs(&first);
+    assert!(rig.fake.lose(&first));
+    let deleted = format!("cannot fetch manifest {}: upstream 404", "9e".repeat(32));
+    for attempt in 1..=2 {
+        let job = rig.submitted(&caller, attempt).await;
+        assert!(rig.fake.refuse_start(&job, &deleted));
+    }
+    let last = rig.submitted(&caller, 3).await;
+    rig.host_finishes(&last, 0);
+
+    assert!(matches!(rig.until_done(&caller).await, Finished::Ran(_)));
+    assert_eq!(rig.fake.jobs().len(), 4);
+    assert!(rig.ingest.list_refused.lock().unwrap().is_empty());
+    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 3);
+    assert_eq!(
+        rig.counted("kbf_executor_runs_total{outcome=\"infra\"} "),
+        2
+    );
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"lost\"} "), 1);
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"ran\"} "), 1);
+}

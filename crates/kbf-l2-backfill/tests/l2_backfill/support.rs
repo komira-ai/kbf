@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -37,6 +37,9 @@ pub const ENDPOINT: &str = "http://127.0.0.1:1";
 
 /// A window that holds every tree the tests record.
 pub const EVER: Duration = Duration::from_secs(3650 * 86_400);
+
+/// The time a run starts at, in seconds since the Unix epoch.
+pub const NOW_SECS: u64 = 2_000_000_000;
 
 /// What a run of the tool printed and ended with.
 pub struct Ran {
@@ -108,6 +111,15 @@ pub struct Probe {
     pub fail_list: Mutex<BTreeSet<String>>,
     /// The sizes the listing reports in place of the objects' own.
     pub sizes: Mutex<BTreeMap<String, u64>>,
+    /// The write times, in milliseconds since the Unix epoch, the listing reports; a key not
+    /// here is listed with none.
+    pub times: Mutex<BTreeMap<String, u64>>,
+    /// The deletes asked for, in order.
+    pub deleted: Mutex<Vec<String>>,
+    /// The keys whose delete fails.
+    pub fail_delete: Mutex<BTreeSet<String>>,
+    /// The keys whose longer reads fail (an 8-byte first read does not).
+    pub fail_whole: Mutex<BTreeSet<String>>,
     /// The keys whose 8-byte first read finds the object gone.
     pub vanish_probe: Mutex<BTreeSet<String>>,
     /// The keys whose longer reads find the object gone.
@@ -131,6 +143,10 @@ impl Probe {
             read_sizes: Mutex::default(),
             fail_list: Mutex::default(),
             sizes: Mutex::default(),
+            times: Mutex::default(),
+            deleted: Mutex::default(),
+            fail_delete: Mutex::default(),
+            fail_whole: Mutex::default(),
             vanish_probe: Mutex::default(),
             vanish_read: Mutex::default(),
             fail_len: Mutex::default(),
@@ -218,6 +234,9 @@ impl LargeStore for Probe {
         if locked(&self.fail_read).contains(key.as_str()) {
             return Box::pin(std::future::ready(Err(injected())));
         }
+        if len != 8 && locked(&self.fail_whole).contains(key.as_str()) {
+            return Box::pin(std::future::ready(Err(injected())));
+        }
         let gone = if len == 8 {
             &self.vanish_probe
         } else {
@@ -228,6 +247,14 @@ impl LargeStore for Probe {
             return Box::pin(std::future::ready(Err(missing)));
         }
         self.inner.read_range(key, offset, len)
+    }
+
+    fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
+        locked(&self.deleted).push(key.as_str().to_owned());
+        if locked(&self.fail_delete).contains(key.as_str()) {
+            return Box::pin(std::future::ready(Err(injected())));
+        }
+        self.inner.delete(key)
     }
 }
 
@@ -242,6 +269,7 @@ impl Lister for Probe {
             return Box::pin(std::future::ready(Err(injected())));
         }
         let sizes = locked(&self.sizes).clone();
+        let times = locked(&self.times).clone();
         let inner = self.inner.page(prefix, after);
         Box::pin(async move {
             let mut listing = inner.await?;
@@ -249,6 +277,7 @@ impl Lister for Probe {
                 if let Some(size) = sizes.get(object.key.as_str()) {
                     object.size = *size;
                 }
+                object.written_ms = times.get(object.key.as_str()).copied();
             }
             Ok(listing)
         })
@@ -261,6 +290,7 @@ pub struct Faulty {
     pub fail_unlisted: AtomicBool,
     pub fail_drop: AtomicBool,
     pub fail_live: AtomicBool,
+    pub fail_pack: AtomicBool,
 }
 
 fn down() -> PackIndexError {
@@ -272,6 +302,9 @@ impl PackIndex for Faulty {
         self.inner.record_pack(pack)
     }
     fn pack(&self, key: &str) -> Result<Option<PackInfo>, PackIndexError> {
+        if self.fail_pack.load(Ordering::SeqCst) {
+            return Err(down());
+        }
         self.inner.pack(key)
     }
     fn locate(&self, digests: &[BlobDigest]) -> Result<Vec<Option<Location>>, PackIndexError> {
@@ -378,6 +411,7 @@ impl World {
                 fail_unlisted: AtomicBool::new(false),
                 fail_drop: AtomicBool::new(false),
                 fail_live: AtomicBool::new(false),
+                fail_pack: AtomicBool::new(false),
             }),
             index_clock,
             naps: Arc::new(Naps {
@@ -450,6 +484,22 @@ impl World {
         self.runtime.block_on(self.store.delete(key));
     }
 
+    /// Says the listing gives `key` the write time `ago` before the run's start.
+    pub fn written_ago(&self, key: &str, ago: Duration) {
+        let at = Duration::from_secs(NOW_SECS) - ago;
+        let ms = u64::try_from(at.as_millis()).expect("a time");
+        locked(&self.store.times).insert(key.to_owned(), ms);
+    }
+
+    /// Puts `bytes` at `cas/l/<their SHA-256>`, written `ago` before the run's start; returns
+    /// the key.
+    pub fn old_object(&self, bytes: &[u8], ago: Duration) -> String {
+        let key = format!("cas/l/{}", sha_hex(bytes));
+        self.put(&key, bytes);
+        self.written_ago(&key, ago);
+        key
+    }
+
     /// Whether the store holds the object `key`.
     pub fn holds(&self, key: &str) -> bool {
         self.runtime.block_on(self.store.holds(key))
@@ -500,6 +550,7 @@ impl World {
             clock: self.clock.clone(),
             sleeper: self.naps.clone(),
             seed: Box::new(move || seed),
+            now: Box::new(|| UNIX_EPOCH + Duration::from_secs(NOW_SECS)),
         }
     }
 

@@ -86,7 +86,7 @@ impl RunEnd {
     /// How a run that produced no result ends.
     pub(crate) const fn of(settled: &Settled) -> Self {
         match settled {
-            Settled::Infra(_) => Self::Infra,
+            Settled::Infra(_) | Settled::ManifestLost(_) => Self::Infra,
             Settled::Timeout => Self::Timeout,
             Settled::OutOfMemory => Self::OutOfMemory,
             Settled::HostMemory(_) => Self::HostMemory,

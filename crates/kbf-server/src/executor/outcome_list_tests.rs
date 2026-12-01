@@ -165,3 +165,50 @@ fn a_list_the_store_no_longer_has_is_a_refused_list_whatever_the_code() {
         assert!(!list_refused(near), "{near:?}");
     }
 }
+
+/// A start that failed for a manifest of its tree the store does not have (an older manifest an
+/// operator deleted) is an `infra` run that is free, as a refused list is, and answered as any
+/// lost object; one that failed for a span of a pack the store does not have is an `infra` run
+/// that spends an attempt. Catches: a deleted manifest costing the operation one of its
+/// [`RESUBMITS`] attempts, which a refused list in the provider form does not.
+#[test]
+fn a_lost_manifest_is_a_free_run_and_a_lost_pack_is_not() {
+    let sha = "9e".repeat(32);
+    let manifest = format!("cannot fetch manifest {sha}: upstream 404");
+    let verdict = judge(
+        &failed_to_start(StartFailureCode::InputUnavailable, &manifest),
+        &JobResult::default(),
+    );
+    let Verdict::StoreLost { object, settled } = verdict else {
+        panic!("not a lost object: {verdict:?}");
+    };
+    assert!(matches!(object, LostObject::Manifest(_)));
+    assert_eq!(
+        settled,
+        Settled::ManifestLost(
+            "the job failed to start: the store does not have an object of its tree".to_owned()
+        )
+    );
+    assert!(settled.free());
+    assert!(settled.retried());
+    let status = settled.status();
+    assert_eq!(status.code, Code::Unavailable as i32);
+    assert_eq!(
+        status.message,
+        "the job failed to start: the store does not have an object of its tree"
+    );
+
+    let source = "404 source missing: cas/b/k1/n1";
+    let verdict = judge(
+        &failed_to_start(StartFailureCode::InputUnavailable, source),
+        &JobResult::default(),
+    );
+    let Verdict::StoreLost { object, settled } = verdict else {
+        panic!("not a lost object: {verdict:?}");
+    };
+    assert_eq!(object, LostObject::Source("cas/b/k1/n1".to_owned()));
+    assert!(matches!(settled, Settled::Infra(_)));
+    assert!(!settled.free());
+    assert!(Settled::ListRefused(MissPath::Republish).free());
+    assert!(!Settled::Lost("x").free());
+}

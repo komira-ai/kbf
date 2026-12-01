@@ -1,15 +1,17 @@
 //! `kbf-l2-backfill`: the operator tool that gives the tree lists recorded unlisted (a frontend
 //! stored them without an L2 sidecar: an object they name had no recorded cells), and with
 //! `--scope all-lists` every version 2 tree list in the bucket that lacks one, their sidecar,
-//! and takes the live-key sample that `tierstore store audit --keys` reads
+//! and takes the live-key sample that `tierstore store audit --keys` reads; with
+//! `--scope old-manifests` it deletes the older manifests instead
 //! (tierstore's `docs/design/fetch-cache-serve.md`, 3.5 and 10.8; `docs/deploy/l2-backfill.md`
 //! is the runbook). It is a binary of its own and never part of `kbf`.
 //!
 //! ```text
 //! kbf-l2-backfill --store-endpoint <url> --store-bucket <bucket>
 //!     --store-credentials-file <file> --pack-index <postgres-url>
-//!     [--mode dry-run|apply] [--scope unlisted|all-lists [--start-after <id>]]
-//!     [--within-days <n>] [--trees-per-second <n>] [--limit-trees <n>]
+//!     [--mode dry-run|apply]
+//!     [--scope unlisted|all-lists|old-manifests [--start-after <id>]]
+//!     [--within-days <n>] [--older-than-minutes <n>] [--trees-per-second <n>] [--limit-trees <n>]
 //!     [--report-json <file>] [--audit-keys-out <file> [--audit-keys <n>] [--audit-seed <n>]]
 //! ```
 //!
@@ -35,6 +37,15 @@
 //! and the report's `last_key` is what `--start-after` takes to go on. The key needs permission
 //! to list the bucket. A failed listing ends the scan.
 //!
+//! The pass over the older manifests (`--scope old-manifests`, a run of its own with no backfill)
+//! deletes the manifests of the formats before the L2 list: every version 1 manifest and version
+//! 2 tree list at `cas/l/<id>` with no new manifest `cas/l2/<id>` beside it, that the store says
+//! was written at least `--older-than-minutes` (60 or more) before the run, that the pack index
+//! records no pack under, and that tierstore reads under its id when read whole ([`old`]). A dry
+//! run counts them and their bytes; an apply deletes them, paced by `--trees-per-second`. Packs
+//! and whole objects are kept, but a whole object whose bytes are themselves such a manifest. The frontend writes a tree's new manifest the next time the tree
+//! is needed.
+//!
 //! The sample (`--audit-keys-out`) is a uniform random sample of the keys of the packs the index
 //! holds live, one key per line. With `--mode dry-run` it is the whole run; with `--mode apply`
 //! it follows the backfill.
@@ -44,7 +55,8 @@
 //! no password.
 //!
 //! Exit status: 0 done (or stopped at `--limit-trees`), 2 refused (the command line or a file it
-//! names; nothing was changed), 1 failed (a call failed, or a tree or list failed). The report is
+//! names; nothing was changed), 1 failed (a call failed, or a tree, list or older manifest
+//! failed). The report is
 //! printed, and written with `--report-json`, whichever way the run ends.
 
 pub mod app;
@@ -54,6 +66,7 @@ pub mod cli;
 pub mod credentials;
 pub mod error;
 pub mod files;
+pub mod old;
 pub mod pace;
 pub mod report;
 pub mod scan;

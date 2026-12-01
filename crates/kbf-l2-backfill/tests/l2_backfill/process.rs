@@ -1,11 +1,18 @@
 //! The tool as a process and through its real seams: help, a usage error, a refusal and an index
-//! that cannot be opened end as documented.
+//! that cannot be opened end as documented, and the store's listing and delete work against an
+//! S3 service on loopback.
 
+use std::ffi::OsString;
 use std::process::{Command, Output};
+use std::sync::Arc;
 
-use kbf_l2_backfill::{main_with, open_bucket, open_postgres};
+use bytes::Bytes;
+use kbf_l2_backfill::store::{Lister as _, Stamped};
+use kbf_l2_backfill::{main_with, main_with_seams, open_bucket, open_postgres};
+use kbf_objstore::s3::fake::FakeS3;
+use kbf_objstore::{Capabilities, ObjectKey, ObjectStore as _, ObjectStoreError};
 
-use crate::support::{ENDPOINT, World, says};
+use crate::support::{ENDPOINT, NOW_SECS, SOCKET_URL, World, says, sha_hex};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kbf-l2-backfill"))
@@ -15,7 +22,7 @@ fn run(args: &[&str]) -> Output {
 }
 
 /// Every flag the tool takes.
-const FLAGS: [&str; 16] = [
+const FLAGS: &[&str] = &[
     "--store-endpoint",
     "--store-bucket",
     "--store-region",
@@ -25,6 +32,7 @@ const FLAGS: [&str; 16] = [
     "--scope",
     "--start-after",
     "--within-days",
+    "--older-than-minutes",
     "--trees-per-second",
     "--limit-trees",
     "--report-json",
@@ -51,6 +59,7 @@ fn the_help_names_every_flag_default_and_the_sample_interplay() {
         "[default: dry-run]",
         "[default: unlisted]",
         "[default: 14]",
+        "[default: 60]",
         "[default: 1000]",
         "[default: us-east-1]",
     ] {
@@ -119,4 +128,101 @@ fn the_real_seams_open_a_store_and_refuse_a_missing_index() {
     let _store = open_bucket(plan.store);
     let seams = kbf_l2_backfill::Seams::default();
     let _ = (seams.seed)();
+}
+
+/// An S3 service on loopback, served by a thread of its own while a run of the tool blocks the
+/// test's thread on the tool's runtime.
+fn s3_on_loopback() -> FakeS3 {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async move {
+            sender.send(FakeS3::start().await).expect("sent");
+            std::future::pending::<()>().await;
+        });
+    });
+    receiver.recv().expect("a service")
+}
+
+/// Asserts the real store seams over an S3 service on loopback: the listing gives each object
+/// the time the store says it was written, so an apply of the pass over the older manifests
+/// deletes a version 1 manifest written a day before the run through the store's delete, and
+/// keeps one written a minute before it and a whole object.
+#[test]
+fn the_real_store_lists_write_times_and_deletes_an_old_manifest() {
+    let world = World::new("process-s3");
+    let fake = s3_on_loopback();
+    let store = fake.store(Capabilities::default());
+    let old: &[u8] = br#"{"v":1,"children":[]}"#;
+    let new: &[u8] = br#"{"v":1,"children":[{"name":"n","kind":"symlink","target":"t"}]}"#;
+    let blob: &[u8] = &[b'z'; 100];
+    let key = |bytes: &[u8]| format!("cas/l/{}", sha_hex(bytes));
+    world.runtime.block_on(async {
+        for (bytes, at) in [
+            (old, NOW_SECS - 86_400),
+            (blob, NOW_SECS - 86_400),
+            (new, NOW_SECS - 60),
+        ] {
+            fake.set_time(at);
+            let object = ObjectKey::new(key(bytes)).expect("a key");
+            let body = Bytes::copy_from_slice(bytes);
+            store.put_new(&object, body, None).await.expect("a put");
+        }
+    });
+    let mut seams = world.seams();
+    seams.open_store = Box::new(open_bucket);
+    let mut argv: Vec<OsString> = [
+        "kbf-l2-backfill",
+        "--store-endpoint",
+        fake.endpoint(),
+        "--store-bucket",
+        "tierstore-fake",
+        "--pack-index",
+        SOCKET_URL,
+        "--scope",
+        "old-manifests",
+        "--mode",
+        "apply",
+        "--store-credentials-file",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    argv.push(world.credentials.clone().into_os_string());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+
+    let code = main_with_seams(argv, &seams, &mut out, &mut err);
+
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    let out = String::from_utf8_lossy(&out);
+    says(
+        &out,
+        "no time 0, written within 60 minutes 1, blobs 0, probed 2",
+    );
+    says(&out, "deleted 1 (21 bytes)");
+    let held = fake.keys();
+    assert!(!held.contains(&key(old)), "{held:?}");
+    assert!(held.contains(&key(new)), "{held:?}");
+    assert!(held.contains(&key(blob)), "{held:?}");
+}
+
+/// Asserts that the real listing refuses a prefix or a resume key the store cannot take as an
+/// error of the call, sending nothing.
+#[test]
+fn the_real_listing_refuses_a_key_the_store_cannot_take() {
+    let world = World::new("process-s3-refuse");
+    let fake = s3_on_loopback();
+    let lister = Stamped::new(Arc::new(fake.store(Capabilities::default())));
+
+    world.runtime.block_on(async {
+        let long = "p".repeat(2000);
+        let prefix = lister.page(&long, None).await;
+        assert!(matches!(prefix, Err(ObjectStoreError::Protocol(_))));
+        let dots = lister.page("cas/l/", Some("cas/../l")).await;
+        assert!(matches!(dots, Err(ObjectStoreError::Protocol(_))));
+    });
+    assert!(fake.requests().is_empty());
 }

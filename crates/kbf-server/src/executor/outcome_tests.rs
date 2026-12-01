@@ -302,12 +302,23 @@ fn cases() -> Vec<(&'static str, Case)> {
             judged(refused_to_start("egress-unchecked"), none.clone()),
         ),
         (
-            "failed to start, any code, its detail naming an object of its tree the store answered 404 for",
+            "failed to start, any code, its detail naming a manifest of its tree the store answered 404 for (an older manifest an operator deleted, or one the store lost)",
             judged(
                 job(
                     JobState::FailedToStart,
                     StartFailureCode::InputUnavailable,
                     &format!("cannot fetch manifest {LOST_HEX}: upstream 404"),
+                ),
+                none.clone(),
+            ),
+        ),
+        (
+            "failed to start, any code, its detail naming a span of its tree the store has no object for",
+            judged(
+                job(
+                    JobState::FailedToStart,
+                    StartFailureCode::InputUnavailable,
+                    "404 source missing: cas/b/k1/n1",
                 ),
                 none.clone(),
             ),
@@ -384,7 +395,7 @@ fn class_of(verdict: &Verdict) -> &'static str {
         Verdict::ListRefused => "list-refused",
         Verdict::Refused(_) => "refused",
         Verdict::Settled(settled) | Verdict::StoreLost { settled, .. } => match settled {
-            Settled::Infra(_) => "infra",
+            Settled::Infra(_) | Settled::ManifestLost(_) => "infra",
             Settled::Timeout => "timeout",
             Settled::OutOfMemory => "out-of-memory",
             Settled::HostMemory(_) => "host-memory",

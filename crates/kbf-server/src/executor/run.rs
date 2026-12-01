@@ -27,7 +27,8 @@
 //! an operation ([`super::refused`]: a resumed operation counts them from zero); a job whose tree list a host refused
 //! as not mountable also runs again, the first [`LIST_REFUSALS`] times in an operation without
 //! spending an attempt (a resumed operation counts them from zero), after the frontend takes its
-//! miss path ([`Ingest::list_refused`](super::Ingest::list_refused)); any other ending, and the last
+//! miss path ([`Ingest::list_refused`](super::Ingest::list_refused)), and so does a job whose tree
+//! names a manifest the store does not have, counted with them; any other ending, and the last
 //! attempt, answers them with its status, the job's output attached.
 //!
 //! Each job this process submits and the service takes writes one INFO line (a job taken up
@@ -301,7 +302,7 @@ pub(crate) async fn run(
     };
     let metrics = Arc::clone(&inner.deps.metrics);
     let mut began = op.created;
-    // The runs refused as not mountable that spent no attempt: counted here, from zero.
+    // The runs of a refused tree list or a lost manifest that spent no attempt: from zero.
     let mut free_runs = 0_u32;
     // The starts hosts refused for now, each placed again with no attempt spent: from zero too.
     let mut refusals = Refusals::default();
@@ -367,7 +368,7 @@ pub(crate) async fn run(
             }
             Ended::Again(settled, output) => {
                 metrics.run_ended(RunEnd::of(&settled));
-                let free = matches!(settled, Settled::ListRefused(_)) && free_runs < LIST_REFUSALS;
+                let free = settled.free() && free_runs < LIST_REFUSALS;
                 let spent = attempt.saturating_sub(free_runs + refusals.placed_again());
                 let again = free || (settled.retried() && spent < RESUBMITS);
                 let deadline = op.created + timeout;

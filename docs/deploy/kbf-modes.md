@@ -349,6 +349,13 @@ and if the host refuses that too, gives the action's jobs its tree as manifests 
 mount provider). Neither run spends one of the operation's attempts
 (`kbf_executor_list_refused_total{step}` counts them). A Mac job always reads its tree list from the mount provider, whatever this flag says: a Mac has no manifests to fall back to, so its first refusal has the list written again, and its second runs the same list again.
 
+A job whose start fails because the store does not have a manifest of its tree (the host's
+`cannot fetch manifest <sha256>: upstream 404`: an older manifest `kbf-l2-backfill --scope
+old-manifests` deleted, or one the store lost) is not failed for it either: the frontend drops
+what its memos say of that manifest and writes the next attempt's tree checked against the store,
+so every manifest of it is stored again. The run is counted `infra`, and the first two of these and
+of the refused lists together in an operation spend none of its attempts.
+
 Beside each tree list the frontend stores its L2 sidecar (`cas/l2/<sha256>`, the same id: tierstore's
 `docs/design/fetch-cache-serve.md`, 3.5): the list's entries with the SHA-256 of every 1 MiB cell of
 each object it names, so a tierstore that reads only L2 lists verifies any cell on arrival. Older

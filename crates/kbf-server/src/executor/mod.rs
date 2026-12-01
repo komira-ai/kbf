@@ -23,7 +23,9 @@
 //! refused as not mountable through tierstore (`tree list not supported`) is run again too, its
 //! first [`outcome::LIST_REFUSALS`] of them in an operation without spending one of those
 //! attempts, after the frontend takes its miss path ([`Ingest::list_refused`]: the tree list
-//! written again with its sidecar, then the tree as manifests); anything else, and the last
+//! written again with its sidecar, then the tree as manifests), and so is a job whose tree names
+//! a manifest the store does not have, counted with them, after the frontend drops what its memos
+//! say of it ([`Ingest::lost`]: the next tree written checked); anything else, and the last
 //! attempt, answers the operation's callers ([`outcome`]). A job that ended well has its pack
 //! read by the frontend ([`Ingest`]), which writes the action cache. `CancelOperation` cancels
 //! the job and answers the callers `CANCELLED` ([`kbf_front::Dispatch::cancel`]); so does an

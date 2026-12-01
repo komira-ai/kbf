@@ -17,10 +17,11 @@ use crate::backfill::{self, Settings};
 use crate::cli::{Args, AuditPlan, Plan};
 use crate::error::Error;
 use crate::files;
+use crate::old;
 use crate::pace::{Clock, Pace, SystemClock, TokioSleeper};
-use crate::report::{self, Audit, Backfill, Report, Scan};
+use crate::report::{self, Audit, Backfill, OldManifests, Report, Scan};
 use crate::scan;
-use crate::store::{Bucket, Stores};
+use crate::store::{Bucket, Stamped, Stores};
 
 /// How the pack index is opened from the `--pack-index` URL.
 pub type OpenIndex = dyn Fn(&PostgresConfig) -> Result<Arc<dyn PackIndex>, PackIndexError>;
@@ -41,6 +42,8 @@ pub struct Seams {
     pub sleeper: Arc<dyn Sleeper>,
     /// The seed of an audit sample that `--audit-seed` does not give.
     pub seed: Box<dyn Fn() -> u64>,
+    /// The time the pass over the older manifests measures the age of an object from.
+    pub now: Box<dyn Fn() -> SystemTime>,
 }
 
 impl Default for Seams {
@@ -51,6 +54,7 @@ impl Default for Seams {
             clock: Arc::new(SystemClock::new()),
             sleeper: Arc::new(TokioSleeper),
             seed: Box::new(clock_seed),
+            now: Box::new(SystemTime::now),
         }
     }
 }
@@ -65,13 +69,14 @@ pub fn open_postgres(config: &PostgresConfig) -> Result<Arc<dyn PackIndex>, Pack
     Ok(Arc::new(index))
 }
 
-/// The engine's store, and the lister, over the S3 store of the flags.
+/// The engine's store, and the lister (with the time the store says each object was
+/// written), over the S3 store of the flags.
 #[must_use]
 pub fn open_bucket(store: S3Store) -> Stores {
-    let bucket = Arc::new(Bucket::new(Arc::new(store)));
+    let store = Arc::new(store);
     Stores {
-        store: bucket.clone(),
-        lister: bucket,
+        store: Arc::new(Bucket::new(Arc::clone(&store))),
+        lister: Arc::new(Stamped::new(store)),
     }
 }
 
@@ -139,6 +144,7 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
     let plan = args.plan()?;
     let backfills = plan.backfills();
     let scans = plan.scans();
+    let deletes = plan.deletes_old();
     let Plan {
         store,
         index: index_config,
@@ -147,6 +153,8 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
         start_after,
         within,
         within_days,
+        older_than,
+        older_than_minutes,
         rate,
         limit_trees,
         report_json,
@@ -161,6 +169,7 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
         mode,
         backfill: None,
         scan: None,
+        old_manifests: None,
         audit: None,
     };
     let parts = Parts {
@@ -176,8 +185,17 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
             mode,
             pace: Pace::new(rate),
             limit: limit_trees,
+            start_after: start_after.clone(),
+        }),
+        old: deletes.then(|| old::Settings {
+            mode,
+            older_than,
+            now: (seams.now)(),
+            pace: Pace::new(rate),
+            limit: limit_trees,
             start_after,
         }),
+        older_than_minutes,
         audit,
     };
     let ended = runtime.block_on(passes(parts, &index, seams, &mut report));
@@ -201,16 +219,42 @@ pub fn run(args: &Args, seams: &Seams, out: &mut dyn Write) -> Result<(), Error>
             "{scan_failed} lists failed in the scan (see the report)"
         )));
     }
+    let old_failed = report.old_manifests.as_ref().map_or(0, |o| o.failed);
+    if old_failed > 0 {
+        return Err(Error::failed(format!(
+            "{old_failed} older manifests failed and are kept (see the report)"
+        )));
+    }
     Ok(())
 }
 
-/// The backfill, the scan and the sample, in that order.
+/// The pass over the older manifests alone; or the backfill, the scan and the sample, in that
+/// order.
 async fn passes(
     parts: Parts,
     index: &Arc<dyn PackIndex>,
     seams: &Seams,
     report: &mut Report,
 ) -> Result<(), Error> {
+    if let Some(settings) = parts.old {
+        let stores = (seams.open_store)(parts.store);
+        let mut pass = OldManifests {
+            older_than_minutes: parts.older_than_minutes,
+            ..OldManifests::default()
+        };
+        let done = old::run(
+            settings,
+            index,
+            &stores,
+            seams.clock.as_ref(),
+            seams.sleeper.as_ref(),
+            &mut pass,
+        )
+        .await;
+        report.old_manifests = Some(pass);
+        done?;
+        return Ok(());
+    }
     if let Some(settings) = parts.backfill {
         let stores = (seams.open_store)(parts.store);
         let mut pass = Backfill {
@@ -270,5 +314,7 @@ struct Parts {
     within_days: u32,
     backfill: Option<Settings>,
     scan: Option<scan::Settings>,
+    old: Option<old::Settings>,
+    older_than_minutes: u32,
     audit: Option<AuditPlan>,
 }

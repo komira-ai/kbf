@@ -15,6 +15,10 @@ use crate::error::Error;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// The fewest minutes `--older-than-minutes` takes: a manifest a job may be mounting now is
+/// one written within the hour.
+pub const MIN_OLDER_THAN_MINUTES: u32 = 60;
+
 const EXIT_STATUS: &str = "Exit status: 0 done (or stopped at --limit-trees), 2 refused \
      (nothing was changed), 1 failed (a call failed, or a tree failed: the report says which).";
 
@@ -36,7 +40,8 @@ pub enum Mode {
     /// Report what an apply would do; read the index and ask the store whether each list is
     /// there, and write nothing.
     DryRun,
-    /// Read the objects of the trees, record their cells and write the sidecars.
+    /// Read the objects of the trees, record their cells and write the sidecars; with
+    /// `--scope old-manifests`, delete the older manifests.
     Apply,
 }
 
@@ -49,6 +54,10 @@ pub enum Scope {
     /// sidecar: lists an earlier release wrote have no row in the index, so only a listing of
     /// the bucket finds them.
     AllLists,
+    /// The older manifests alone, and no backfill: every version 1 manifest and version 2 tree
+    /// list at `cas/l/<id>` with no new manifest `cas/l2/<id>` beside it, written at least
+    /// `--older-than-minutes` ago, counted (a dry run) or deleted (`--mode apply`).
+    OldManifests,
 }
 
 /// Gives the tree lists recorded unlisted their L2 sidecar, and samples the live keys
@@ -68,6 +77,14 @@ pub enum Scope {
 /// `cas/l2/<id>`, reads its first 8 bytes and, if they begin a version 2 tree list, counts it
 /// (a dry run) or backfills it (`--mode apply`). The key then needs permission to list the
 /// bucket. `--start-after` resumes it.
+///
+/// `--scope old-manifests` is a run of its own, with no backfill: it lists `cas/l/` and `cas/l2/`
+/// and, for every `cas/l/<id>` with no `cas/l2/<id>` that the store says was written at least
+/// `--older-than-minutes` ago, reads its first 8 bytes; one that begins a version 1 manifest or
+/// a version 2 tree list, is no pack of the pack index, and is one tierstore reads under its id
+/// when read whole is counted with its bytes (a dry run) or deleted (`--mode apply`). Packs are
+/// never deleted, nor whole objects but one whose bytes are themselves such a manifest. The key then needs permission to list the bucket, and in an
+/// apply to delete. `--start-after` resumes it.
 ///
 /// `--audit-keys-out` writes a uniform random sample of the keys of the packs the index holds
 /// live, one key per line. With `--mode dry-run` and `--audit-keys-out` the run takes the sample
@@ -103,25 +120,37 @@ pub struct Args {
     #[arg(long, value_name = "URL")]
     pub pack_index: String,
 
-    /// `dry-run` writes nothing; `apply` reads the objects and writes the sidecars.
+    /// `dry-run` writes nothing; `apply` reads the objects and writes the sidecars, or with
+    /// `--scope old-manifests` deletes the older manifests.
     #[arg(long, value_enum, default_value_t = Mode::DryRun)]
     pub mode: Mode,
 
     /// `unlisted` handles the trees the pack index records as unlisted; `all-lists` does that and
     /// then lists the bucket for every version 2 tree list that has no sidecar (the key must
     /// be allowed to list it). The bucket scan counts in a dry run and writes sidecars in an
-    /// apply.
+    /// apply. `old-manifests` lists the bucket for the older manifests with no new manifest
+    /// beside them and, alone, counts them (a dry run) or deletes them (an apply).
     #[arg(long, value_enum, default_value_t = Scope::Unlisted)]
     pub scope: Scope,
 
-    /// With `--scope all-lists`: resume the bucket scan after this tree id (64 lowercase hex
-    /// digits), as a report's `last_key` says.
+    /// With `--scope all-lists` or `old-manifests`: resume the listing of the bucket after this
+    /// tree id (64 lowercase hex digits), as a report's `last_key` says.
     #[arg(long, value_name = "ID")]
     pub start_after: Option<String>,
 
     /// Take the unlisted trees last recorded within this many days.
     #[arg(long, value_name = "N", default_value = "14")]
     pub within_days: NonZeroU32,
+
+    /// With `--scope old-manifests`: keep every object the store says was written less than
+    /// this many minutes before the run started (at least 60).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = MIN_OLDER_THAN_MINUTES,
+        value_parser = clap::value_parser!(u32).range(i64::from(MIN_OLDER_THAN_MINUTES)..)
+    )]
+    pub older_than_minutes: u32,
 
     /// The most trees handled a second. Each is a read of the list and, in an apply, of the
     /// objects it names that have no cells: start low on a live farm. Without it the tool goes
@@ -189,6 +218,10 @@ pub struct Plan {
     pub within: Duration,
     /// `--within-days`.
     pub within_days: u32,
+    /// How recently written an older manifest is kept.
+    pub older_than: Duration,
+    /// `--older-than-minutes`.
+    pub older_than_minutes: u32,
     /// `--trees-per-second`.
     pub rate: Option<NonZeroU32>,
     /// `--limit-trees`.
@@ -208,10 +241,16 @@ impl Plan {
     }
 
     /// Whether the run has a backfill pass: always with `--mode apply`, and in a dry run unless
-    /// the run is only the sample.
+    /// the run is only the sample; never with `--scope old-manifests`.
     #[must_use]
     pub fn backfills(&self) -> bool {
-        self.mode == Mode::Apply || self.audit.is_none()
+        self.scope != Scope::OldManifests && (self.mode == Mode::Apply || self.audit.is_none())
+    }
+
+    /// Whether the run is the pass over the older manifests (`--scope old-manifests`).
+    #[must_use]
+    pub fn deletes_old(&self) -> bool {
+        self.scope == Scope::OldManifests
     }
 }
 
@@ -220,7 +259,8 @@ impl Args {
     ///
     /// # Errors
     /// [`Error::Refused`]: the store is a `file://` store, `--limit-trees` is 0,
-    /// `--start-after` is not a tree id or is given without `--scope all-lists`, the index URL,
+    /// `--start-after` is not a tree id or is given without `--scope all-lists` or
+    /// `old-manifests`, `--audit-keys-out` is given with `--scope old-manifests`, the index URL,
     /// the credentials file or the store is not acceptable.
     pub fn plan(&self) -> Result<Plan, Error> {
         if self.store_endpoint.starts_with("file://") {
@@ -229,9 +269,16 @@ impl Args {
         if self.limit_trees == Some(0) {
             return Err(Error::refused("--limit-trees: 0 would handle no tree"));
         }
+        if self.scope == Scope::OldManifests && self.audit_keys_out.is_some() {
+            return Err(Error::refused(
+                "--audit-keys-out: not with --scope old-manifests, a run of its own",
+            ));
+        }
         if let Some(id) = &self.start_after {
-            if self.scope != Scope::AllLists {
-                return Err(Error::refused("--start-after: needs --scope all-lists"));
+            if self.scope == Scope::Unlisted {
+                return Err(Error::refused(
+                    "--start-after: needs --scope all-lists or old-manifests",
+                ));
             }
             if !crate::scan::is_id(id) {
                 return Err(Error::refused(
@@ -250,6 +297,8 @@ impl Args {
             start_after: self.start_after.clone(),
             within: Duration::from_secs(u64::from(days) * SECONDS_PER_DAY),
             within_days: days,
+            older_than: Duration::from_secs(u64::from(self.older_than_minutes) * 60),
+            older_than_minutes: self.older_than_minutes,
             rate: self.trees_per_second,
             limit_trees: self.limit_trees,
             report_json: self.report_json.clone(),
