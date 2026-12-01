@@ -16,8 +16,14 @@
 //! - an object whose first 8 bytes begin neither a version 1 manifest as kbf writes one
 //!   (`{"v":1,`) nor a version 2 tree list (its magic) (`not_manifests`);
 //! - an object the pack index records a pack under: a large blob of the CAS (`blobs`);
+//! - an object that begins a version 1 manifest and is over the longest one a reader takes
+//!   (64 MiB), unread (`not_manifests`);
 //! - an object that, read whole, is not a manifest tierstore reads under its key: its SHA-256
 //!   is not the id, or tierstore's reader refuses it (`not_manifests`).
+//!
+//! A whole object whose bytes are themselves such a manifest (a build's file that is a tierstore
+//! manifest, stored whole with no pack row) cannot be told from one, and is deleted with them;
+//! a build that needs it again finds it missing and uploads it again.
 //!
 //! What is left is a manifest, counted `v1_manifests` or `v2_lists`; a dry run counts it in
 //! `would_delete` and its bytes, and an apply deletes it. A call that fails (the index, a read,
@@ -37,7 +43,10 @@ use kbf_front::action_tree::Sleeper;
 use kbf_front::large_backfill::LargeStore;
 use kbf_objstore::{ObjectKey, ObjectStoreError};
 use kbf_pack_index::PackIndex;
-use tierstore::{MAX_TREE_LIST_BYTES, TreeDigest, TreeListV2, is_tree_list_v2, parse_manifest};
+use tierstore::{
+    MAX_MANIFEST_BYTES, MAX_TREE_LIST_BYTES, TreeDigest, TreeListV2, is_tree_list_v2,
+    parse_manifest,
+};
 
 use crate::cli::Mode;
 use crate::error::Error;
@@ -204,6 +213,10 @@ async fn candidate(
             return;
         }
     };
+    if matches!(kind, Kind::V1) && entry.size > MAX_MANIFEST_BYTES as u64 {
+        report.not_manifests += 1;
+        return;
+    }
     match with.index.pack(key.as_str()) {
         Ok(None) => {}
         Ok(Some(_)) => {

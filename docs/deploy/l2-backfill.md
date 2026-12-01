@@ -154,7 +154,9 @@ The manifest of a tree is now its L2 list, `cas/l2/<id>`. The older formats, the
 (one JSON object per directory) and the version 2 tree lists, are at `cas/l/<id>` among the whole
 objects. `--scope old-manifests` deletes those that have no new manifest beside them, rather than
 giving each its sidecar: a tree whose manifest is deleted is written again, in the new format, the
-next time a build needs it. Only manifest objects are deleted; packs and whole objects stay.
+next time a build needs it. Only manifest objects are deleted; packs and whole objects stay, but a
+whole object whose bytes are themselves a manifest tierstore reads under its key (a build's file
+that is one), which cannot be told from a manifest.
 
 The run lists `cas/l/` and `cas/l2/` in key order, a page of 1000 keys of each at a time, joins them
 by id, and for each key `cas/l/<id>` keeps:
@@ -167,6 +169,8 @@ by id, and for each key `cas/l/<id>` keeps:
   less than `--older-than-minutes` before the run started (`written within`);
 - an object whose first 8 bytes begin neither a version 1 manifest as kbf writes one (`{"v":1,`)
   nor a version 2 tree list (its magic) (`not manifests`);
+- an object that begins a version 1 manifest and is over 64 MiB, the longest one a reader takes
+  (`not manifests`, unread);
 - an object the pack index records a pack under, a large blob of the CAS (`blobs`);
 - an object that, read whole, is not a manifest tierstore reads under its key: its SHA-256 is not
   the id, or tierstore's reader of that format refuses it (`not manifests`).

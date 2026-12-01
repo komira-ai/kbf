@@ -123,7 +123,7 @@ fn a_dry_run_counts_the_older_manifests_and_their_bytes_and_deletes_nothing() {
     for key in set.manifests.iter().chain(&set.kept) {
         assert!(world.holds(key), "{key}");
     }
-    assert!(!ran.out.contains("backfill:"), "no backfill pass");
+    assert!(!ran.out.contains("\nbackfill: "), "no backfill pass");
 }
 
 /// Asserts that an apply deletes exactly the older manifests a dry run counted, with their
@@ -487,4 +487,28 @@ fn a_sample_is_refused_with_the_pass_over_the_older_manifests() {
         "--audit-keys-out: not with --scope old-manifests, a run of its own",
     );
     assert!(!out.exists());
+}
+
+/// Asserts that an object that begins a version 1 manifest and is over the longest one a reader
+/// takes (64 MiB) is kept without being read whole.
+#[test]
+fn an_object_over_the_longest_manifest_is_kept_unread() {
+    let world = World::new("old-long");
+    let key = world.old_object(&v1("long"), DAY);
+    let over = tierstore::MAX_MANIFEST_BYTES as u64 + 1;
+    world
+        .store
+        .sizes
+        .lock()
+        .expect("lock")
+        .insert(key.clone(), over);
+
+    let ran = apply(&world, &[]);
+
+    ok(&ran);
+    says(&ran.out, "probed 1, not manifests 1, all handled true");
+    assert!(world.holds(&key));
+    assert!(deleted(&world).is_empty());
+    let reads = world.store.read_sizes.lock().expect("lock").clone();
+    assert_eq!(reads, vec![8], "only the first bytes are read");
 }

@@ -43,7 +43,7 @@
 //! was written at least `--older-than-minutes` (60 or more) before the run, that the pack index
 //! records no pack under, and that tierstore reads under its id when read whole ([`old`]). A dry
 //! run counts them and their bytes; an apply deletes them, paced by `--trees-per-second`. Packs
-//! and whole objects are kept. The frontend writes a tree's new manifest the next time the tree
+//! and whole objects are kept, but a whole object whose bytes are themselves such a manifest. The frontend writes a tree's new manifest the next time the tree
 //! is needed.
 //!
 //! The sample (`--audit-keys-out`) is a uniform random sample of the keys of the packs the index

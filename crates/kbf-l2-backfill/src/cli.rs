@@ -82,8 +82,8 @@ pub enum Scope {
 /// and, for every `cas/l/<id>` with no `cas/l2/<id>` that the store says was written at least
 /// `--older-than-minutes` ago, reads its first 8 bytes; one that begins a version 1 manifest or
 /// a version 2 tree list, is no pack of the pack index, and is one tierstore reads under its id
-/// when read whole is counted with its bytes (a dry run) or deleted (`--mode apply`). Packs and
-/// whole objects are never deleted. The key then needs permission to list the bucket, and in an
+/// when read whole is counted with its bytes (a dry run) or deleted (`--mode apply`). Packs are
+/// never deleted, nor whole objects but one whose bytes are themselves such a manifest. The key then needs permission to list the bucket, and in an
 /// apply to delete. `--start-after` resumes it.
 ///
 /// `--audit-keys-out` writes a uniform random sample of the keys of the packs the index holds
