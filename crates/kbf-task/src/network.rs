@@ -78,9 +78,12 @@
 //! # Opting in
 //!
 //! The platform property [`PROPERTY`]`=allow` (docs/platform-properties.md) turns the filter
-//! off for one action, and [`allowed_notice`] is the line the tool prints. Any other value, and
-//! the property named twice, is refused ([`from_platform`]). The property is part of the
-//! action's digest, so the action with the network is a different action.
+//! off for one action, and [`allowed_notice`] is the line the tool prints. [`PROPERTY`]`=loopback`
+//! names what a Command gets without the property, loopback and Unix sockets, so it changes
+//! nothing here: it is the property a Mac action names to have the frontend ask the job service
+//! for Unix sockets below the job's directory, and a tool that refused it would fail that job.
+//! Any other value, and the property named twice, is refused ([`from_platform`]). The property
+//! is part of the action's digest, so the action with the network is a different action.
 //!
 //! # macOS
 //!
@@ -128,8 +131,12 @@ use crate::sandbox::{Layout, Sandbox};
 /// The platform property that lets one action's Command use the network.
 pub const PROPERTY: &str = "kbf-network";
 
-/// The one value of [`PROPERTY`] that is accepted.
+/// The value of [`PROPERTY`] that lets the Command use the network.
 pub const ALLOW: &str = "allow";
+
+/// The value of [`PROPERTY`] that asks for loopback and Unix sockets only: what a Command gets
+/// without the property, so [`Network::Denied`].
+pub const LOOPBACK: &str = "loopback";
 
 /// Whether the Command may use the network.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -142,12 +149,13 @@ pub enum Network {
 }
 
 /// What the action's platform says about the network: [`Network::Allowed`] for
-/// `kbf-network=allow`, else [`Network::Denied`]. The Action's platform is read, or the
-/// Command's when the Action carries none, as the frontend does; the name is read in any case.
+/// `kbf-network=allow`, else (no property, or `kbf-network=loopback`) [`Network::Denied`]. The
+/// Action's platform is read, or the Command's when the Action carries none, as the frontend
+/// does; the name is read in any case.
 ///
 /// # Errors
-/// [`RunError::Invalid`] for a value other than `allow`, and for the property named twice (in
-/// any spelling).
+/// [`RunError::Invalid`] for a value other than `allow` and `loopback`, and for the property
+/// named twice (in any spelling).
 #[allow(deprecated)] // `Command::platform`: REAPI before 2.2 sends the platform there.
 pub fn from_platform(action: &Action, command: &Command) -> Result<Network, RunError> {
     let platform = action.platform.as_ref().or(command.platform.as_ref());
@@ -163,13 +171,13 @@ pub fn from_platform(action: &Action, command: &Command) -> Result<Network, RunE
             "the platform property {PROPERTY} is given more than once"
         )));
     }
-    if property.value == ALLOW {
-        Ok(Network::Allowed)
-    } else {
-        Err(RunError::Invalid(format!(
-            "the platform property {PROPERTY}={:?} is not {ALLOW:?}, the only value it takes",
-            property.value
-        )))
+    match property.value.as_str() {
+        ALLOW => Ok(Network::Allowed),
+        LOOPBACK => Ok(Network::Denied),
+        other => Err(RunError::Invalid(format!(
+            "the platform property {PROPERTY}={other:?} is neither {ALLOW:?} nor {LOOPBACK:?}, \
+             the values it takes"
+        ))),
     }
 }
 

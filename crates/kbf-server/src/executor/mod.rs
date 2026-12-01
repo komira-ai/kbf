@@ -101,7 +101,8 @@ pub use front::{
     RunSource,
 };
 pub use mac::{
-    DEFAULT_MAC_OS_VERSION, MAC_OS, MAC_OUT_TARGET, MacPool, MacPoolError, System, TREE_TARGET,
+    DEFAULT_MAC_OS_VERSION, MAC_OS, MAC_OUT_TARGET, MacOptions, MacPool, MacPoolError, System,
+    TREE_TARGET,
 };
 pub use metrics::Metrics;
 pub use out::{MAX_ROOT_BYTES, OUT_TARGET, PutDirRoots, RootError, TASK_IN_TREE};

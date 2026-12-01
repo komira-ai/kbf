@@ -100,7 +100,7 @@ fn the_host_memory_reason_decides_only_a_failed_job() {
         ),
         Verdict::Settled(Settled::Infra(format!(
             "the job succeeded for a reason other than its exit ({})",
-            ResultReason::Unspecified.as_str_name()
+            ResultReason::HostMemory.as_str_name()
         )))
     );
     assert_eq!(

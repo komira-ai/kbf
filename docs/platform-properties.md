@@ -16,7 +16,8 @@ are the ones kbf reads when it makes that job:
 | `os_version` | a version such as `26` or `26.1` | any | The least macOS a Mac action takes; read only for a Mac action (a value that is no version is refused for any action). |
 | `xcode` | any | none | Not read and not sent: part of the action digest only, so actions that differ by it are cached apart (see [macOS](#macos)). |
 | `container-image` | the executor's base image, by digest | the base image | The base environment the Command sees. |
-| `kbf-network` | `allow` | absent: no network | Lets the action's Command use the network (see [`kbf-network`](#kbf-network)). |
+| `kbf-network` | `allow`, `loopback` | absent: no network | `allow` lets the action's Command use the network; `loopback` keeps it to loopback and Unix sockets, and asks a Mac job for Unix sockets (see [`kbf-network`](#kbf-network)). |
+| `kbf-mount` | `local` | absent: no mount | Lets a Mac action mount a file system below its job's directory (see [macOS](#macos)); not read for a Linux action. |
 
 Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. Every other property
 (`gpu`, `ISA`, `Arch`, `Pool`, ...) is accepted and does nothing: kbf does not match an action
@@ -96,7 +97,8 @@ or newer, held against `--executor-mac-os-version`. kbf reads no `vm.image`, `io
 simulator property: they are accepted and do nothing.
 
 A Mac job asks the job service for `os=macos` and `arch=arm64` and nothing else: no Xcode, no
-runtime and no least version (the executor holds `os_version` itself). It runs on any Mac of the
+runtime and no least version (the executor holds `os_version` itself). Beside those it asks only
+for the native options its action names ([below](#unix-sockets-and-mounts-on-a-mac)). It runs on any Mac of the
 job service, whose agent runs it natively as the job's own slot user under a Seatbelt profile. The
 Macs have only the Command Line Tools, so an action that needs Xcode itself does not run there.
 
@@ -115,6 +117,39 @@ platform(
 )
 ```
 
+### Unix sockets and mounts on a Mac
+
+A Mac job runs under the agent's sandbox, which gives it TCP and UDP on the Mac's loopback and
+nothing else of the network, no Unix socket and no mount. Two properties of a Mac action ask the
+job service for more, each sent as one of the job's native options:
+
+| Property | The job may also |
+|---|---|
+| `kbf-network=loopback` | bind and connect Unix sockets below its own run directory (the job service's `unix_sockets`) |
+| `kbf-mount=local` | mount a file system at a directory below its own run directory, as the job's own user: an NFS export served on the Mac's loopback, or a disk image (the job service's `local_mounts`); everything mounted there is unmounted when the job ends |
+
+Without them a Mac job is sent as before, with no native options. The job service places a job
+that asks for either only on a Mac whose agent reports it can give it. A job service released
+before these options skips them and runs the job without either; kbf does not check its answer
+for them, so on such a service the action's first Unix socket or mount fails in the job. `kbf-network=allow` asks
+a Mac job for neither and does not lift the agent's sandbox: on a Mac the job, not `kbf-task`,
+is the sandbox. Any other value of either property (`Loopback`, `nfs`, an empty one), and either
+given twice in any spellings of its name, is refused with `INVALID_ARGUMENT` naming it. The names
+are read in any case, the values exactly. A Linux action's `kbf-mount` is not read, and its
+`kbf-network` is read by `kbf-task` ([`kbf-network`](#kbf-network)).
+
+```starlark
+# Bazel: a Mac test that starts a server on loopback and Unix sockets, and mounts its NFS export
+platform(
+    name = "macos_arm64_loopback_nfs",
+    exec_properties = {
+        "OSFamily": "Darwin",
+        "kbf-network": "loopback",
+        "kbf-mount": "local",
+    },
+)
+```
+
 ## `kbf-network`
 
 The Command of an action runs without the network: `kbf-task`, the tool that runs it inside
@@ -129,9 +164,11 @@ fetch of the inputs and upload of the pack use the network.
 
 `kbf-network=allow` turns that off for one action, for a test that needs a real socket or a
 step that fetches from the internet; `kbf-task` writes one line naming the action digest and
-the property to its standard error. Any other value (`Allow`, `true`, an empty one) or the
-property given twice is refused: the action fails without running and `kbf-task` exits 11
-(run-start). The name is read in any case. Like every platform property it is part of the
+the property to its standard error. `kbf-network=loopback` names what a Command gets without
+the property, loopback and Unix sockets, so `kbf-task` runs it as if the property were absent;
+on a Mac it also asks the job for Unix sockets ([macOS](#unix-sockets-and-mounts-on-a-mac)). Any
+other value (`Allow`, `true`, an empty one) or the property given twice is refused: the action
+fails without running and `kbf-task` exits 11 (run-start). The name is read in any case. Like every platform property it is part of the
 action digest, so the same action with and without it are two cache entries.
 
 Two layers keep the Command off the network. First, the Command gets a user and network

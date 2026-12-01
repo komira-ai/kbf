@@ -1,6 +1,8 @@
 //! Blobs over the packs' bound, written by the frontend as `cas/l/<sha256>` objects and recorded
 //! in the pack index, and read back from them, with no storage node.
 
+use std::sync::Arc;
+
 use futures::{StreamExt as _, stream};
 use kbf_front::{READ_WINDOW_BYTES, large_key};
 use kbf_pack_index::{NewPack, PackBlob, PackIndex as _};
@@ -224,8 +226,10 @@ async fn an_object_the_index_could_not_record_is_recorded_by_the_next_write() {
 }
 
 /// Asserts that an object of the right length already under the key is recorded and not put
-/// again (the key is content-bound), and an object of another length is neither replaced nor
-/// recorded: the write is UNAVAILABLE and the object is as it was.
+/// again (the key is content-bound), and that over a store that cannot replace an object (its
+/// content-bound write is a create-only one) an object of another length is neither replaced
+/// nor recorded: the write is tried once, is UNAVAILABLE, and the object is as it was. A store
+/// that replaces one is `cut_short.rs`'s.
 #[tokio::test]
 async fn an_object_already_under_the_key_is_trusted_by_length_only() {
     let rig = Rig::new().await;
@@ -235,10 +239,16 @@ async fn an_object_already_under_the_key_is_trusted_by_length_only() {
     rig.store.seed(&large_key(&wrong), b"too short").await;
 
     let recorded = write(&rig, pieces(&present, &present_bytes, 700)).await;
+    let puts_for_present = rig.store.stream_puts();
     let refused = write(&rig, pieces(&wrong, &wrong_bytes, 700)).await;
 
     assert_eq!(recorded.expect("recorded"), 5000);
-    assert_eq!(rig.store.stream_puts(), 0, "nothing was put");
+    assert_eq!(puts_for_present, 0, "nothing was put");
+    assert_eq!(
+        rig.store.stream_puts(),
+        1,
+        "the write over the other length was tried"
+    );
     assert!(missing(&rig, &[present]).await.expect("asked").is_empty());
     let refused = refused.expect_err("another length");
     assert_eq!(refused.code(), Code::Unavailable);
@@ -262,6 +272,57 @@ async fn a_store_that_cannot_say_what_is_under_the_key_fails_the_write() {
 
     assert_eq!(refused.expect_err("cannot say").code(), Code::Unavailable);
     assert_eq!(rig.store.stream_puts(), 0);
+}
+
+/// Asserts that two uploads of one large blob at once, both past the length question before
+/// either writes, are both stored: the second write finds the key taken, and the object, the
+/// blob's length, is recorded once and read back whole.
+#[tokio::test]
+async fn two_uploads_of_one_large_blob_at_once_are_both_stored() {
+    let rig = Rig::new().await;
+    let (digest, bytes) = blob_len(5000, 23);
+    rig.store.hold_puts();
+
+    let (first, second, ()) = tokio::join!(
+        write(&rig, pieces(&digest, &bytes, 700)),
+        write(&rig, pieces(&digest, &bytes, 700)),
+        async {
+            rig.store.until_inside(2).await;
+            rig.store.let_puts(2);
+        }
+    );
+
+    assert_eq!(first.expect("stored"), 5000);
+    assert_eq!(second.expect("stored"), 5000);
+    assert_eq!(rig.store.stream_puts(), 2);
+    assert_eq!(
+        rig.store.held(&large_key(&digest)).await,
+        Some(bytes.clone())
+    );
+    let at = rig.index.where_is(&[digest]).remove(0).expect("recorded");
+    assert_eq!(at.pack_key, large_key(&digest));
+    let read_back = read(&rig, &read_name(&digest), 0, 0).await.expect("held");
+    assert_eq!(read_back, bytes.to_vec());
+}
+
+/// Asserts that a large blob whose object's length the store does not answer is held for
+/// FindMissingBlobs once the check's time has passed (`LARGE_CHECK_TIMEOUT`, on the paused clock
+/// of the runtime, so no test waits it out): the answer is the row's, and no row is forgotten.
+#[tokio::test(start_paused = true)]
+async fn a_large_blob_whose_length_gets_no_answer_is_held_from_its_row() {
+    let rig = Rig::new().await;
+    let (digest, bytes) = blob_len(5000, 24);
+    write(&rig, pieces(&digest, &bytes, 700))
+        .await
+        .expect("stored");
+    rig.store
+        .on_len(Arc::new(|_| Box::pin(std::future::pending::<()>())));
+
+    let held = missing(&rig, &[digest]).await.expect("asked");
+
+    assert!(held.is_empty(), "{held:?}");
+    assert!(rig.index.where_is(&[digest])[0].is_some());
+    assert_eq!(rig.stored.packs().metrics().lost_forgotten.get(), 0);
 }
 
 /// Asserts that a large blob already in the index is acknowledged without being read.
