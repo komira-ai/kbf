@@ -7,7 +7,9 @@
 //!
 //! - **Which blobs are held** is the pack index, whatever their size: a blob in a pack, and a
 //!   large blob stored as the object `cas/l/<sha256>` and recorded as a pack of one blob
-//!   ([`Packs::put_large`]). FindMissingBlobs asks the index and nothing else.
+//!   ([`Packs::put_large`]). FindMissingBlobs asks the index, and the store only for the length
+//!   of a large blob's object, which the index forgets once the store is confirmed not to have
+//!   it whole ([`Packs::missing_checked`]).
 //! - **Reads** are ranged reads of the object the index names: a blob within
 //!   [`Packs::max_blob_bytes`] whole (BatchReadBlobs, ByteStream Read), any blob in windows
 //!   (ByteStream Read, [`Packs::read_large`]).
@@ -130,7 +132,7 @@ impl Stored {
             ))
         })?;
         let hit = Some((kbf_segments::sha256(&entry.result), result));
-        served(hit, &self.held()).await
+        served(hit, &self.held(), &self.packs).await
     }
 
     /// Writes `result` as the action cache entry of `action`, replacing an entry it has; the
@@ -212,7 +214,9 @@ impl Stored {
 }
 
 /// The packs as the closure check reads them, with no node behind them: a blob the index lacks
-/// is missing, and no other place is asked.
+/// is missing, and so is a large blob whose row the index forgot because the store has its
+/// object short ([`Packs::missing_checked`]); no other place is asked, and the store only for
+/// the length of a large blob's object.
 pub(crate) struct Held<'a>(&'a Packs);
 
 impl Blobs for Held<'_> {
@@ -228,15 +232,14 @@ impl Blobs for Held<'_> {
         })
     }
 
+    /// The blobs the packs do not hold, as FindMissingBlobs answers
+    /// ([`Packs::missing_checked`]): a large blob whose object the store has shorter than the
+    /// blob is missing once the index forgets it, so a hit that names one is a miss and the
+    /// action runs again, which writes the object anew.
     fn find_missing<'a>(&'a self, digests: &'a [Digest]) -> BoxFuture<'a, Answer<Vec<Digest>>> {
         Box::pin(async move {
-            let absent = Absent;
-            Layered {
-                packs: self.0,
-                rest: &absent,
-            }
-            .find_missing(digests)
-            .await
+            let checked = self.0.missing_checked(digests).await;
+            checked.map_err(|status| StorageError::Unavailable(Arc::new(status)))
         })
     }
 }

@@ -1,5 +1,6 @@
 //! The L2 sidecar: dual emission keeps the tree id and reads no object, a list naming an object
-//! with no cells is recorded unlisted, and the miss path and backfill read each object once.
+//! with no cells is recorded unlisted (the tree writer's reads it first: `tests/action_tree`),
+//! and the miss path and backfill read each object once.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -582,6 +583,20 @@ async fn an_index_that_keeps_no_cells_fails_the_sidecar_and_never_the_caller() {
     let key = ObjectKey::new("cas/l/aa".to_owned()).expect("a key");
     // Logged and dropped: nothing to see but that it returns.
     sidecars.record(&key, cells_of(b"abc")).await;
+    // The tree writer's emission: the index records no unlisted row either, which is logged,
+    // and the failure is still the caller's to log, not to fail on.
+    let staged = sidecars.stage(&v2).await;
+    let error = sidecars
+        .emit_staged(&v2, staged)
+        .await
+        .expect_err("no cells");
+    assert!(matches!(error, SidecarError::Index(_)), "{error:?}");
+    let mut text = String::new();
+    sidecars.counters().render(&mut text);
+    assert!(
+        text.contains("kbf_l2_sidecars_total{result=\"failed\"} 2\n"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

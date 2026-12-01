@@ -154,6 +154,8 @@ fn view(record: &Record, hosts: &BTreeMap<String, Host>) -> Job {
         retry_not_before_ms: None,
         callback_status,
         dropped_attempts: 0,
+        // The fake never ends a job as lost, so no cause is recorded.
+        lost_cause: 0,
     }
 }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use js_proto::v1::{
-    Constraints, ExecMode, JobSpec, MountMode, MountPropagation, NetworkLevel, mount,
+    Constraints, ExecMode, JobSpec, MountMode, MountPropagation, NativeOptions, NetworkLevel, mount,
 };
 use kbf_front::DecodedAction;
 use kbf_proto::reapi::{Digest, Platform, platform::Property};
@@ -390,6 +390,82 @@ async fn a_mac_actions_xcode_is_neither_required_nor_sent() {
         let constraints = job.spec.constraints.as_ref().expect("constraints");
         assert_eq!(constraints.xcode, "", "{more:?}");
         assert_eq!(unlabelled(job.spec), plain, "{more:?}");
+    }
+}
+
+/// Asserts the job a Mac action's `kbf-network` and `kbf-mount` make: `loopback` asks the job
+/// service for Unix sockets, `local` for mounts, both together for both, and `allow` for
+/// neither; the network level stays `none`, and the job is otherwise the job of the platform
+/// without them, which asks for no native options at all. Catches a property that does not reach
+/// the job, one that raises the network level, and the two flags crossed.
+#[tokio::test(start_paused = true)]
+async fn a_mac_actions_loopback_and_local_mounts_are_sent_as_the_jobs_native_options() {
+    let unlabelled = |mut spec: JobSpec| {
+        spec.labels.remove(INSTANCE_LABEL);
+        spec
+    };
+    let plain = unlabelled(prepared(Case::default()).await.expect("prepared").spec);
+    assert_eq!(plain.native, None);
+    let native = |unix_sockets, local_mounts| {
+        Some(NativeOptions {
+            unix_sockets,
+            local_mounts,
+        })
+    };
+    for (more, want) in [
+        (&[("kbf-network", "loopback")][..], native(true, false)),
+        (&[("kbf-mount", "local")], native(false, true)),
+        (
+            &[("kbf-network", "loopback"), ("kbf-mount", "local")],
+            native(true, true),
+        ),
+        (&[("kbf-network", "allow")], None),
+    ] {
+        let job = prepared(Case {
+            platform: darwin_and(more),
+            ..Case::default()
+        })
+        .await
+        .unwrap_or_else(|refused| panic!("{more:?}: {refused:?}"));
+        let spec = unlabelled(job.spec);
+        assert_eq!(spec.native, want, "{more:?}");
+        assert_eq!(spec.network(), NetworkLevel::None, "{more:?}");
+        assert_eq!(
+            JobSpec {
+                native: None,
+                ..spec
+            },
+            plain,
+            "{more:?}"
+        );
+    }
+}
+
+/// Asserts that a Mac action's `kbf-network` or `kbf-mount` of a value it does not take is
+/// refused as the caller's (the Execute's INVALID_ARGUMENT) naming the value, before a job is
+/// made. Catches an unknown value sent as no option, which would run the job without what it
+/// asked for.
+#[tokio::test(start_paused = true)]
+async fn a_mac_actions_unknown_loopback_or_mount_value_is_the_callers() {
+    for (more, why) in [
+        (
+            ("kbf-network", "on"),
+            "the Mac action's platform property kbf-network=\"on\" is not one of \
+             [\"loopback\", \"allow\"]",
+        ),
+        (
+            ("kbf-mount", "nfs"),
+            "the Mac action's platform property kbf-mount=\"nfs\" is not one of [\"local\"]",
+        ),
+    ] {
+        let refused = prepared(Case {
+            platform: darwin_and(&[more]),
+            ..Case::default()
+        })
+        .await
+        .err()
+        .expect("refused");
+        assert_eq!(refused, Settled::Invalid(why.to_owned()), "{more:?}");
     }
 }
 

@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use kbf_objstore::{BodyStream, ByteRange, ObjectKey, ObjectStore, ObjectStoreError};
+use kbf_objstore::{
+    BodyStream, ByteRange, ContentBoundPut, ObjectKey, ObjectStore, ObjectStoreError,
+};
 use kbf_pack::{
     Blob, FRONTEND_PACK_BYTES, Fetch, Loss, LossGuard, PackError, PackKeys, Packed, Packer,
     PackerConfig, ReadCache, ReadError, ReadTimes, Reader, ReaderConfig, check_create_only,
@@ -136,6 +138,19 @@ pub trait PackStore: Send + Sync {
         body: BodyStream,
     ) -> BoxFuture<'a, Result<(), ObjectStoreError>>;
 
+    /// Writes the object `key`, whose SHA-256 is `sha256`, of exactly `len` bytes from `body` as
+    /// it is sent, and repairs a damaged object under the key
+    /// ([`ObjectStore::put_stream_content_bound`]): the store is given the digest and refuses a
+    /// body that is not it, a write cut short among them, and an object of another length under
+    /// the key is replaced where the store can replace one.
+    fn put_stream_content_bound<'a>(
+        &'a self,
+        key: &'a ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> BoxFuture<'a, Result<ContentBoundPut, ObjectStoreError>>;
+
     /// Deletes the object `key`; an absent key is success ([`ObjectStore::delete`]).
     fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>>;
 }
@@ -188,6 +203,16 @@ impl<S: ObjectStore> PackStore for Over<S> {
         Box::pin(self.store.put_stream(key, len, body))
     }
 
+    fn put_stream_content_bound<'a>(
+        &'a self,
+        key: &'a ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> BoxFuture<'a, Result<ContentBoundPut, ObjectStoreError>> {
+        Box::pin(self.store.put_stream_content_bound(key, len, body, sha256))
+    }
+
     fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
         Box::pin(self.store.delete(key))
     }
@@ -225,6 +250,9 @@ pub struct Packs {
     /// What the input walks over these packs know of Directories, the ones uploaded through
     /// them included ([`Packs::known_dirs`]).
     pub(super) known: Arc<KnownDirs>,
+    /// The build nodes asked for each L2 sidecar the packs' sidecars write
+    /// ([`Packs::with_sidecar_warm`]); none, none is asked.
+    sidecar_warm: Option<Arc<crate::action_tree::SidecarWarm>>,
 }
 
 impl fmt::Debug for Packs {
@@ -296,6 +324,7 @@ impl Packs {
             writer,
             store_writes: settings.store_writes,
             known: Arc::default(),
+            sidecar_warm: None,
         })
     }
 
@@ -306,6 +335,14 @@ impl Packs {
     #[must_use]
     pub fn with_store_metrics(mut self, metrics: Arc<crate::store_metrics::StoreMetrics>) -> Self {
         self.store_metrics = metrics;
+        self
+    }
+
+    /// These packs, whose sidecars ([`Packs::sidecars`]) ask the build nodes of `warm` for each
+    /// L2 sidecar they write, and whose metrics render the warm's counts.
+    #[must_use]
+    pub fn with_sidecar_warm(mut self, warm: crate::action_tree::SidecarWarm) -> Self {
+        self.sidecar_warm = Some(Arc::new(warm));
         self
     }
 
@@ -378,6 +415,9 @@ impl Packs {
     pub fn render_metrics(&self, out: &mut String) {
         self.metrics.render(out);
         self.metrics.l2.render(out);
+        if let Some(warm) = &self.sidecar_warm {
+            warm.render(out);
+        }
         self.store_metrics.render(out);
         self.waits.render(out);
     }
@@ -417,13 +457,18 @@ impl Packs {
     /// in these packs' index and the sidecars written to their store, counted in their metrics,
     /// and a list left with none is filled in turn, up to
     /// [`FILL_QUEUE_BYTES`](crate::action_tree::FILL_QUEUE_BYTES) of lists queued. Each call makes
-    /// a writer with a fill queue of its own.
+    /// a writer with a fill queue of its own. With [`Packs::with_sidecar_warm`], each sidecar it
+    /// writes is asked of the warm's build nodes.
     #[must_use]
     pub fn sidecars(&self) -> crate::action_tree::Sidecars {
         let store: Arc<dyn LargeStore> = Arc::new(self.clone());
-        crate::action_tree::Sidecars::new(Arc::clone(&self.index), store)
+        let sidecars = crate::action_tree::Sidecars::new(Arc::clone(&self.index), store)
             .with_counters(Arc::clone(&self.metrics.l2))
-            .with_fills(crate::action_tree::FILL_QUEUE_BYTES)
+            .with_fills(crate::action_tree::FILL_QUEUE_BYTES);
+        match &self.sidecar_warm {
+            Some(warm) => sidecars.with_warm(Arc::clone(warm)),
+            None => sidecars,
+        }
     }
 
     /// Checks that the object store refuses to replace an object, as the write rule needs:
@@ -684,7 +729,7 @@ impl Packs {
     }
 
     /// Whether a blob of this digest is within [`Packs::max_blob_bytes`].
-    fn fits(&self, digest: &Digest) -> bool {
+    pub(super) fn fits(&self, digest: &Digest) -> bool {
         digest.size_bytes <= self.max_blob_bytes
     }
 

@@ -15,7 +15,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::stream;
-use kbf_objstore::{ByteRange, ObjectKey, ObjectStoreError};
+use kbf_objstore::{ByteRange, ContentBoundPut, ObjectKey, ObjectStoreError};
 use kbf_segments::RecordHasher;
 use kbf_storage::PieceStream;
 use kbf_types::Digest;
@@ -204,20 +204,31 @@ impl<'a> Large<'a> {
         let store = Arc::clone(&self.packs.store);
         let metrics = Arc::clone(&self.packs.metrics);
         let size = self.digest.size_bytes;
+        let sha256 = self.digest.hash;
         let task = tokio::spawn(async move {
             let how = match store.len(&key).await {
                 // Held whole already: the key names the bytes, so there is nothing to upload.
                 Ok(Some(held)) if held == size => LargeWriteThrough::Exists,
-                // An object of another length under a key that names these bytes is not trusted
-                // and is not replaced (a create-only write would be refused): a failure.
+                // An object of another length under a key that names these bytes is not trusted,
+                // and this best-effort copy leaves it as it is: a failure. A client's upload of
+                // the blob replaces it (`Packs::put_large`).
                 Ok(Some(held)) => {
                     tracing::warn!(%key, held, size, "a large object's key holds another length");
                     LargeWriteThrough::Failed
                 }
-                // Not there, or the store could not say: write, and let the create-only rule decide.
-                Ok(None) | Err(_) => match store.put_stream(&key, size, body).await {
-                    Ok(()) => LargeWriteThrough::Ok,
-                    Err(ObjectStoreError::AlreadyExists(_)) => LargeWriteThrough::Exists,
+                // Not there, or the store could not say: write, naming the digest so that the
+                // store refuses a body cut short instead of keeping what came of it, and let the
+                // create-only rule decide.
+                Ok(None) | Err(_) => match store
+                    .put_stream_content_bound(&key, size, body, sha256)
+                    .await
+                {
+                    Ok(ContentBoundPut::Created | ContentBoundPut::Replaced { .. }) => {
+                        LargeWriteThrough::Ok
+                    }
+                    Ok(ContentBoundPut::Existed) | Err(ObjectStoreError::AlreadyExists(_)) => {
+                        LargeWriteThrough::Exists
+                    }
                     // The body ended short or gave an error: the ingest gave the write up.
                     Err(ObjectStoreError::Body(why)) => {
                         tracing::debug!(%key, why, "the write-through of a large object was given up");

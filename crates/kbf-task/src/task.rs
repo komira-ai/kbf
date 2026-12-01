@@ -17,7 +17,7 @@
 //! | 0 | the action ran (whatever its exit code, a timeout included) and its object was committed |
 //! | 2 | the flags are wrong (clap) |
 //! | 10 | `.kbf/action` or `.kbf/command` could not be read, is not the blob its digest names (the Action's is `--action`) or does not decode, or `work` is not a directory; with `--materialize-work`, also `work` could not be copied into the job (it exists, or a file in the tree cannot be read or is not a regular file, directory or symlink) |
-//! | 11 | run-start: the Command could not be started (bad paths, no program, a `kbf-network` property other than `allow`), or the run's `private/` home, tmp and cache directories, or its run directory `.kbf-run` (an existing one is refused), could not be made or opened |
+//! | 11 | run-start: the Command could not be started (bad paths, no program, a `kbf-network` property other than `allow` and `loopback`), or the run's `private/` home, tmp and cache directories, or its run directory `.kbf-run` (an existing one is refused), could not be made or opened |
 //! | 12 | pack: the outputs could not be collected, or made a manifest or object the frontend would refuse (`invalid-manifest`, `invalid-pack`, `output-too-large`) |
 //! | 13 | put: an object could not be written to the put directory or its commit `rename` failed |
 //! | 14 | setup: `--lease` is not a build id, `--out-dir` is not a directory, or the runtime did not start |

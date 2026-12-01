@@ -57,7 +57,9 @@ type Boxed<T> = futures::stream::BoxStream<'static, Result<T, Status>>;
 
 #[tonic::async_trait]
 impl ContentAddressableStorage for StoredCas {
-    /// The digests the pack index has no row for, in the order asked.
+    /// The digests the pack index has no row for, in the order asked, and the large blobs whose
+    /// rows it forgot because the store does not have their objects whole
+    /// ([`Packs::missing_checked`](crate::Packs::missing_checked)).
     async fn find_missing_blobs(
         &self,
         request: Request<FindMissingBlobsRequest>,
@@ -69,7 +71,7 @@ impl ContentAddressableStorage for StoredCas {
         Self::allow(authorizer, call, &caller, &request.instance_name).await?;
         wire::check_digest_function(request.digest_function)?;
         let asked = wire::digests(&request.blob_digests)?;
-        let missing = self.stored.packs().missing(&asked).await?;
+        let missing = self.stored.packs().missing_checked(&asked).await?;
         Ok(Response::new(FindMissingBlobsResponse {
             missing_blob_digests: missing.iter().map(wire::digest_to_proto).collect(),
         }))

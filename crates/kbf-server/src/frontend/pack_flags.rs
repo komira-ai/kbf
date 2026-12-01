@@ -13,6 +13,9 @@
 //! `access_key_id` and `secret_access_key`, readable by its owner alone (the reader is
 //! [`crate::key_file`], which `--cold-store-credentials-file` uses too).
 //!
+//! `--sidecar-warm-endpoint` and its credentials file (module [`warm`]) name the build nodes the
+//! packs' sidecars are asked of once written; off unless given.
+//!
 //! Opening the packs sends nothing to the store. [`super::FrontendHandle::serve`] first checks
 //! that the store refuses to replace an object, and does not serve if it does not.
 
@@ -245,6 +248,9 @@ pub struct PackFlags {
     pub retry: RetryPolicy,
     /// `--pack-input-walk-secs`: the deadline of an Execute's walk of its input tree.
     pub input_walk: Duration,
+    /// `--sidecar-warm-endpoint` and its credentials: the build nodes asked for each L2 sidecar
+    /// written; `None`, none is asked.
+    pub warm: Option<WarmFlags>,
 }
 
 /// The setting the flags in `m` make: `None` unless `--pack-store-endpoint` is given.
@@ -280,6 +286,7 @@ pub(super) fn from_matches(m: &ArgMatches) -> Option<PackFlags> {
             .zip(m.get_one::<u64>(CACHE_BYTES).copied()),
         retry,
         input_walk,
+        warm: warm::from_matches(m),
     })
 }
 
@@ -304,6 +311,17 @@ pub enum PackFlagError {
     /// The read cache cannot be opened.
     #[error("--pack-cache-dir: {0}")]
     Cache(#[from] CacheError),
+    /// The credentials file of the sidecar warm cannot be used.
+    #[error("--sidecar-warm-credentials-file {path}: {why}")]
+    WarmCredentials {
+        /// The file.
+        path: String,
+        /// What is wrong with it.
+        why: String,
+    },
+    /// An endpoint of the sidecar warm is not one the store client takes, or is given twice.
+    #[error("--sidecar-warm-endpoint: {0}")]
+    WarmEndpoint(S3ConfigError),
 }
 
 impl PackFlags {
@@ -312,7 +330,8 @@ impl PackFlags {
     ///
     /// # Errors
     /// [`PackFlagError`]: the credentials file, the endpoint, the writer's name or the cache
-    /// directory is refused.
+    /// directory is refused, or the sidecar warm's credentials file or one of its endpoints
+    /// ([`WarmFlags::warm`]).
     pub fn open(&self, index: Arc<dyn PackIndex>) -> Result<Packs, PackFlagError> {
         let credentials = read_credentials(&self.credentials_file)?;
         let capabilities = Capabilities {
@@ -338,10 +357,11 @@ impl PackFlags {
         };
         let counted = Arc::new(StoreMetrics::packs());
         let store = Counted::new(store, Arc::clone(&counted));
-        let packs = Packs::new(Arc::new(store), index, keys, settings);
-        packs
-            .map(|packs| packs.with_store_metrics(counted))
-            .map_err(PackFlagError::from)
+        let packs = Packs::new(Arc::new(store), index, keys, settings)?.with_store_metrics(counted);
+        match &self.warm {
+            Some(warm) => Ok(packs.with_sidecar_warm(warm.warm(&self.bucket, &self.region)?)),
+            None => Ok(packs),
+        }
     }
 }
 
@@ -432,6 +452,9 @@ fn boot_id() -> String {
 }
 
 pub(super) mod retry;
+pub(super) mod warm;
+
+pub use self::warm::WarmFlags;
 
 #[cfg(test)]
 mod tests;

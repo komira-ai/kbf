@@ -360,14 +360,39 @@ Beside each tree list the frontend stores its L2 sidecar (`cas/l2/<sha256>`, the
 each object it names, so a tierstore that reads only L2 lists verifies any cell on arrival. Older
 tierstores read the list and never the sidecar. The cells are recorded in the pack index as objects
 are written (each pack the frontend packs, each whole object the tree writer writes, and each object
-of the kbf base tree as the frontend publishes it, since every list names the whole base); a list
-that names an object with none recorded (a large blob a client uploaded, a whole object a tree found
-in the store, a pack written before cells were recorded) is stored without a sidecar and recorded
-unlisted, and the frontend's fill then reads each such object once, records its cells and writes the
-list's sidecar, one list at a time, so the next list naming those objects has its sidecar at its
-write. A list the fill could not take (its queue of 256 MiB of lists was full, or it failed) is left
-to `kbf-l2-backfill` (docs/deploy/l2-backfill.md). The miss path above reads each such object once.
+of the kbf base tree as the frontend publishes it, since every list names the whole base). A whole
+object `cas/l/<sha256>` of at most 1 MiB needs none recorded: it is one cell, whose SHA-256 is its
+key, and the list gives its size, so its cells are taken from the list and nothing is read. A list
+that names another object with none recorded (a blob over 1 MiB a client uploaded or a tree found
+whole in the store, a pack written before cells were recorded) is stored without a sidecar and
+recorded unlisted, and the frontend's fill then reads each such object once (and no whole object of
+1 MiB or less), records its cells and writes the list's sidecar, one list at a time, so the next
+list naming those objects has its sidecar at its write. A list the fill could not take (its queue of 256 MiB of lists was full, or it failed) is left
+to `kbf-l2-backfill` (docs/deploy/l2-backfill.md). The miss path above reads each such object once, a whole object of 1 MiB or less included.
 `kbf_l2_tree_lists_total{sidecar}` counts every list by whether it had its sidecar at its write.
+
+A job's `Prepare` reads the sidecar through its node's tierstore cache. A sidecar the frontend has
+just written is in no node's cache, so that read is a GET of the cold store. With
+`--sidecar-warm-endpoint` (the S3 front of a build node's tierstore, `http://host:port`, once per
+node or an array in `kbf.toml`) and `--sidecar-warm-credentials-file` (a key pair those nodes
+take, which only needs to read the bucket, so the packs' writing key stays with the frontend), the
+frontend asks each node, once the sidecar is stored, for its first byte (a ranged GET of
+`--pack-store-bucket`, signed for `--pack-store-region`). A node whose cache does not hold the
+object reads that byte from the store and then fills the whole sidecar into its cache (at most
+64 MiB, as for any ranged read through its front). So the `Prepare` of a job placed there later
+reads the sidecar from the node's disk. Nothing is written through a node, and the cold store
+gets one read per node and no extra write.
+
+The asks are best effort:
+- They run on tasks of their own, and the tree's write never waits for them.
+- Each node has at most 32 asks in flight. The next one is dropped and counted, so a slow node
+  holds only its own asks.
+- A node that answers an error or does not answer in 10 s (2 s to connect) fails nothing else.
+- What a node keeps is bounded by the node: its cache's budget, its fill permits (a node with
+  none free keeps nothing), and the cache policy that keeps `cas/l2/`.
+
+`kbf_l2_sidecar_warms_total{endpoint,result}` counts each ask. Both flags need
+`--pack-store-endpoint`; left out, no node is asked.
 
 **Over a state store.** With `--state-store` the executor keeps the rows `exec/op/<operation>` (owner,
 action, attempt, job id), `exec/act/` (the open operation of each action, so an Execute of an action

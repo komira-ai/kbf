@@ -129,26 +129,60 @@ async fn handle(
     if mode == Mode::DryRun {
         return Outcome::WouldWrite;
     }
-    let list = match read_list(store, &key, len).await {
+    match apply_list(store, sidecars, &hex(tree), &key, len).await {
+        Applied::Written { objects, bytes } => Outcome::Written { objects, bytes },
+        Applied::NotFound => gone(mode, index, tree),
+        Applied::Lost(detail) => Outcome::Lost(detail),
+        Applied::NotAList(detail) | Applied::Failed(detail) => Outcome::Failed(detail),
+    }
+}
+
+/// How the engine ended with one list.
+pub(crate) enum Applied {
+    /// The sidecar was written (or was already there).
+    Written { objects: u64, bytes: u64 },
+    /// The list is no longer in the store.
+    NotFound,
+    /// An object the list names is not in the store.
+    Lost(String),
+    /// The bytes are not a version 2 tree list.
+    NotAList(String),
+    /// Anything else; the text says what.
+    Failed(String),
+}
+
+/// One list, of `len` bytes under `key`, whose id is `id` (hex): read whole, checked to be the
+/// bytes the id names, and handed to the engine.
+pub(crate) async fn apply_list(
+    store: &Arc<dyn LargeStore>,
+    sidecars: &Sidecars,
+    id: &str,
+    key: &ObjectKey,
+    len: u64,
+) -> Applied {
+    let list = match read_list(store, key, len).await {
         Ok(list) => list,
-        Err(ObjectStoreError::NotFound(_)) => return gone(mode, index, tree),
-        Err(error) => return Outcome::Failed(format!("reading {key}: {error}")),
+        Err(ObjectStoreError::NotFound(_)) => return Applied::NotFound,
+        Err(error) => return Applied::Failed(format!("reading {key}: {error}")),
     };
     // The sidecar's key and the row dropped are made from the bytes read: they must be the
     // tree's, or another tree would get a sidecar and this one keep its row.
     let read: [u8; 32] = Sha256::digest(&list).into();
-    if read != *tree {
-        return Outcome::Failed(format!("the bytes of {key} are not the tree it names"));
+    if hex(&read) != id {
+        return Applied::Failed(format!("the bytes of {key} are not the tree it names"));
     }
-    match sidecars.backfill(&list).await {
-        Ok(done) => Outcome::Written {
+    match sidecars.backfill(&list[..]).await {
+        Ok(done) => Applied::Written {
             objects: done.objects_read as u64,
             bytes: done.bytes_read,
         },
         Err(kbf_front::action_tree::SidecarError::Lost { key }) => {
-            Outcome::Lost(format!("the store has no object {key}"))
+            Applied::Lost(format!("the store has no object {key}"))
         }
-        Err(error) => Outcome::Failed(error.to_string()),
+        Err(error @ kbf_front::action_tree::SidecarError::NotAList(_)) => {
+            Applied::NotAList(error.to_string())
+        }
+        Err(error) => Applied::Failed(error.to_string()),
     }
 }
 
@@ -168,10 +202,9 @@ async fn read_list(
     store: &Arc<dyn LargeStore>,
     key: &ObjectKey,
     len: u64,
-) -> Result<Vec<u8>, ObjectStoreError> {
+) -> Result<bytes::Bytes, ObjectStoreError> {
     if len == 0 {
-        return Ok(Vec::new());
+        return Ok(bytes::Bytes::new());
     }
-    let bytes = store.read_range(key, 0, len).await?;
-    Ok(bytes.to_vec())
+    store.read_range(key, 0, len).await
 }

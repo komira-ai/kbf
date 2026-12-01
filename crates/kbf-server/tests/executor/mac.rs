@@ -2,12 +2,14 @@
 //! asked to run, where it places it, and what an executor with no Macs, or a job service with
 //! none, answers.
 
-use js_proto::v1::{Constraints, ExecMode, MountMode, ProviderSource, mount};
+use js_proto::v1::{
+    Constraints, ExecMode, MountMode, NativeOptions, NetworkLevel, ProviderSource, mount,
+};
 use kbf_front::Finished;
 use kbf_job_client::fake::Machine;
 use kbf_server::executor::{
-    ActionFacts, DEFAULT_MAC_OS_VERSION, InputTree, MAC_OUT_TARGET, MacPool, PutDirRoots, System,
-    TREE_TARGET,
+    ActionFacts, DEFAULT_MAC_OS_VERSION, InputTree, MAC_OUT_TARGET, MacOptions, MacPool,
+    PutDirRoots, System, TREE_TARGET,
 };
 use tonic::Code;
 
@@ -46,7 +48,10 @@ async fn rig(macs: bool, mac_host: bool) -> Rig {
     *rig.inputs.facts.lock().expect("facts") = Ok(ActionFacts {
         image: IMAGE.to_owned(),
         timeout: Some(std::time::Duration::from_secs(60)),
-        system: System::Macos { os_version: None },
+        system: System::Macos {
+            os_version: None,
+            options: MacOptions::default(),
+        },
         size_class: built_class(),
     });
     rig
@@ -147,4 +152,43 @@ async fn a_mac_action_with_no_mac_in_the_job_service_is_never_placed() {
     };
     assert_eq!(Code::from_i32(status.code), Code::InvalidArgument);
     assert!(rig.jobs().is_empty());
+}
+
+/// Asserts that a Mac action that asks for Unix sockets and mounts below its directory
+/// (`kbf-network=loopback`, `kbf-mount=local`) reaches the job service as a job with both native
+/// options, at network level `none`, and runs on the Mac. Catches options read from the platform
+/// that the job client drops on the way to the service.
+#[tokio::test]
+async fn a_mac_actions_native_options_reach_the_job_service() {
+    let rig = rig(true, true).await;
+    let both = MacOptions {
+        unix_sockets: true,
+        local_mounts: true,
+    };
+    rig.inputs
+        .facts
+        .lock()
+        .expect("facts")
+        .as_mut()
+        .expect("facts")
+        .system = System::Macos {
+        os_version: None,
+        options: both,
+    };
+    let mut caller = rig.submit(9);
+    let jobs = rig.until_jobs(9, 1).await;
+    let spec = &jobs[0].spec;
+    assert_eq!(
+        spec.native,
+        Some(NativeOptions {
+            unix_sockets: true,
+            local_mounts: true,
+        })
+    );
+    assert_eq!(spec.network(), NetworkLevel::None);
+    rig.host_finishes(jobs[0].id(), "mac-1", 0);
+    match caller.done().await {
+        Finished::Ran(result) => assert_eq!(result.exit_code, 0),
+        other => panic!("did not run: {other:?}"),
+    }
 }

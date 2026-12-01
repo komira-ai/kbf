@@ -29,8 +29,8 @@ pub use kbf_keys::{KbfKeyError, kbf_key, kbf_prefix};
 pub use kbf_threads::disk::Space;
 pub use memory::MemoryStore;
 pub use objstore_s3::{
-    BodyStream, ByteRange, Capabilities, KeyError, KeyPrefix, ListPage, ListToken, ObjectInfo,
-    ObjectKey, ObjectStore, ObjectStoreError, PageSize, gather,
+    BodyStream, ByteRange, Capabilities, ContentBoundPut, KeyError, KeyPrefix, ListPage, ListToken,
+    ObjectInfo, ObjectKey, ObjectStore, ObjectStoreError, PageSize, gather,
 };
 pub use objstore_s3::{listing, s3};
 pub use released::{Released, StillHeld};

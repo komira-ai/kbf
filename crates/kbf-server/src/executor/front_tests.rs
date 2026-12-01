@@ -23,7 +23,7 @@ use kbf_types::{DigestFunction, OperationId};
 
 use crate::action_usage::Shape;
 use crate::executor::RunId;
-use crate::executor::mac::System;
+use crate::executor::mac::{MacOptions, System};
 use crate::executor::size_class::SizeClass;
 use crate::executor::traits::Inputs;
 
@@ -821,14 +821,16 @@ fn props(pairs: &[(&str, &str)]) -> Platform {
 /// Asserts the action's system is read where the farm reads it: an Action's macOS platform with
 /// its version (its `xcode` beside it is not read), a Command's behind an Action platform that
 /// names nothing (the farm skips an empty one), and a Linux Action's over a Command's macOS; and
-/// that a platform the farm refuses is invalid. Catches a Mac action the farm placed on a Mac
-/// worker that the executor runs on Linux.
+/// that a platform the farm refuses is invalid; and that a Mac Action's `kbf-network=loopback`
+/// and `kbf-mount=local` are read as its options, and an unknown `kbf-network` is invalid. Catches
+/// a Mac action the farm placed on a Mac worker that the executor runs on Linux.
 #[tokio::test]
 #[allow(deprecated)] // The Command's platform, which older clients send.
 async fn the_actions_system_is_read_as_the_farm_reads_it() {
     let rig = Rig::new();
     let mac = System::Macos {
         os_version: Some(26),
+        options: MacOptions::default(),
     };
     let named = props(&[
         ("OSFamily", "macos"),
@@ -859,6 +861,33 @@ async fn the_actions_system_is_read_as_the_farm_reads_it() {
         .await;
     let refused = rig.front.action(&bad, None).await.expect_err("refused");
     assert!(matches!(&refused, InputsError::Invalid(why) if why.contains("windows")));
+    let asking = |network: &'static str| {
+        props(&[
+            ("OSFamily", "macos"),
+            ("kbf-network", network),
+            ("kbf-mount", "local"),
+        ])
+    };
+    let asked = rig
+        .action(|a| a.platform = Some(asking("loopback")), |_| {})
+        .await;
+    let facts = rig.front.action(&asked, None).await.expect("facts");
+    let both = MacOptions {
+        unix_sockets: true,
+        local_mounts: true,
+    };
+    assert_eq!(
+        facts.system,
+        System::Macos {
+            os_version: None,
+            options: both,
+        }
+    );
+    let bad = rig
+        .action(|a| a.platform = Some(asking("on")), |_| {})
+        .await;
+    let refused = rig.front.action(&bad, None).await.expect_err("refused");
+    assert!(matches!(&refused, InputsError::Invalid(why) if why.contains("kbf-network=\"on\"")));
 }
 
 #[path = "front_class_tests.rs"]

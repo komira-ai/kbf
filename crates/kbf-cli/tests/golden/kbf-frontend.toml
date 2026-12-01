@@ -310,6 +310,10 @@ pack-store-writes = 64
 pack-upload-idle-timeout = 30
 # The name of this frontend in the keys of its packs and in the pack index's record of who wrote each: give each frontend of a farm one of its own. Used only with `--pack-store-endpoint`
 pack-writer = "frontend"
+# A file with a key pair the nodes of `--sidecar-warm-endpoint` take, as JSON `{"access_key_id": "...", "secret_access_key": "..."}`, readable by its owner alone (mode 0600 or 0400). Reading the bucket is all it needs
+# sidecar-warm-credentials-file = "PATH"
+# The S3 front of a build node's tierstore, as `http://host:port`, in front of `--pack-store-bucket`; give it once for each node (in kbf.toml, an array). Once the frontend has stored the L2 sidecar of a tree list (`cas/l2/<id>`), it asks each node for the sidecar's first byte, so the node's cache fills the whole sidecar from the store and a job's `Prepare` on that node reads it from the cache. Best effort: the asks run beside the tree's write, which never waits for them; a node with 32 asks in flight drops the next, and a node that fails or does not answer within 10 s fails nothing else. Each ask is counted in `kbf_l2_sidecar_warms_total`. An endpoint given twice is refused. Needs `--pack-store-endpoint` and `--sidecar-warm-credentials-file`. Left out, no node is asked
+# sidecar-warm-endpoint = []
 
 [scheduler]
 # Retired: no longer read, kbf schedules nothing. Accepted and ignored for one release

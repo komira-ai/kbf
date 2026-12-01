@@ -132,6 +132,7 @@ pub fn full_spec(contents: &str) -> JobSpec {
         history_key: String::new(),
         retry: None,
         callback: None,
+        native: None,
     }
 }
 

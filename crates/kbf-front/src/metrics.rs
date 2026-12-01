@@ -393,6 +393,16 @@ pub struct CacheMetrics {
     pub find_missing_digests: Counter,
     /// Digests FindMissingBlobs answered missing.
     pub find_missing_missing: Counter,
+    /// Action-cache entries this cache found and answered as a miss because a blob the entry
+    /// needs (its result, an output file, stdout or stderr, an output tree or a file the tree
+    /// names) is not held, or its object is gone from the store: the action runs again
+    /// instead of a client being handed outputs it cannot fetch. An entry that is absent or
+    /// has expired is not counted.
+    pub action_hits_unheld: Counter,
+    /// Execute calls refused FAILED_PRECONDITION before anything ran because blobs of the
+    /// action (the Action, its Command or its input tree) are not in the CAS; the answer names
+    /// each as a `MISSING` violation.
+    pub execute_missing_inputs: Counter,
     /// One store call (`Cache::store_each`, which ByteStream `Write`,
     /// `BatchUpdateBlobs` and `Cache::store_blobs` go through), whole: the query for
     /// held blobs, their touch, and the wait until every segment holding its blobs has
@@ -513,6 +523,8 @@ impl Default for CacheMetrics {
             find_missing: Requests::default(),
             find_missing_digests: Counter::default(),
             find_missing_missing: Counter::default(),
+            action_hits_unheld: Counter::default(),
+            execute_missing_inputs: Counter::default(),
             store_blobs: Histogram::new(Unit::Seconds),
             segment_put: Histogram::new(Unit::Seconds),
             segment_footer: Histogram::new(Unit::Seconds),
@@ -601,6 +613,18 @@ impl CacheMetrics {
             "kbf_find_missing_missing_total",
             "Digests FindMissingBlobs answered missing",
             self.find_missing_missing.get(),
+        );
+        out.counter(
+            "kbf_action_cache_hits_unheld_total",
+            "Action-cache entries answered as a miss because a blob they need is not held or its \
+             object is gone: the action runs again",
+            self.action_hits_unheld.get(),
+        );
+        out.counter(
+            "kbf_execute_missing_inputs_total",
+            "Execute calls refused FAILED_PRECONDITION because blobs of the action (the Action, \
+             its Command or its input tree) are not in the CAS",
+            self.execute_missing_inputs.get(),
         );
         let histograms = [
             (

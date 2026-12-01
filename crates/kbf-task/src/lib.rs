@@ -21,7 +21,8 @@
 //!    is started directly, and every process it leaves is ended when it ends, before the outputs
 //!    are read. A variable the Command sets itself keeps its value. A directory that cannot be
 //!    made fails the run start (exit 11). The platform property `kbf-network=allow` lifts the
-//!    network denial for one action, and any other value of it fails the run start before the
+//!    network denial for one action, `kbf-network=loopback` keeps it (loopback and Unix sockets),
+//!    and any other value of it fails the run start before the
 //!    Command runs ([`network`]; this tool is non-dumpable from its first instruction, so the
 //!    Command cannot take its sockets);
 //! 3. collects the declared outputs as REAPI does ([`outputs`]): files, directories as Trees,

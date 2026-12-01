@@ -23,8 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use kbf_objstore::{
-    BodyStream, ByteRange, Capabilities, KeyPrefix, ListPage, ListToken, ObjectKey, ObjectStore,
-    ObjectStoreError, PageSize,
+    BodyStream, ByteRange, Capabilities, ContentBoundPut, KeyPrefix, ListPage, ListToken,
+    ObjectKey, ObjectStore, ObjectStoreError, PageSize,
 };
 
 use crate::metrics::{Counter, Histogram, Unit};
@@ -311,6 +311,26 @@ impl<S: ObjectStore> ObjectStore for Counted<S> {
         let call = self.call(Op::Put);
         let answer = call.end(self.inner.put_stream(key, len, body).await);
         if answer.is_ok() {
+            self.metrics.write_bytes.add(len);
+        }
+        answer
+    }
+
+    async fn put_stream_content_bound(
+        &self,
+        key: &ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> Result<ContentBoundPut, ObjectStoreError> {
+        let call = self.call(Op::Put);
+        let written = self.inner.put_stream_content_bound(key, len, body, sha256);
+        let answer = call.end(written.await);
+        // Bytes were written only when the key took a new object; an object kept sent none.
+        if matches!(
+            answer,
+            Ok(ContentBoundPut::Created | ContentBoundPut::Replaced { .. })
+        ) {
             self.metrics.write_bytes.add(len);
         }
         answer

@@ -195,6 +195,8 @@ fn every_family_is_printed_once_with_its_type() {
     metrics.batch_update_blobs.add(14);
     metrics.find_missing_digests.add(15);
     metrics.find_missing_missing.add(16);
+    metrics.action_hits_unheld.add(34);
+    metrics.execute_missing_inputs.add(35);
     let _raised = metrics.batch_update.in_flight.raise();
     metrics.execute_dir_reads.add(17);
     metrics.execute_dir_cache_hits.add(23);
@@ -247,6 +249,8 @@ fn every_family_is_printed_once_with_its_type() {
             "kbf_find_missing_seconds histogram",
             "kbf_find_missing_digests_total counter",
             "kbf_find_missing_missing_total counter",
+            "kbf_action_cache_hits_unheld_total counter",
+            "kbf_execute_missing_inputs_total counter",
             "kbf_store_blobs_seconds histogram",
             "kbf_segment_put_seconds histogram",
             "kbf_segment_footer_read_seconds histogram",
@@ -311,6 +315,8 @@ fn every_family_is_printed_once_with_its_type() {
         ("kbf_batch_update_blobs_total", 14),
         ("kbf_find_missing_digests_total", 15),
         ("kbf_find_missing_missing_total", 16),
+        ("kbf_action_cache_hits_unheld_total", 34),
+        ("kbf_execute_missing_inputs_total", 35),
         ("kbf_batch_update_in_flight", 1),
         ("kbf_bytestream_write_in_flight", 0),
         ("kbf_execute_dir_reads_total", 17),
