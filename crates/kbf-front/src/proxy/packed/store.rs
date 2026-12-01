@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use kbf_objstore::{BodyStream, ByteRange, ObjectKey, ObjectStore, ObjectStoreError};
+use kbf_objstore::{
+    BodyStream, ByteRange, ContentBoundPut, ObjectKey, ObjectStore, ObjectStoreError,
+};
 use kbf_pack::{
     Blob, FRONTEND_PACK_BYTES, Fetch, Loss, LossGuard, PackError, PackKeys, Packed, Packer,
     PackerConfig, ReadCache, ReadError, ReadTimes, Reader, ReaderConfig, check_create_only,
@@ -136,6 +138,19 @@ pub trait PackStore: Send + Sync {
         body: BodyStream,
     ) -> BoxFuture<'a, Result<(), ObjectStoreError>>;
 
+    /// Writes the object `key`, whose SHA-256 is `sha256`, of exactly `len` bytes from `body` as
+    /// it is sent, and repairs a damaged object under the key
+    /// ([`ObjectStore::put_stream_content_bound`]): the store is given the digest and refuses a
+    /// body that is not it, a write cut short among them, and an object of another length under
+    /// the key is replaced where the store can replace one.
+    fn put_stream_content_bound<'a>(
+        &'a self,
+        key: &'a ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> BoxFuture<'a, Result<ContentBoundPut, ObjectStoreError>>;
+
     /// Deletes the object `key`; an absent key is success ([`ObjectStore::delete`]).
     fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>>;
 }
@@ -186,6 +201,16 @@ impl<S: ObjectStore> PackStore for Over<S> {
         body: BodyStream,
     ) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
         Box::pin(self.store.put_stream(key, len, body))
+    }
+
+    fn put_stream_content_bound<'a>(
+        &'a self,
+        key: &'a ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> BoxFuture<'a, Result<ContentBoundPut, ObjectStoreError>> {
+        Box::pin(self.store.put_stream_content_bound(key, len, body, sha256))
     }
 
     fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
@@ -704,7 +729,7 @@ impl Packs {
     }
 
     /// Whether a blob of this digest is within [`Packs::max_blob_bytes`].
-    fn fits(&self, digest: &Digest) -> bool {
+    pub(super) fn fits(&self, digest: &Digest) -> bool {
         digest.size_bytes <= self.max_blob_bytes
     }
 

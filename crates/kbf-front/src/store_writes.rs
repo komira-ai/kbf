@@ -41,8 +41,8 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 use kbf_objstore::{
-    BodyStream, ByteRange, Capabilities, KeyPrefix, ListPage, ListToken, ObjectKey, ObjectStore,
-    ObjectStoreError, PageSize,
+    BodyStream, ByteRange, Capabilities, ContentBoundPut, KeyPrefix, ListPage, ListToken,
+    ObjectKey, ObjectStore, ObjectStoreError, PageSize,
 };
 use tokio::sync::{AcquireError, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
@@ -128,6 +128,19 @@ impl<S: ObjectStore> ObjectStore for StoreWrites<S> {
         // Taken before the body is read, so a write that waits for a slot reads nothing of it.
         let _slot = self.slot().await;
         self.inner.put_stream(key, len, body).await
+    }
+
+    async fn put_stream_content_bound(
+        &self,
+        key: &ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> Result<ContentBoundPut, ObjectStoreError> {
+        // A streamed write: its slot is taken before the body is read, as `put_stream`'s is.
+        let _slot = self.slot().await;
+        let written = self.inner.put_stream_content_bound(key, len, body, sha256);
+        written.await
     }
 
     async fn get_range(

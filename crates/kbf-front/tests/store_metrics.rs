@@ -9,12 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use futures::StreamExt as _;
 use futures::stream;
 use kbf_front::store_metrics::{Counted, Op, Stopwatch, StoreMetrics};
 use kbf_front::{Cache, PackSettings, Packs};
 use kbf_objstore::{
-    BodyStream, ByteRange, Capabilities, KeyPrefix, ListPage, ListToken, MemoryStore, ObjectKey,
-    ObjectStore, ObjectStoreError, PageSize,
+    BodyStream, ByteRange, Capabilities, ContentBoundPut, KeyPrefix, ListPage, ListToken,
+    MemoryStore, ObjectKey, ObjectStore, ObjectStoreError, PageSize,
 };
 use kbf_pack::{PackKeys, WriterKind};
 use kbf_pack_index::PackIndex;
@@ -126,6 +127,57 @@ impl ObjectStore for Refuses {
         _: PageSize,
     ) -> Result<ListPage, ObjectStoreError> {
         Err(self.0.clone())
+    }
+}
+
+/// A store whose content-bound write reads its body and answers what it is given; nothing else
+/// is asked of it.
+struct Answers(ContentBoundPut);
+
+impl ObjectStore for Answers {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    async fn put_new(
+        &self,
+        _: &ObjectKey,
+        _: Bytes,
+        _: Option<SystemTime>,
+    ) -> Result<(), ObjectStoreError> {
+        Err(ObjectStoreError::Unsupported("put_new"))
+    }
+
+    async fn put_stream_content_bound(
+        &self,
+        _: &ObjectKey,
+        _: u64,
+        body: BodyStream,
+        _: [u8; 32],
+    ) -> Result<ContentBoundPut, ObjectStoreError> {
+        body.for_each(|_| async {}).await;
+        Ok(self.0)
+    }
+
+    async fn get_range(&self, _: &ObjectKey, _: ByteRange) -> Result<Bytes, ObjectStoreError> {
+        Err(ObjectStoreError::Unsupported("get_range"))
+    }
+
+    async fn len(&self, _: &ObjectKey) -> Result<Option<u64>, ObjectStoreError> {
+        Err(ObjectStoreError::Unsupported("len"))
+    }
+
+    async fn delete(&self, _: &ObjectKey) -> Result<(), ObjectStoreError> {
+        Err(ObjectStoreError::Unsupported("delete"))
+    }
+
+    async fn list(
+        &self,
+        _: &KeyPrefix,
+        _: Option<&ListToken>,
+        _: PageSize,
+    ) -> Result<ListPage, ObjectStoreError> {
+        Err(ObjectStoreError::Unsupported("list"))
     }
 }
 
@@ -314,6 +366,43 @@ async fn counted_store_counts_bytes_actually_read_not_asked() {
     let page = scrape(&metrics);
     has(&page, "kbf_cold_store_bytes_total{dir=\"read\"} 10");
     has(&page, "kbf_cold_store_bytes_total{dir=\"write\"} 16");
+}
+
+/// Catches: a content-bound write counted as another op or twice, a write that kept the object
+/// under the key counted as bytes written, and one that wrote the object (created or replaced it)
+/// not counted: each write is one put; a created and a replaced object of 4 bytes are 8 bytes
+/// written, an object kept adds none, and a refused write is a put error that adds none.
+#[tokio::test]
+async fn counted_store_counts_content_bound_writes_by_the_bytes_they_wrote() {
+    let metrics = Arc::new(StoreMetrics::cold());
+    let answers = [
+        ContentBoundPut::Created,
+        ContentBoundPut::Replaced { size: 0 },
+        ContentBoundPut::Existed,
+    ];
+    for answer in answers {
+        let store = Counted::new(Answers(answer), Arc::clone(&metrics));
+        let written = store
+            .put_stream_content_bound(&key("a"), 4, body(4), [0; 32])
+            .await;
+        assert_eq!(written.expect("answered"), answer);
+    }
+    let refused = Counted::new(
+        Refuses(ObjectStoreError::Protocol("no".to_owned())),
+        Arc::clone(&metrics),
+    );
+    refused
+        .put_stream_content_bound(&key("a"), 4, body(4), [0; 32])
+        .await
+        .expect_err("refused");
+
+    assert_eq!(metrics.requests(Op::Put), 4);
+    assert_eq!(metrics.errors(Op::Put), 1);
+    assert_eq!(metrics.write_bytes(), 8);
+    has(
+        &scrape(&metrics),
+        "kbf_cold_store_bytes_total{dir=\"write\"} 8",
+    );
 }
 
 /// Catches: a call counted before the store is asked (a future built and dropped, never

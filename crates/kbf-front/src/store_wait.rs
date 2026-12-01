@@ -56,8 +56,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use kbf_objstore::{
-    BodyStream, ByteRange, Capabilities, KeyPrefix, ListPage, ListToken, ObjectKey, ObjectStore,
-    ObjectStoreError, PageSize,
+    BodyStream, ByteRange, Capabilities, ContentBoundPut, KeyPrefix, ListPage, ListToken,
+    ObjectKey, ObjectStore, ObjectStoreError, PageSize,
 };
 
 use crate::metrics::{Counter, Histogram, Unit};
@@ -526,6 +526,18 @@ impl<S: ObjectStore> ObjectStore for Waiting<S> {
         body: BodyStream,
     ) -> Result<(), ObjectStoreError> {
         self.inner.put_stream(key, len, body).await
+    }
+
+    async fn put_stream_content_bound(
+        &self,
+        key: &ObjectKey,
+        len: u64,
+        body: BodyStream,
+        sha256: [u8; 32],
+    ) -> Result<ContentBoundPut, ObjectStoreError> {
+        // Not waited on and made again, as `put_stream` is not: its body is read once.
+        let written = self.inner.put_stream_content_bound(key, len, body, sha256);
+        written.await
     }
 
     async fn get_range(

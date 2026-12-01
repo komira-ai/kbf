@@ -8,6 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use kbf_auth::Authorizers;
 use kbf_front::{Backend, PackSettings, Packs, Stored};
+use kbf_objstore::ObjectStore;
 use kbf_pack::{PackKeys, WriterKind};
 use kbf_pack_index::action::{ActionEntry, ActionPut, ActionStore};
 use kbf_pack_index::directory::NewDirectory;
@@ -299,11 +300,31 @@ impl Rig {
     /// Packs as `settings` say, over `store`, every call authorized by `authorizers`.
     pub async fn over(store: Spy, settings: PackSettings, authorizers: Authorizers) -> Self {
         let store = Arc::new(store);
+        Self::assemble(Arc::clone(&store), store, settings, authorizers).await
+    }
+
+    /// Packs as `settings` say, over `front`, a store that keeps its objects in the rig's
+    /// `store` (which the test arms and looks into), every call authorized.
+    pub async fn in_front_of<S: ObjectStore>(
+        store: Arc<Spy>,
+        front: Arc<S>,
+        settings: PackSettings,
+    ) -> Self {
+        Self::assemble(store, front, settings, Authorizers::allow_all()).await
+    }
+
+    /// The rig whose packs write to `front`, whose objects are in `store`.
+    async fn assemble<S: ObjectStore>(
+        store: Arc<Spy>,
+        front: Arc<S>,
+        settings: PackSettings,
+        authorizers: Authorizers,
+    ) -> Self {
         let clock = Arc::new(ManualClock::default());
         let index = Arc::new(Index::new(Arc::clone(&clock)));
         let keys = PackKeys::new(WriterKind::Frontend, "fe1", "boot1").expect("keys");
         let actions: Arc<dyn ActionStore> = index.clone();
-        let packs = Packs::new(Arc::clone(&store), index.clone(), keys, settings).expect("packs");
+        let packs = Packs::new(front, index.clone(), keys, settings).expect("packs");
         let read = Arc::clone(&clock);
         let packs = packs.with_clock(Arc::new(move || {
             std::time::SystemTime::UNIX_EPOCH + read.now().as_duration()
