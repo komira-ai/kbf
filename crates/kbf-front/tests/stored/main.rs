@@ -35,4 +35,5 @@ mod outage;
 mod rig;
 mod slow;
 mod unheld;
+mod unreadable;
 mod wrong_memory;
