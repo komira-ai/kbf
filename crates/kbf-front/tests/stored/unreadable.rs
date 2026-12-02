@@ -244,9 +244,10 @@ async fn an_execute_names_every_blob_of_a_forgotten_pack_it_needs() {
 /// the store merely could not give them for a while (a volume server restarting): the read is
 /// NOT_FOUND, the blob is marked unreadable (counted, and in the gauge) and FindMissingBlobs
 /// names it, in the order asked beside a blob nobody uploaded and before a held one it does not
-/// name, counting only the marked one as answered for its mark; the next read, the store giving
-/// the bytes again, serves it, the mark goes and FindMissingBlobs names only the blob nobody
-/// uploaded.
+/// name, counting only the marked one as answered for its mark; asked only for blobs that are
+/// not marked while it is, FindMissingBlobs names only the blob nobody uploaded and counts
+/// nothing for a mark; the next read, the store giving the bytes again, serves it, the mark goes
+/// and FindMissingBlobs names only the blob nobody uploaded.
 #[tokio::test]
 async fn a_blob_marked_unreadable_is_held_again_once_a_read_serves_it() {
     let rig = Rig::new().await;
@@ -259,12 +260,14 @@ async fn a_blob_marked_unreadable_is_held_again_once_a_read_serves_it() {
     rig.store.lose_reads(1);
     let refused = read(&rig, &[blob.0]).await.expect("read");
     let listed = missing(&rig, &asked).await.expect("asked");
+    let others = missing(&rig, &[never, kept.0]).await.expect("asked");
     let marks = pack_family(&rig, "kbf_pack_unreadable_blobs");
     let served = read(&rig, &[blob.0]).await.expect("read");
     let held = missing(&rig, &asked).await.expect("asked");
 
     assert_eq!(refused[0].0, Code::NotFound as i32);
     assert_eq!(listed, [never, blob.0]);
+    assert_eq!(others, [never]);
     assert_eq!(marks, 1);
     assert_eq!(
         pack_family(&rig, "kbf_pack_read_unreadable_marked_total"),
