@@ -44,6 +44,7 @@ use super::{
 use crate::described::Described;
 use crate::early_tree::inputs_held;
 use crate::input_walk::DirsRead;
+use crate::metrics::MissingKind;
 use crate::wire;
 
 impl<D: Dispatch> ExecutionService<D> {
@@ -58,7 +59,8 @@ impl<D: Dispatch> ExecutionService<D> {
         window: &mut Presubmit<'_>,
     ) -> Result<(Submission, Digest), Status> {
         let Some(bytes) = read else {
-            return Err(self.refuse_missing(&[action]));
+            tracing::warn!(%action, "execute refused: the Action is not in the CAS");
+            return Err(self.refuse_missing(&[action], &[(MissingKind::Action, 1)]));
         };
         let decoded = Action::decode(bytes).map_err(|e| {
             Status::invalid_argument(format!("action {action} does not decode: {e}"))
@@ -131,6 +133,14 @@ impl<D: Dispatch> ExecutionService<D> {
         let (input_bytes, input_files) = (walked.input_bytes, walked.input_files);
         window.split.walked(&walked);
         self.observe_phases(&walked);
+        let kinds = [
+            (MissingKind::Command, usize::from(both.is_none())),
+            (MissingKind::Directory, walked.absent_dirs),
+            (
+                MissingKind::File,
+                walked.absent.len().saturating_sub(walked.absent_dirs),
+            ),
+        ];
         absent.extend(walked.absent);
         if !absent.is_empty() {
             tracing::warn!(
@@ -144,7 +154,7 @@ impl<D: Dispatch> ExecutionService<D> {
                     .join(","),
                 "execute refused: input blob(s) are not in the CAS"
             );
-            return Err(self.refuse_missing(&absent));
+            return Err(self.refuse_missing(&absent, &kinds));
         }
         // The Command and every input held: the run's preparation need not ask again, and a
         // tree written beside the check may be trusted.
@@ -180,9 +190,14 @@ impl<D: Dispatch> ExecutionService<D> {
 
     /// The refusal of an Execute whose blobs `absent` are not in the CAS
     /// (FAILED_PRECONDITION, a `MISSING` violation each), counted in
-    /// [`crate::metrics::CacheMetrics::execute_missing_inputs`].
-    fn refuse_missing(&self, absent: &[Digest]) -> Status {
-        self.cache.metrics().execute_missing_inputs.add(1);
+    /// [`crate::metrics::CacheMetrics::execute_missing_inputs`], and its blobs by what each is
+    /// to the action (`kinds`: how many of each) in `kbf_execute_missing_blobs_total`.
+    fn refuse_missing(&self, absent: &[Digest], kinds: &[(MissingKind, usize)]) -> Status {
+        let metrics = self.cache.metrics();
+        metrics.execute_missing_inputs.add(1);
+        for (kind, blobs) in kinds {
+            metrics.execute.missing_blobs.add(*kind, *blobs as u64);
+        }
         missing(absent)
     }
 

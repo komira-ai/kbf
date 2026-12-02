@@ -1,9 +1,10 @@
 //! An object the store lost while the pack index still names it: the store is general-purpose,
-//! and its objects can vanish (a store swapped for an empty one). Two reads that find the object
-//! gone, some time apart, have the index forget its whole pack, so FindMissingBlobs reports its
-//! blobs, a client uploads them again, and an action-cache entry that names one is a miss until
-//! then. A store that answers "not there" for a while, or fails to answer, loses nothing. The
-//! rig's manual clock is the index's and the packs' clock.
+//! and its objects can vanish (a store swapped for an empty one). A read that finds a packed
+//! blob's object gone has FindMissingBlobs report the blob (and an action-cache entry that names
+//! it is a miss) from then on; two reads that find the object gone, some time apart, have the
+//! index forget its whole pack, so its blobs are missing for every frontend, and a client
+//! uploads them again. A store that answers "not there" for a while, or fails to answer, loses
+//! nothing. The rig's manual clock is the index's and the packs' clock.
 
 use std::time::Duration;
 
@@ -88,11 +89,12 @@ fn names(output: &Digest) -> ActionResult {
 }
 
 /// Asserts the loop a lost pack takes, from a state that says present to a blob held again,
-/// against a store that answers 404 for it: while the index names the lost pack FindMissingBlobs
-/// says the blob is held; the first read of it is NOT_FOUND and forgets nothing; a read
-/// [`CONFIRM_AFTER`] later is NOT_FOUND too and the pack is forgotten (its row and the pack's row
-/// gone); FindMissingBlobs then reports the blob missing, so the client uploads it again, and the
-/// upload is stored and read back. A blob of another pack keeps its row throughout.
+/// against a store that answers 404 for it: while nothing has read the lost pack FindMissingBlobs
+/// says the blob is held; the first read of it is NOT_FOUND and forgets nothing (the pack keeps
+/// its row), and FindMissingBlobs reports the blob missing from then on, as no read can serve it;
+/// a read [`CONFIRM_AFTER`] later is NOT_FOUND too and the pack is forgotten (its row and the
+/// pack's row gone); the client's upload of the blob is stored and read back. A blob of another
+/// pack keeps its row and stays held throughout.
 #[tokio::test]
 async fn a_pack_absent_twice_some_time_apart_makes_its_blob_missing_until_uploaded_again() {
     let rig = Rig::new().await;
@@ -106,13 +108,19 @@ async fn a_pack_absent_twice_some_time_apart_makes_its_blob_missing_until_upload
     let believed = missing(&rig, &[lost, kept]).await.expect("asked");
     let first = read(&rig, &[lost]).await.expect("read");
     let noted = missing(&rig, &[lost, kept]).await.expect("asked");
+    let recorded = rig.index.pack(&key).expect("asked").is_some();
     rig.wait(CONFIRM_AFTER);
     let second = read(&rig, &[lost]).await.expect("read");
     let after = missing(&rig, &[lost, kept]).await.expect("asked");
 
     assert!(believed.is_empty(), "the index still names the lost pack");
     assert_eq!(first[0].0, Code::NotFound as i32);
-    assert!(noted.is_empty(), "one absence forgets nothing: {noted:?}");
+    assert!(recorded, "one absence forgets nothing");
+    assert_eq!(
+        noted,
+        [lost],
+        "a blob no read can serve is reported missing"
+    );
     assert_eq!(second[0].0, Code::NotFound as i32);
     assert_eq!(after, [lost]);
     assert!(rig.index.pack(&key).expect("asked").is_none());
@@ -129,8 +137,10 @@ async fn a_pack_absent_twice_some_time_apart_makes_its_blob_missing_until_upload
 /// Asserts the case of a store whose volume servers restart while another replica holds every
 /// object: its reads answer 404 and its lengths say there is no object, for a few minutes, and
 /// then it serves again. No pack is forgotten, no length is asked within the wait, and the blob
-/// is served once the store is back. A pack written less than [`MIN_AGE`] before is never
-/// forgotten, even when two absences [`CONFIRM_AFTER`] apart are confirmed by its length.
+/// is served once the store is back. While its reads answer 404 FindMissingBlobs reports the blob
+/// missing (a client uploads it again rather than be refused it), and once a read serves it,
+/// held again. A pack written less than [`MIN_AGE`] before is never forgotten, even when two
+/// absences [`CONFIRM_AFTER`] apart are confirmed by its length.
 #[tokio::test]
 async fn a_store_answering_absent_for_a_while_loses_no_pack_and_a_young_one_never() {
     let rig = Rig::new().await;
@@ -159,10 +169,7 @@ async fn a_store_answering_absent_for_a_while_loses_no_pack_and_a_young_one_neve
 
     assert_eq!(young[0].0, Code::NotFound as i32);
     assert_eq!(young_again[0].0, Code::NotFound as i32);
-    assert!(
-        kept_young.is_empty(),
-        "a young pack is kept: {kept_young:?}"
-    );
+    assert_eq!(kept_young, [held], "listed missing while no read serves it");
     assert_eq!(restarting[0].0, Code::NotFound as i32);
     assert_eq!(still[0].0, Code::NotFound as i32);
     assert_eq!(back[0], (Code::Ok as i32, bytes.to_vec()));
@@ -365,13 +372,13 @@ async fn a_blob_also_in_a_second_pack_is_uploaded_again_once_its_pack_is_forgott
     assert_ne!(row.pack_key, key);
 }
 
-/// Asserts that an action-cache hit whose output's pack the store lost is served while the index
-/// names the pack, that the client's reads of the output are NOT_FOUND, and that once two reads
-/// [`CONFIRM_AFTER`] apart have found it absent the entry is a miss (NOT_FOUND, the client runs
-/// the action again) and its output is missing; once the output is uploaded again, the entry
-/// names only held blobs and is a hit.
+/// Asserts that an action-cache hit whose output's pack the store lost is served while nothing
+/// has read the pack, that the client's reads of the output are NOT_FOUND, and that from the
+/// first such read the entry is a miss (NOT_FOUND, the client runs the action again) and its
+/// output is missing, and stays so once two reads [`CONFIRM_AFTER`] apart have had the pack
+/// forgotten; once the output is uploaded again, the entry names only held blobs and is a hit.
 #[tokio::test]
-async fn an_action_result_whose_output_is_lost_is_a_miss_once_its_pack_is_forgotten() {
+async fn an_action_result_whose_output_no_read_can_serve_is_a_miss() {
     let rig = Rig::new().await;
     let (action, _) = blob_of(b"an action");
     let (output, bytes) = blob_len(100, 7);
@@ -393,7 +400,7 @@ async fn an_action_result_whose_output_is_lost_is_a_miss_once_its_pack_is_forgot
 
     assert_eq!(believed, Ok(names(&output)));
     assert_eq!(fetched.expect_err("lost").code(), Code::NotFound);
-    assert_eq!(still, Ok(names(&output)));
+    assert_eq!(still, Err(Code::NotFound), "an output no read can serve");
     assert_eq!(confirmed.expect_err("lost").code(), Code::NotFound);
     assert_eq!(after, Err(Code::NotFound));
     assert_eq!(reported, [output]);

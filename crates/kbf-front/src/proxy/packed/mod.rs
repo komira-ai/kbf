@@ -45,7 +45,9 @@
 //! blob of the batch the packs were asked for fails with it.
 //!
 //! **FindMissingBlobs** asks the index and then, for the digests it lacks, the storage nodes,
-//! so a blob held by either counts as present.
+//! so a blob held by either counts as present. A blob whose row names a pack a read found
+//! without its bytes counts as lacking until a read serves it or an upload stores it again
+//! (`unreadable`), so a client uploads it rather than be refused it.
 //!
 //! **Without storage nodes** a blob over [`Packs::max_blob_bytes`] is an object of its own, which
 //! the frontend writes and records in the index itself (`large`).
@@ -67,6 +69,7 @@ mod large;
 mod metrics;
 mod room;
 mod store;
+mod unreadable;
 mod uploaded;
 mod verifying;
 

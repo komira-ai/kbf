@@ -76,6 +76,17 @@ pub struct PackMetrics {
     /// missing from then on, so clients upload them again, and action-cache entries that name
     /// them are misses.
     pub lost_forgotten: Counter,
+    /// Of the reads counted in [`PackMetrics::lost`], those that marked their blob unreadable
+    /// (`super::unreadable`): FindMissingBlobs lists it until a read finds it or an upload
+    /// stores it again.
+    pub(super) unreadable_marked: Counter,
+    /// Digests that the index has and that the packs answered missing because they are marked
+    /// unreadable (each also counted in [`PackMetrics::asked`], and not in
+    /// [`PackMetrics::found`]).
+    pub(super) unreadable_listed: Counter,
+    /// Rows of blobs marked unreadable that an upload of them dropped from the index, so that
+    /// the upload packs them again and the row names the new pack.
+    pub(super) unreadable_rows_dropped: Counter,
     /// Uploaded blobs that were Directories not known yet, put in the input walks' caches as
     /// they were stored ([`super::Packs::known_dirs`]).
     pub(super) uploaded_directories: Counter,
@@ -320,6 +331,24 @@ impl PackMetrics {
                 "kbf_pack_read_lost_forgotten_total",
                 "Reads of a lost blob after which the index forgot its pack, gone from the store",
                 &self.lost_forgotten,
+            ),
+            (
+                "kbf_pack_read_unreadable_marked_total",
+                "Reads of a blob with an index row and no pack that marked it unreadable: \
+                 FindMissingBlobs lists it until a read finds it or an upload stores it again",
+                &self.unreadable_marked,
+            ),
+            (
+                "kbf_pack_find_missing_unreadable_total",
+                "Digests the pack index has that were answered missing because a read found \
+                 their pack without their bytes",
+                &self.unreadable_listed,
+            ),
+            (
+                "kbf_pack_unreadable_rows_dropped_total",
+                "Index rows of blobs marked unreadable that an upload of them dropped, so the \
+                 upload packs them again",
+                &self.unreadable_rows_dropped,
             ),
             (
                 "kbf_pack_uploaded_directories_total",
