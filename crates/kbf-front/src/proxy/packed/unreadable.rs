@@ -59,7 +59,11 @@ impl Packs {
     /// `absent`, the digests among `asked` the index has no row for, with every digest of
     /// `asked` marked unreadable added, in the order asked.
     pub(super) fn with_unreadable(&self, asked: &[Digest], absent: Vec<Digest>) -> Vec<Digest> {
-        let marked = self.unreadable.marked(asked.iter().map(to_index));
+        if self.unreadable.is_empty() {
+            return absent;
+        }
+        let blobs: Vec<BlobDigest> = asked.iter().map(to_index).collect();
+        let marked = self.unreadable.marked(&blobs);
         if marked.is_empty() {
             return absent;
         }
@@ -87,11 +91,7 @@ impl Packs {
     /// # Errors
     /// UNAVAILABLE when the index fails (the upload fails with it, its blobs still marked).
     pub(super) async fn drop_unreadable_rows(&self, digests: &[BlobDigest]) -> Result<(), Status> {
-        let marked: Vec<BlobDigest> = self
-            .unreadable
-            .marked(digests.iter().copied())
-            .into_iter()
-            .collect();
+        let marked: Vec<BlobDigest> = self.unreadable.marked(digests).into_iter().collect();
         if marked.is_empty() {
             return Ok(());
         }
@@ -198,7 +198,7 @@ impl Unreadable {
     }
 
     /// Clears the marks of `digests`; a digest not marked is passed over.
-    pub(crate) fn clear<'a>(&self, digests: impl IntoIterator<Item = &'a BlobDigest>) {
+    pub(crate) fn clear(&self, digests: &[BlobDigest]) {
         if self.is_empty() {
             return;
         }
@@ -212,17 +212,15 @@ impl Unreadable {
     }
 
     /// The digests among `digests` that are marked.
-    pub(crate) fn marked(
-        &self,
-        digests: impl IntoIterator<Item = BlobDigest>,
-    ) -> BTreeSet<BlobDigest> {
+    pub(crate) fn marked(&self, digests: &[BlobDigest]) -> BTreeSet<BlobDigest> {
         if self.is_empty() {
             return BTreeSet::new();
         }
         let marks = self.lock();
         digests
-            .into_iter()
-            .filter(|digest| marks.by_digest.contains_key(digest))
+            .iter()
+            .filter(|digest| marks.by_digest.contains_key(*digest))
+            .copied()
             .collect()
     }
 
@@ -231,7 +229,8 @@ impl Unreadable {
         self.count.load(Ordering::Relaxed)
     }
 
-    fn is_empty(&self) -> bool {
+    /// Whether no blob is marked, read without the lock.
+    pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
@@ -258,17 +257,17 @@ mod tests {
     fn a_mark_holds_until_cleared() {
         let marks = Unreadable::default();
         marks.clear(&[digest(1)]);
-        assert!(marks.marked([digest(1)]).is_empty());
+        assert!(marks.marked(&[digest(1)]).is_empty());
 
         assert!(marks.mark(digest(1)));
         assert!(!marks.mark(digest(1)), "marked twice");
         assert!(marks.mark(digest(2)));
         let asked = [digest(1), digest(2), digest(3)];
-        assert_eq!(marks.marked(asked), BTreeSet::from([digest(1), digest(2)]));
+        assert_eq!(marks.marked(&asked), BTreeSet::from([digest(1), digest(2)]));
         assert_eq!(marks.len(), 2);
 
         marks.clear(&[digest(1), digest(3)]);
-        assert_eq!(marks.marked(asked), BTreeSet::from([digest(2)]));
+        assert_eq!(marks.marked(&asked), BTreeSet::from([digest(2)]));
         assert_eq!(marks.len(), 1);
     }
 
@@ -281,13 +280,13 @@ mod tests {
             assert!(marks.mark(digest(n)));
         }
         let asked = [digest(1), digest(2), digest(3)];
-        assert_eq!(marks.marked(asked), BTreeSet::from([digest(2), digest(3)]));
+        assert_eq!(marks.marked(&asked), BTreeSet::from([digest(2), digest(3)]));
         assert_eq!(marks.len(), 2);
 
         let one = Unreadable::with_cap(0);
         assert!(one.mark(digest(1)));
         assert!(one.mark(digest(2)));
-        assert_eq!(one.marked(asked), BTreeSet::from([digest(2)]));
+        assert_eq!(one.marked(&asked), BTreeSet::from([digest(2)]));
         assert_eq!(MAX_UNREADABLE, Unreadable::default().cap);
     }
 }
