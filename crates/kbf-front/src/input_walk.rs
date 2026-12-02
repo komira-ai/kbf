@@ -755,6 +755,7 @@ async fn walk_within(
             .collect();
         (absent_dirs, absent_files)
     };
+    walked.absent_dirs = absent_dirs.len();
     let absent: Vec<Digest> = absent_dirs.into_iter().chain(absent_files).collect();
     if let Some(epoch) = epoch {
         if !absent.is_empty() {

@@ -336,13 +336,16 @@ impl<M: MetaLog, O: ObjectStore> Cache<M, O> {
             memo: Mutex::new(HashMap::new()),
         });
         let answer = visit(&walk, root).await;
-        let absent = match &*answer {
-            Ok(Verdict::Held { .. }) => Vec::new(),
-            Ok(Verdict::Absent { dirs, files }) => dirs.iter().chain(files).copied().collect(),
+        let (absent, absent_dirs) = match &*answer {
+            Ok(Verdict::Held { .. }) => (Vec::new(), 0),
+            Ok(Verdict::Absent { dirs, files }) => {
+                (dirs.iter().chain(files).copied().collect(), dirs.len())
+            }
             Err(e) => return Err(e.clone()),
         };
         Ok(Walked {
             absent,
+            absent_dirs,
             dirs_read: walk.dirs_read.load(Ordering::Relaxed),
             ..Walked::default()
         })
@@ -364,6 +367,8 @@ pub(crate) struct Horizon {
 pub(crate) struct Walked {
     /// What [`Cache::missing_inputs`] returns.
     pub(crate) absent: Vec<Digest>,
+    /// How many of [`Walked::absent`] are Directories: they come first, the files after.
+    pub(crate) absent_dirs: usize,
     /// Directory blobs read from the store.
     pub(crate) dirs_read: u64,
     /// How long each of those reads took, and each failed read too (a walk over a store).

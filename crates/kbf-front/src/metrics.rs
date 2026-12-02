@@ -21,6 +21,7 @@ use kbf_meta::Command;
 mod builds;
 pub use builds::StreamCensus;
 mod execute;
+pub(crate) use execute::MissingKind;
 pub use execute::{ErrorCause, ErrorCounts, ExecuteMetrics, OpenExecute};
 mod tier;
 pub use tier::TierCounters;

@@ -93,6 +93,63 @@ impl ErrorCounts {
     }
 }
 
+/// What a blob an Execute was refused MISSING for is to the action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MissingKind {
+    /// The Action itself.
+    Action,
+    /// The Command the Action names.
+    Command,
+    /// A Directory of the input tree, its root among them.
+    Directory,
+    /// A file of the input tree.
+    File,
+}
+
+impl MissingKind {
+    /// Every kind, in the order of the exposition.
+    pub(crate) const ALL: [Self; 4] = [Self::Action, Self::Command, Self::Directory, Self::File];
+
+    /// The value of the `kind` label.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Action => "action",
+            Self::Command => "command",
+            Self::Directory => "directory",
+            Self::File => "file",
+        }
+    }
+}
+
+/// The blobs Executes were refused MISSING for: one series per [`MissingKind`], all always
+/// rendered.
+#[derive(Debug, Default)]
+pub(crate) struct MissingBlobs([Counter; 4]);
+
+impl MissingBlobs {
+    /// Counts `blobs` more of `kind`.
+    pub(crate) fn add(&self, kind: MissingKind, blobs: u64) {
+        self.0[kind as usize].add(blobs);
+    }
+
+    fn render(&self, out: &mut Families) {
+        let name = "kbf_execute_missing_blobs_total";
+        out.head(
+            name,
+            "counter",
+            "Blobs named MISSING in the refusals of Execute calls (kbf_execute_missing_inputs_total), by what each is to the action: action, command, directory, file",
+        );
+        for kind in MissingKind::ALL {
+            let _ = writeln!(
+                out.0,
+                "{name}{{kind=\"{}\"}} {}",
+                kind.label(),
+                self.0[kind as usize].get()
+            );
+        }
+    }
+}
+
 /// Everything the front measures about Execute and WaitExecution.
 #[derive(Debug)]
 pub struct ExecuteMetrics {
@@ -140,6 +197,8 @@ pub struct ExecuteMetrics {
     pub total: Histogram,
     /// The streams of `open_executions` by the build each belongs to.
     builds: Builds,
+    /// The blobs Execute calls were refused MISSING for, by what each is to the action.
+    pub(crate) missing_blobs: MissingBlobs,
 }
 
 impl Default for ExecuteMetrics {
@@ -157,6 +216,7 @@ impl Default for ExecuteMetrics {
             queued_seconds: Histogram::new(Unit::Seconds),
             total: Histogram::new(Unit::Seconds),
             builds: Builds::default(),
+            missing_blobs: MissingBlobs::default(),
         }
     }
 }
@@ -217,6 +277,7 @@ impl ExecuteMetrics {
             self.requests.get(),
         );
         self.errors.render(out);
+        self.missing_blobs.render(out);
         out.gauge(
             "kbf_execute_in_flight",
             "Execute and WaitExecution streams open",

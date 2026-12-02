@@ -296,6 +296,7 @@ fn every_family_is_printed_once_with_its_type() {
             "kbf_meta_commit_seconds histogram",
             "kbf_execute_requests_total counter",
             "kbf_execute_errors_total counter",
+            "kbf_execute_missing_blobs_total counter",
             "kbf_execute_in_flight gauge",
             "kbf_front_open_executions gauge",
             "kbf_front_open_calls gauge",
@@ -554,6 +555,46 @@ fn every_cause_is_rendered_from_the_start() {
             r#"kbf_execute_errors_total{cause="client_abort"} 0"#,
             r#"kbf_execute_errors_total{cause="dropped"} 1"#,
             r#"kbf_execute_errors_total{cause="status"} 0"#,
+        ]
+    );
+}
+
+/// Asserts that the blobs Executes were refused MISSING for are rendered one series per kind,
+/// in a fixed order, at 0 before any refusal, and that each count lands under its own kind.
+///
+/// Catches: a kind series absent until first counted, a count put under another kind, and a
+/// renamed label value.
+#[test]
+fn every_missing_kind_is_rendered_from_the_start() {
+    let metrics = ExecuteMetrics::default();
+    let mut out = Families(String::new());
+    metrics.render(&mut out);
+    assert_eq!(
+        lines(&out.0, "kbf_execute_missing_blobs_total{"),
+        [
+            r#"kbf_execute_missing_blobs_total{kind="action"} 0"#,
+            r#"kbf_execute_missing_blobs_total{kind="command"} 0"#,
+            r#"kbf_execute_missing_blobs_total{kind="directory"} 0"#,
+            r#"kbf_execute_missing_blobs_total{kind="file"} 0"#,
+        ]
+    );
+    for (kind, blobs) in [
+        (MissingKind::Action, 1),
+        (MissingKind::Command, 2),
+        (MissingKind::Directory, 3),
+        (MissingKind::File, 4),
+    ] {
+        metrics.missing_blobs.add(kind, blobs);
+    }
+    let mut out = Families(String::new());
+    metrics.render(&mut out);
+    assert_eq!(
+        lines(&out.0, "kbf_execute_missing_blobs_total{"),
+        [
+            r#"kbf_execute_missing_blobs_total{kind="action"} 1"#,
+            r#"kbf_execute_missing_blobs_total{kind="command"} 2"#,
+            r#"kbf_execute_missing_blobs_total{kind="directory"} 3"#,
+            r#"kbf_execute_missing_blobs_total{kind="file"} 4"#,
         ]
     );
 }

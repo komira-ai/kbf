@@ -26,6 +26,7 @@ use tonic::Status;
 use super::large::is_absent;
 use super::metrics::PackMetrics;
 use super::room::{Budget, DEFAULT_INFLIGHT_BYTES, Room};
+use super::unreadable::Unreadable;
 use super::uploaded::maybe_directories;
 use super::verifying::VerifyingKeys;
 use crate::cache::is_empty_blob;
@@ -243,6 +244,9 @@ pub struct Packs {
     /// When a pack a read found absent is taken for lost: shared by the reader of the blobs,
     /// the reads of large blobs, an action tree's check and a job's report of an absent object.
     pub(super) loss: Arc<LossGuard>,
+    /// The blobs a read found the pack of without their bytes, which FindMissingBlobs lists
+    /// and an upload packs again (`super::unreadable`).
+    pub(super) unreadable: Arc<Unreadable>,
     /// The writer the packs are recorded under, which a large object is recorded under too.
     pub(super) writer: String,
     /// [`PackSettings::store_writes`].
@@ -321,6 +325,7 @@ impl Packs {
             verifying: Arc::default(),
             clock: Arc::new(SystemTime::now),
             loss,
+            unreadable: Arc::default(),
             writer,
             store_writes: settings.store_writes,
             known: Arc::default(),
@@ -414,6 +419,7 @@ impl Packs {
     /// Appends the pack families to `out` in the Prometheus text format.
     pub fn render_metrics(&self, out: &mut String) {
         self.metrics.render(out);
+        self.render_unreadable(out);
         self.metrics.l2.render(out);
         if let Some(warm) = &self.sidecar_warm {
             warm.render(out);
@@ -491,9 +497,10 @@ impl Packs {
         retry.run("the create-only check", retried, attempt).await
     }
 
-    /// The digests among `asked` that the index has no row for, in the order asked. The empty
-    /// blob is never among them and is not asked of the index: it has no bytes to pack, and a
-    /// client may rely on every store holding it without ever uploading it (Buck2 does not).
+    /// The digests among `asked` that the index has no row for, or that a read found the pack
+    /// of without their bytes (`super::unreadable`), in the order asked. The empty blob is never
+    /// among them and is not asked of the index: it has no bytes to pack, and a client may rely
+    /// on every store holding it without ever uploading it (Buck2 does not).
     ///
     /// # Errors
     /// UNAVAILABLE when the index fails.
@@ -507,6 +514,7 @@ impl Packs {
             absent.extend(lacking.map_err(index_failed)?.iter().map(from_index));
         }
         self.metrics.asked.add(asked.len() as u64);
+        let absent = self.with_unreadable(asked, absent);
         self.metrics.found.add((asked.len() - absent.len()) as u64);
         Ok(absent)
     }
@@ -614,7 +622,8 @@ impl Packs {
     /// blob the index records absent from its pack, or other bytes than its digest, and how
     /// many forgets and drops of rows those ended in have returned ([`LossGuard::found`]): each
     /// loss is counted before its pack is forgotten or its location dropped, and again once that
-    /// has returned, and this process removes a row of the index no other way. A walk of an input
+    /// has returned, and this process removes a row of the index no other way (an upload of a
+    /// blob marked unreadable counts its drop of the row so too). A walk of an input
     /// tree remembers what it found held only while this stays the same
     /// (`crate::input_walk::Blobs::epoch`). A row another process removes does not move it.
     pub(crate) fn losses(&self) -> u64 {
@@ -642,7 +651,9 @@ impl Packs {
     }
 
     /// As [`Packs::put`], for blobs whose bytes are already counted in `room`, which is
-    /// given back when this returns.
+    /// given back when this returns. A blob marked unreadable has its row dropped first, so it
+    /// is packed again and the row names the new pack (`super::unreadable`); once the blobs are
+    /// stored, their marks are cleared.
     ///
     /// # Errors
     /// As [`Packs::put`], but for RESOURCE_EXHAUSTED.
@@ -652,6 +663,8 @@ impl Packs {
         room: Room,
     ) -> Result<(), Status> {
         let directories = maybe_directories(&blobs);
+        let digests: Vec<BlobDigest> = blobs.iter().map(|(digest, _)| to_index(digest)).collect();
+        self.drop_unreadable_rows(&digests).await?;
         let blobs = blobs
             .into_iter()
             .map(|(digest, bytes)| Blob {
@@ -662,6 +675,7 @@ impl Packs {
         let packed = self.store.pack(blobs).await;
         drop(room);
         self.stored(packed)?;
+        self.unreadable.clear(&digests);
         self.learn_uploaded(directories);
         Ok(())
     }
@@ -790,22 +804,27 @@ impl Packs {
             Fetch::Found(bytes) => {
                 self.metrics.reads.add(1);
                 self.metrics.read_bytes.add(bytes.len() as u64);
+                self.unreadable.clear(&[to_index(digest)]);
                 Ok(Some(bytes))
             }
             Fetch::Missing => {
                 self.metrics.fallbacks.add(1);
+                self.unreadable.clear(&[to_index(digest)]);
                 tracing::debug!(%digest, "not in a pack: asking the storage nodes");
                 Ok(None)
             }
             Fetch::Lost { forgotten } => {
                 // When the reader's guard confirmed the loss and the index forgot the pack, the
                 // index no longer has a row for the digest: FindMissingBlobs lists it, so a
-                // client uploads it again.
+                // client uploads it again. Until then the row stays, and the blob is marked
+                // unreadable so that FindMissingBlobs lists it all the same.
                 self.metrics.lost.add(1);
                 self.metrics.lost_forgotten.add(u64::from(forgotten));
+                let marked = self.lost(digest, forgotten);
                 tracing::warn!(
                     %digest,
                     forgotten,
+                    marked,
                     "the index has the blob and its pack does not: asking the storage nodes"
                 );
                 Ok(None)
