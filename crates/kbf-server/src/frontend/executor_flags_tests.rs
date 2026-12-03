@@ -818,20 +818,22 @@ fn each_retired_flag_given_warns_once_naming_itself() {
 const BUNDLE: &str =
     "kbf-task@sha256:9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a";
 
-/// Asserts the default of `--executor-input-tree`: with no flag, with or without a put
-/// directory, the config's tree is `InputTree::Manifests`. Catches: a default that turns the
-/// tree list on.
+/// Asserts the default of `--executor-input-tree`: a frontend with no setting, with or without
+/// a put directory, has the config's tree `InputTree::Provider`, so its jobs read their inputs
+/// from tierstore's mount provider. Catches: a frontend left on the default whose jobs read
+/// their inputs through trees named by a manifest digest, which tierstore is to stop serving.
 #[test]
-fn input_tree_defaults_to_manifests() {
+fn input_tree_defaults_to_the_provider() {
     for flags in [js_with(&[]), js_with(&PUT_DIR)] {
         let config = flags.expect("flags").executor.js.expect("js-agent").config;
-        assert_eq!(config.input_tree, InputTree::Manifests);
+        assert_eq!(config.input_tree, InputTree::Provider);
     }
 }
 
-/// Asserts that `--executor-input-tree provider` with a put directory becomes
-/// `InputTree::Provider` in the executor's config, and `manifests` named outright is the
-/// default. Catches: the flag parsed and then dropped before the executor's config.
+/// Asserts that each value of `--executor-input-tree` with a put directory becomes its form in
+/// the executor's config: `provider` named outright is the default, and `manifests` named
+/// outright is still `InputTree::Manifests`. Catches: the flag parsed and then dropped before
+/// the executor's config, which would take a frontend that names `manifests` to the provider.
 #[test]
 fn input_tree_provider_becomes_the_config() {
     for (mode, want) in [

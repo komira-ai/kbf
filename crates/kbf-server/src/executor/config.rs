@@ -38,14 +38,15 @@ pub const FINISHED_RETENTION: Duration = Duration::from_secs(600);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InputTree {
     /// The action tree written as tierstore tree manifests, the job's layer the host directory
-    /// `<mp>/trees/<digest>` that tierstore's file system serves. The default.
-    #[default]
+    /// `<mp>/trees/<digest>` that tierstore's file system serves. Only when named
+    /// (`--executor-input-tree manifests`), or for an action the miss path gives it.
     Manifests,
     /// The action tree written as one tierstore tree list, the job's layer tierstore's
     /// mount provider with the list's key: the host's agent asks the provider for the tree
-    /// as soon as the job is placed, and its files are fetched while the sandbox is made. A Mac
-    /// job's tree is always this, whatever `--executor-input-tree` says, so a frontend with Macs
-    /// publishes its base listed.
+    /// as soon as the job is placed, and its files are fetched while the sandbox is made. The
+    /// default. A Mac job's tree is always this, whatever `--executor-input-tree` says, so a
+    /// frontend with Macs publishes its base listed.
+    #[default]
     Provider,
 }
 
@@ -171,7 +172,7 @@ impl Config {
             object_bytes_per_entry: 1024,
             key_ceiling: KEY_LIMIT,
             task_out: None,
-            input_tree: InputTree::Manifests,
+            input_tree: InputTree::Provider,
             live: LIVE,
             no_caller_grace: NO_CALLER_GRACE,
             finished_retention: FINISHED_RETENTION,

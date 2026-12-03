@@ -14,11 +14,11 @@
 //! [`SizeClass::history_key`]), and empty for an action with none and for a whole-host job.
 //!
 //! A Linux run commits into a put directory (`--task-out-root`, [`Config::task_out`]) and is a
-//! job ([`put_dir_spec`]): no image, its root the action tree as its one layer (the host
-//! directory of its manifests, or with `--executor-input-tree provider` tierstore's mount
-//! provider naming its tree list, [`provider_layer`]; an action a host refused the tree list of
-//! as not mountable is taken to the host directory, [`Ingest::input_tree`]), the task tool of the base tree as its
-//! program, the put directory mounted read-write at `/out`, no network, no files and no secret.
+//! job ([`put_dir_spec`]): no image, its root the action tree as its one layer (tierstore's
+//! mount provider naming its tree list, [`provider_layer`], the default; or with
+//! `--executor-input-tree manifests` the host directory of its manifests; an action a host
+//! refused the tree list of as not mountable is taken to the host directory,
+//! [`Ingest::input_tree`]), the task tool of the base tree as its program, the put directory mounted read-write at `/out`, no network, no files and no secret.
 //! It names no CPU, memory or disk, so the job service books it what the history of its size
 //! class says, or, for an action whose platform asks for a whole machine
 //! (`kbf-lease=whole_machine`), it needs the whole host and nothing beside it ([`Booking`]); it

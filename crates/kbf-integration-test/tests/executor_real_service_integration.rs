@@ -236,7 +236,9 @@ impl Rig {
         // The put directories are under the node's own mount point, a root of its agent.
         let put = node.mount_point.join("put");
         cfg.task_out = Some(PutDirRoots::new(&put.display().to_string()).expect("roots"));
-        // The action tree every run's layer names: a directory under the agent's trees root.
+        // The action tree every run's layer names, in the manifest form: a directory under the
+        // agent's trees root.
+        cfg.input_tree = InputTree::Manifests;
         std::fs::create_dir_all(node.mount_point.join("trees").join(TREE)).expect("the tree");
         // The job's wall limit is the action's timeout: no margin is added.
         cfg.run_margin = Duration::ZERO;

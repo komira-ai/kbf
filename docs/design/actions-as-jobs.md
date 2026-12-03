@@ -497,7 +497,7 @@ resubmits it as today's job (section 6). kbf uses none of js TI's tree inputs (`
 
 ### 4.7 The tree list: the job's tree from tierstore's mount provider
 
-[code] With `--executor-input-tree provider` (default `manifests`, today's tree of 4.1), the executor writes the action
+[code] With `--executor-input-tree provider` (the default; `manifests` is the tree of 4.1), the executor writes the action
 tree as **one object** instead of a manifest per directory, and the job's one layer names tierstore's mount provider
 instead of a host directory (jobscheduler's `docs/design/mount-providers.md`, komira-ai/jobscheduler#896):
 
@@ -537,7 +537,8 @@ instead of a host directory (jobscheduler's `docs/design/mount-providers.md`, ko
   `kbf_executor_list_refused_total{step}` counts the steps.
 - **macOS** always takes the tree list, as a read-only provider mount (section 14), whatever the flag says: a Mac has no manifests to fall back to, so the miss path's second step runs the same list again.
 
-The flag selects the path per frontend; the manifests' path is removed once the tree list is the default on the farm.
+The flag selects the path per frontend, and `provider` is its default; the manifests' path is to be removed with tierstore's
+retirement of trees named by a manifest digest (komira-ai/tierstore#493).
 
 ## 5. Outputs
 

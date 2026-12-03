@@ -82,8 +82,8 @@ executor-failed-stderr-log-bytes = 512
 # Retired: no longer read, every Execute is a job of the job service
 # (not in --help)
 # executor-hosts = "WORKERS"
-# What a Linux put-directory job's root is read from. `manifests`, the default: the action tree's manifests, the job's layer `<mp>/trees/<digest>`. `provider`: one tree list of the tree, the job's layer tierstore's mount provider, which fetches the tree's files while the job's sandbox is made. `provider` needs `--task-out-mode put-dir`. A Mac job's tree is always its tree list, from tierstore's mount provider. Used only with `--executor js-agent`
-executor-input-tree = "manifests"
+# What a Linux put-directory job's root is read from. `provider`, the default: one tree list of the tree, the job's layer tierstore's mount provider, which fetches the tree's files while the job's sandbox is made. `manifests`, to be removed: the action tree's manifests, the job's layer `<mp>/trees/<digest>`. Read only with `--task-out-mode put-dir`. A Mac job's tree is always its tree list, from tierstore's mount provider. Used only with `--executor js-agent`
+executor-input-tree = "provider"
 # Removed with the executor's presigned path. Any value is refused at start
 # (not in --help)
 # executor-insecure-argv-secrets = "VALUE"

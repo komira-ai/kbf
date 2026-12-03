@@ -239,16 +239,18 @@ const BUNDLE: &str =
     "kbf-task@sha256:9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a";
 
 /// Asserts the default of `--executor-input-tree`: `Config::new` and `InputTree::default()` are
-/// `Manifests`, and the default config is valid with or without roots. Catches: a default
-/// that turns the tree list on for every frontend that never asked for it.
+/// `Provider`, and the default config is valid with or without roots. Catches: a frontend with
+/// no setting whose jobs read their inputs through trees named by a manifest digest, which
+/// tierstore is to stop serving.
 #[test]
-fn the_default_input_tree_is_manifests() {
-    assert_eq!(base().input_tree, InputTree::Manifests);
-    assert_eq!(InputTree::default(), InputTree::Manifests);
+fn the_default_input_tree_is_the_provider() {
+    assert_eq!(base().input_tree, InputTree::Provider);
+    assert_eq!(InputTree::default(), InputTree::Provider);
+    assert_eq!(base().validate(), Ok(()));
     let put_dir = Config {
         task_out: Some(PutDirRoots::new("/mnt/ts/put").expect("roots")),
         ..base()
     };
-    assert_eq!(put_dir.input_tree, InputTree::Manifests);
+    assert_eq!(put_dir.input_tree, InputTree::Provider);
     assert_eq!(put_dir.validate(), Ok(()));
 }

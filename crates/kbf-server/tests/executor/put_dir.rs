@@ -10,15 +10,16 @@ use kbf_server::executor::{InputTree, TASK_IN_TREE};
 
 use crate::rig::{HOST, Rig, TREE};
 
-/// Asserts the job the service receives for a put-directory run, over the client and the fake
-/// service: no image; one layer, the action tree under the trees beside the put root; the base
+/// Asserts the job the service receives for a put-directory run in the manifest form
+/// (`--executor-input-tree manifests`), over the client and the fake service: no image; one
+/// layer, the action tree under the trees beside the put root; the base
 /// tree's task tool run with `--tree --stage-and-commit --out-dir /out`; the run's directory
 /// mounted read-write, `no_exec` and private at `/out`; no network, no file, no host port, and
 /// no url, grant or token anywhere in it. Then, once the job ends
 /// clean, the frontend is asked to read exactly that directory, and the caller gets the result.
 #[tokio::test]
 async fn a_put_dir_run_is_submitted_as_the_tree_and_its_dir_and_read_back() {
-    let rig = Rig::start(&[HOST], |_| {}).await;
+    let rig = Rig::start(&[HOST], |cfg| cfg.input_tree = InputTree::Manifests).await;
     let mut caller = rig.submit(5);
     let jobs = rig.until_jobs(5, 1).await;
     assert_eq!(jobs.len(), 1);
@@ -117,6 +118,41 @@ async fn a_provider_run_is_submitted_as_tierstores_provider_naming_the_tree_list
     assert_eq!(spec.image, "");
     assert_eq!(spec.command, TASK_IN_TREE);
     assert_eq!(spec.network(), NetworkLevel::None);
+
+    rig.host_finishes(job.id(), HOST, 0);
+    match caller.done().await {
+        Finished::Ran(result) => assert_eq!(result.exit_code, 0),
+        other => panic!("did not run: {other:?}"),
+    }
+}
+
+/// Asserts that a frontend with no `--executor-input-tree` setting submits its put-directory
+/// run through tierstore's mount provider: the mint is asked for the provider's form and the
+/// job's one layer is `{provider: "tierstore", ref: <key>}`, with no host path under the trees
+/// of a manifest digest. Catches: a frontend left on the default whose jobs read their inputs
+/// through trees named by a manifest digest, which tierstore is to stop serving.
+#[tokio::test]
+async fn a_frontend_with_no_input_tree_setting_submits_through_the_provider() {
+    let key = format!("cas/l/{}", "cd".repeat(32));
+    let rig = Rig::start(&[HOST], |_| {}).await;
+    *rig.inputs.tree.lock().expect("tree") = Ok(key.clone());
+    let mut caller = rig.submit(6);
+    let jobs = rig.until_jobs(6, 1).await;
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(
+        job.spec.layers,
+        vec![Layer {
+            source: Some(layer::Source::Provider(ProviderSource {
+                provider: "tierstore".to_owned(),
+                r#ref: key,
+            })),
+        }]
+    );
+    assert_eq!(
+        *rig.ingest.forms.lock().expect("forms"),
+        vec![InputTree::Provider]
+    );
 
     rig.host_finishes(job.id(), HOST, 0);
     match caller.done().await {
