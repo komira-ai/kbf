@@ -164,7 +164,11 @@ async fn an_open_operations_row_names_its_attempts_tree_list_and_none_for_manife
     assert!(matches!(rig.until_done(&caller).await, Finished::Ran(_)));
     assert_eq!(rig.rows("reader").named_lists(), Ok(Default::default()));
 
-    let manifests = Rig::stored().await;
+    let stored = Setup {
+        store: true,
+        record: false,
+    };
+    let manifests = Rig::build(stored, |cfg| cfg.input_tree = InputTree::Manifests).await;
     let caller = manifests.submit(2);
     manifests.submitted(&caller, 0).await;
     let row = manifests

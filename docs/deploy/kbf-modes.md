@@ -336,13 +336,15 @@ network line for it: nothing is made, so nothing is unusual.
 of `/run/js-files` and `/scratch` no longer exist for a job. Its confinement code (`crates/kbf-task/src/sandbox.rs`) is
 reached only by `kbf-task --probe-confinement`, which prints `probe sandbox:`.
 
-`--executor-input-tree` says what a Linux put-directory job's root is read from: `manifests`, the
-default, writes the action tree as tierstore manifests and gives the job the host directory
-`<mp>/trees/<digest>`; `provider` writes it as one tierstore tree list (`cas/l/<sha256>`) and gives
-the job tierstore's mount provider, which the host's agent asks for the tree as soon as the job is
-assigned (docs/design/actions-as-jobs.md, 4.7). `provider` needs `--task-out-mode put-dir` and a pool
-whose hosts serve the provider (`--mount-provider tierstore=<socket>` on their agents); a job no host
-can serve is refused by the job service and the farm sees an infrastructure failure. A job whose
+`--executor-input-tree` says what a Linux put-directory job's root is read from: `provider`, the
+default, writes the action tree as one tierstore tree list (`cas/l/<sha256>`) and gives the job
+tierstore's mount provider, which the host's agent asks for the tree as soon as the job is assigned
+(docs/design/actions-as-jobs.md, 4.7); `manifests` writes it as tierstore manifests and gives the job
+the host directory `<mp>/trees/<digest>`. `manifests` is to be removed: tierstore is to stop serving
+trees named by a manifest digest (komira-ai/tierstore#493), so a frontend that names it would then
+fail to read its jobs' inputs. Either form is read only with `--task-out-mode put-dir`; `provider`
+needs a pool whose hosts serve the provider (`--mount-provider tierstore=<socket>` on their
+agents); a job no host can serve is refused by the job service and the farm sees an infrastructure failure. A job whose
 tree list a host's tierstore refuses as not mountable (`tree list not supported: ...`, the list has no
 readable L2 sidecar) is not failed for it: the frontend writes that action's list again with its sidecar,
 and if the host refuses that too, gives the action's jobs its tree as manifests (`manifests` form, no
@@ -700,7 +702,7 @@ sweep), `..._sweeps_total`, `..._sweep_errors_total` (sweeps the listing, the pa
 read of the operations' rows stopped) and the gauge `kbf_cas_b_janitor_apply`.
 
 **The collector of tree lists** (off by default, and a dry run until told to delete; the
-`[executor]` table of `kbf.toml`). In the provider form (`--executor-input-tree provider`) and for
+`[executor]` table of `kbf.toml`). In the provider form (`--executor-input-tree provider`, the default) and for
 every Mac job, each action's tree is one tree list `cas/l/<id>` with its L2 sidecar `cas/l2/<id>`;
 lists do not dedup across trees as manifests do, so every start adds one
 (docs/design/one-file-action-tree.md, 4.8). With `--executor-list-sweep-key-file` and

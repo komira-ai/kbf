@@ -354,10 +354,11 @@ async fn a_mac_job_asks_for_the_tree_list_whatever_the_config_says() {
     }
 }
 
-/// Asserts that a Linux put-directory job on the manifests asks the mint for
-/// `InputTree::Manifests`. Catches: a default that asks for the tree list.
+/// Asserts that a Linux put-directory job of a frontend that names `manifests` asks the mint for
+/// `InputTree::Manifests`. Catches: a frontend that names the manifest form and has its mint
+/// asked for the provider's form.
 #[tokio::test(start_paused = true)]
-async fn a_linux_put_dir_job_asks_for_manifests_by_default() {
+async fn a_linux_put_dir_job_on_manifests_asks_for_manifests() {
     let (job, asked) = prepared_as(Case::new(Some(Arc::new(Treed::linux())), SHARE)).await;
     job.expect("prepared");
     assert_eq!(asked, [InputTree::Manifests]);

@@ -24,10 +24,10 @@
 //! one given logs one warning at start ([`ExecutorFlags::warn_retired`]), so a `kbf.toml` or a
 //! unit written before the removal still starts.
 //!
-//! `--executor-input-tree` chooses what a Linux put-directory job's root is read from: the
-//! action tree's manifests under tierstore's trees (`manifests`, the default), or one tierstore
-//! tree list that tierstore's mount provider makes the tree from (`provider`,
-//! [`crate::executor::InputTree`]).
+//! `--executor-input-tree` chooses what a Linux put-directory job's root is read from: one
+//! tierstore tree list that tierstore's mount provider makes the tree from (`provider`, the
+//! default), or the action tree's manifests under tierstore's trees (`manifests`, only when
+//! named; [`crate::executor::InputTree`]).
 //!
 //! The executor speaks to a job service only. The flags of the lease server it once leased
 //! hosts from (`--executor-lease-url`, `--executor-lease-token-file`,
@@ -445,14 +445,14 @@ pub(super) fn args() -> Vec<Arg> {
             .long("executor-input-tree")
             .value_name("MODE")
             .value_parser(["manifests", "provider"])
-            .default_value("manifests")
+            .default_value("provider")
             .help(
-                "What a Linux put-directory job's root is read from. `manifests`, the default: \
-                 the action tree's manifests, the job's layer `<mp>/trees/<digest>`. \
-                 `provider`: one tree list of the tree, the job's layer tierstore's mount \
-                 provider, which fetches the tree's files while the job's sandbox is made. \
-                 `provider` needs `--task-out-mode put-dir`. A Mac job's tree is always \
-                 its tree list, from tierstore's mount provider. Used only with `--executor js-agent`",
+                "What a Linux put-directory job's root is read from. `provider`, the default: \
+                 one tree list of the tree, the job's layer tierstore's mount provider, which \
+                 fetches the tree's files while the job's sandbox is made. `manifests`, to be \
+                 removed: the action tree's manifests, the job's layer `<mp>/trees/<digest>`. \
+                 Read only with `--task-out-mode put-dir`. A Mac job's tree is always its tree \
+                 list, from tierstore's mount provider. Used only with `--executor js-agent`",
             ),
         number(
             LIVE,
@@ -676,8 +676,8 @@ fn js_agent_flags(m: &ArgMatches) -> Result<JsAgentFlags, String> {
     config.poll = Duration::from_millis(count(POLL));
     config.prepare_limit = secs(PREPARE_LIMIT);
     config.input_tree = match m.get_one::<String>(INPUT_TREE).map(String::as_str) {
-        Some("provider") => InputTree::Provider,
-        _ => InputTree::Manifests,
+        Some("manifests") => InputTree::Manifests,
+        _ => InputTree::Provider,
     };
     config.live = secs(LIVE);
     config.no_caller_grace = secs(NO_CALLER_GRACE);

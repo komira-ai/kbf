@@ -11,8 +11,8 @@ use tonic::Code;
 
 use super::*;
 use crate::executor::rows::{OpRow, op_key};
-use crate::executor::tests::{Rig, digest_of};
-use crate::executor::{OperationId, stored_name};
+use crate::executor::tests::{Rig, Setup, digest_of};
+use crate::executor::{InputTree, OperationId, stored_name};
 
 fn ran(exit_code: i32) -> Finished {
     Finished::Ran(Box::new(ActionResult {
@@ -52,10 +52,15 @@ fn exit_code(finished: &Finished) -> i32 {
 }
 
 /// The row of an operation is there from before its submit to its finish, naming its job and
-/// owner, and its write is timed as the `row` step; its answer and action are there after.
+/// owner (and no tree list: the frontend writes the manifest form), and its write is timed as
+/// the `row` step; its answer and action are there after.
 #[tokio::test(start_paused = true)]
 async fn an_operation_keeps_its_row_from_before_its_submit_until_it_finishes() {
-    let rig = Rig::stored().await;
+    let stored = Setup {
+        store: true,
+        record: false,
+    };
+    let rig = Rig::build(stored, |cfg| cfg.input_tree = InputTree::Manifests).await;
     let reader = rig.rows("reader");
     let caller = rig.submit(1);
     let job = rig.submitted(&caller, 0).await;

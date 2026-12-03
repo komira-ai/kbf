@@ -176,6 +176,9 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
         format!("--executor-kbf-image={KBF_IMAGE}"),
         "--executor-base-tree=/nowhere/base-tree".to_owned(),
         "--executor-base-tree-url=".to_owned(),
+        // The manifest form: the base below is published unlisted, and the job's layer is a
+        // host directory of the trees.
+        "--executor-input-tree=manifests".to_owned(),
     ];
     let matches = frontend::command()
         .try_get_matches_from(argv)

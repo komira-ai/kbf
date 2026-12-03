@@ -22,7 +22,8 @@ not stored yet. This page keeps the order and asks what each step costs:
   - **The file exists already.** It is tierstore's tree list v2 (`TSTREE`), one object at
     `cas/l/<sha256>`. kbf writes it for every Mac job, and for Linux jobs under
     `--executor-input-tree provider`. tierstore serves it in place, by binary search, with no parse
-    per entry. Linux jobs still use the default, `manifests`.
+    per entry. Linux jobs still use the default, `manifests`. (Since then `provider` is the
+    default, and `manifests` is to be removed with komira-ai/tierstore#493.)
   - **The Linux hosts can already take it.** The farm's six Linux build nodes run the tierstore and
     js-agent releases the provider needs, and their tierstore and agent have the mount provider
     configured. What is left is a check of each agent's capability and the frontend's flag
