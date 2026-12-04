@@ -129,8 +129,7 @@ async fn released(rig: &Rig, names: &[String], round: u32) {
 /// client sends CancelOperation when its connection is cut), and a retried Execute that starts
 /// a second job of an action whose first still runs: four actions are each cut and executed
 /// again fifty times; after every poll and every second each action's jobs hold at most one
-/// slot; a retry inside
-/// the grace joins the running operation; each operation abandoned past the grace, the last one
+/// slot; a retry inside the grace joins the running operation; each operation abandoned past the grace, the last one
 /// among them, has released its slot and is answered `CANCELLED` once the grace has passed. The
 /// stand-in holds exactly one job per operation the executor opened.
 #[tokio::test(start_paused = true)]
