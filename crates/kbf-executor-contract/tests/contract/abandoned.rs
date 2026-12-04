@@ -4,13 +4,14 @@
 //! Four actions are each executed, cut and executed again fifty times, as a CI step whose
 //! connection to the frontend is cut, and which is retried, does. A client is cut by dropping
 //! its ticket, as the REAPI layer does when an Execute's stream ends without a
-//! CancelOperation. Most retries come back a minute after the cut, inside the executor's grace
+//! CancelOperation. Most retries come back twenty seconds after the cut, inside the executor's grace
 //! for an operation with no client (`--executor-no-caller-grace-secs`, 600 s by default); every
 //! tenth comes back eleven minutes after it, past the grace. The stand-in's hosts take every job
 //! and keep it running, and stop a job when the job service asks them to.
 //!
-//! After every poll the test counts the slots each action's jobs hold at the stand-in (placed,
-//! starting or running): at most one. Before each late retry, and at the end, the slot of the
+//! After every poll while a client watches, and after every second between a cut and its retry,
+//! the test counts the slots each action's jobs hold at the stand-in (placed, starting or
+//! running): at most one. Before each late retry, and at the end, the slot of the
 //! abandoned operation must have been released and the operation answered `CANCELLED`.
 
 use std::collections::BTreeMap;
@@ -34,15 +35,19 @@ const LATE_EVERY: u32 = 10;
 const WATCHED: Duration = Duration::from_secs(5);
 
 /// How long after the cut a retry inside the grace comes back.
-const SOON: Duration = Duration::from_secs(60);
+const SOON: Duration = Duration::from_secs(20);
+
+/// The step of the clock between a cut and its retry, as the executor's own tests of the grace
+/// pass it: a second, four polls.
+const SECOND: Duration = Duration::from_secs(1);
 
 /// How long after the cut a retry past the grace comes back: the grace and a minute more.
 const LATE: Duration = Duration::from_secs(660);
 
-/// The polls of `span` at the executor's poll.
-fn polls_of(rig: &Rig, span: Duration) -> u32 {
-    let polls = span.as_nanos() / rig.cfg.poll.as_nanos();
-    u32::try_from(polls).expect("a span of a few minutes")
+/// The steps of `step` in `span`.
+fn steps_of(span: Duration, step: Duration) -> u32 {
+    let steps = span.as_nanos() / step.as_nanos();
+    u32::try_from(steps).expect("a span of a few minutes")
 }
 
 /// How many slots of the stand-in's hosts each action's jobs hold.
@@ -59,25 +64,25 @@ fn slots(rig: &Rig) -> BTreeMap<u8, usize> {
         .collect()
 }
 
-/// Asserts that no action's jobs hold more than one slot, after `poll` of round `round`.
-fn at_most_one_slot_each(rig: &Rig, round: u32, poll: u32) {
+/// Asserts that no action's jobs hold more than one slot, after step `step` of round `round`.
+fn at_most_one_slot_each(rig: &Rig, round: u32, step: u32) {
     for (tag, held) in slots(rig) {
         assert!(
             held <= 1,
-            "round {round}, poll {poll}: action {tag} holds {held} slots: {:?}",
+            "round {round}, step {step}: action {tag} holds {held} slots: {:?}",
             rig.jobs_of(tag)
         );
     }
 }
 
-/// `span` passes one poll at a time, the hosts running every job until stopped, with the slots
-/// checked after each poll.
-async fn passes(rig: &Rig, span: Duration, round: u32) {
+/// `span` passes `step` at a time, the hosts running every job until stopped, with the slots
+/// checked after each step.
+async fn passes(rig: &Rig, span: Duration, step: Duration, round: u32) {
     let mut farm = runs_until_stopped("host-1");
-    for poll in 0..polls_of(rig, span) {
-        rig.poll().await;
+    for at in 0..steps_of(span, step) {
+        rig.step(step).await;
         farm(rig);
-        at_most_one_slot_each(rig, round, poll);
+        at_most_one_slot_each(rig, round, at);
     }
 }
 
@@ -123,7 +128,8 @@ async fn released(rig: &Rig, names: &[String], round: u32) {
 /// Catches a job left holding its host slot once every client of its operation is gone (no
 /// client sends CancelOperation when its connection is cut), and a retried Execute that starts
 /// a second job of an action whose first still runs: four actions are each cut and executed
-/// again fifty times; after every poll each action's jobs hold at most one slot; a retry inside
+/// again fifty times; after every poll and every second each action's jobs hold at most one
+/// slot; a retry inside
 /// the grace joins the running operation; each operation abandoned past the grace, the last one
 /// among them, has released its slot and is answered `CANCELLED` once the grace has passed. The
 /// stand-in holds exactly one job per operation the executor opened.
@@ -147,7 +153,7 @@ async fn abandoned_reruns_hold_one_slot_per_action_and_release_it() {
             );
         }
         names = callers.iter().map(|c| c.name.clone()).collect();
-        passes(&rig, WATCHED, round).await;
+        passes(&rig, WATCHED, rig.cfg.poll, round).await;
         for tag in ACTIONS {
             assert_eq!(
                 slots(&rig)[&tag],
@@ -159,10 +165,10 @@ async fn abandoned_reruns_hold_one_slot_per_action_and_release_it() {
 
         drop(callers);
         if round.is_multiple_of(LATE_EVERY) {
-            passes(&rig, LATE, round).await;
+            passes(&rig, LATE, SECOND, round).await;
             released(&rig, &names, round).await;
         } else {
-            passes(&rig, SOON, round).await;
+            passes(&rig, SOON, SECOND, round).await;
         }
     }
 

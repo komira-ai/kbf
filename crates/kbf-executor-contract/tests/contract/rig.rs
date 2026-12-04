@@ -273,8 +273,14 @@ impl Rig {
     /// One poll of the executor passes: the clocks move by the poll, and the executor's tasks
     /// and their calls to the stand-in run to rest.
     pub async fn poll(&self) {
-        tokio::time::advance(self.cfg.poll).await;
-        self.fake.advance(self.cfg.poll);
+        self.step(self.cfg.poll).await;
+    }
+
+    /// The clocks move by `by` at once, and the executor's tasks and their calls to the stand-in
+    /// run to rest: each timer due within `by` fires once, as a poll that comes late.
+    pub async fn step(&self, by: Duration) {
+        tokio::time::advance(by).await;
+        self.fake.advance(by);
         settle().await;
     }
 
