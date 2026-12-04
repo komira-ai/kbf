@@ -68,8 +68,7 @@ async fn uploaded(setup: &Setup, case: &str, more: &[&str]) -> Outcome<Uploaded>
 /// FindMissingBlobs that names every blob it named, and those blobs are uploaded again. At least
 /// one refusal must come (the action's packs cannot be read).
 async fn refused_until_uploaded(up: &Uploaded) -> Outcome {
-    let mut refusals = 0;
-    for _ in 0..ROUNDS {
+    for refusals in 0..ROUNDS {
         let named = match up.running.client.execute(&up.built.action).await? {
             Executed::Missing(named) => named,
             other => {
@@ -81,7 +80,6 @@ async fn refused_until_uploaded(up: &Uploaded) -> Outcome {
                 return up.rig.job(0).await.map(drop);
             }
         };
-        refusals += 1;
         let lacked = up.running.client.missing(&up.built.blobs).await?;
         let unnamed: Vec<&String> = named.iter().filter(|n| !lacked.contains(n)).collect();
         check(

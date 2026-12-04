@@ -53,7 +53,7 @@ fn with_no_server_named_it_runs_itself_again_under_the_pg_run_beside_it() {
     // The test binary as `pg_run`: it takes none of pg_run's flags, says so and exits 101, which
     // the driver gives as its own code.
     let program = std::env::current_exe().expect("the test binary");
-    std::os::unix::fs::symlink(&program, dir.path().join("pg_run")).expect("linked");
+    std::os::unix::fs::symlink(program, dir.path().join("pg_run")).expect("linked");
     let (code, said) = driven(&["--case=start-store-down"], dir.path());
     assert_eq!(code, 101, "{said}");
     assert_eq!(said, "kbf-blackbox: under pg_run: Ok(Some(101))\n");

@@ -1,7 +1,7 @@
-//! The cases run by the driver against the `kbf` of this build: the binary cargo builds beside
-//! the test binaries (`target/<profile>/kbf`, from `kbf-cli`, which a workspace test run builds),
-//! over a database server of the test run (`KBF_TEST_POSTGRES_URL`, as every test that needs
-//! Postgres has it). The large-object cases run once over the stand-in for SeaweedFS's
+//! The cases run by the driver against the `kbf` of this build: the binary cargo builds in the
+//! profile's directory (`target/<profile>/kbf`, from `kbf-cli`, which a workspace test run
+//! builds), over a database server of the test run (`KBF_TEST_POSTGRES_URL`, as every test
+//! that needs Postgres has it). The large-object cases run once over the stand-in for SeaweedFS's
 //! `weed server` (this crate's `kbf-blackbox-weed-stand-in`, packed as SeaweedFS's release
 //! archive is) and once over the S3 service of the driver's own process.
 //!
@@ -14,21 +14,24 @@ use std::path::{Path, PathBuf};
 use kbf_blackbox::driver::drive;
 use kbf_testkit::dir::TestDir;
 
-/// The `kbf` of this build: `target/<profile>/kbf`, two directories above this test binary
-/// (`target/<profile>/deps/cases-<hash>`).
+/// The `kbf` of this build: `target/<profile>/kbf`, the nearest `kbf` file in a directory above
+/// this test binary (which is `target/<profile>/deps/cases-<hash>` in one cargo layout and
+/// deeper under `target/<profile>/build/` in another).
 fn kbf() -> PathBuf {
     let exe = std::env::current_exe().expect("the test binary");
-    let profile = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("target/<profile>");
-    let kbf = profile.join(format!("kbf{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        kbf.exists(),
-        "no {}: build it first (`cargo build -p kbf-cli --bin kbf`; a workspace test run builds it)",
-        kbf.display()
-    );
-    kbf
+    let name = format!("kbf{}", std::env::consts::EXE_SUFFIX);
+    let found = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|kbf| kbf.is_file());
+    found.unwrap_or_else(|| {
+        panic!(
+            "no kbf in a directory above {}: build it first (`cargo build -p kbf-cli --bin kbf`; \
+             a workspace test run builds it)",
+            exe.display()
+        )
+    })
 }
 
 /// Writes SeaweedFS's release archive as the driver is given it, its `weed` the stand-in.

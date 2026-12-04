@@ -40,6 +40,6 @@ blackbox_driver = rule(
         "cases": attrs.list(attrs.string()),
         "pg_run": attrs.dep(default = "buildrules//rules/postgres:pg_run"),
         "postgres": attrs.dep(default = "buildrules//rules/postgres:prefix"),
-        "seaweedfs": attrs.dep(default = ":seaweedfs_linux_amd64"),
+        "seaweedfs": attrs.dep(default = "//crates/kbf-blackbox:seaweedfs_linux_amd64"),
     },
 )
