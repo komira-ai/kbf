@@ -1,18 +1,20 @@
 //! What a case runs the frontend over: the stand-ins of every other component, made fresh for
 //! the case. An object store behind the fault proxy, a job service with one Linux host, a
-//! database of its own on the Postgres server, the base tree of the binary's commit, and the
-//! secrets and settings file the flags name. [`Rig::start`] starts a frontend over them with the
+//! database of its own on the Postgres server brought to the binary's own schema by its
+//! `kbf boot-check` (the step a deploy runs before the frontend starts), the base tree of the
+//! binary's commit, and the secrets and settings file the flags name. [`Rig::start`] starts a frontend over them with the
 //! flags a farm gives one (an executor on the job service, the packs in the store) and waits
 //! until it is ready.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use js_proto::v1::{ExecMode, Shape};
 use kbf_job_client::fake::{FakeJobServer, Machine, TOKEN};
 
 use crate::bundle::Tree;
-use crate::fail::{Ctx as _, Outcome};
+use crate::fail::{Ctx as _, Outcome, check};
 use crate::frontend::{Frontend, Listening};
 use crate::postgres::{Database, Server};
 use crate::proxy::{Proxy, is_pack};
@@ -99,6 +101,36 @@ fn secret(path: &Path, text: &str) -> Outcome<String> {
     Ok(path.display().to_string())
 }
 
+/// Brings the database at `url` to the schema of the `kbf` at `kbf`, as a deploy does before
+/// the frontend starts: `kbf boot-check --mode=frontend` over an `installer.toml` in `dir` that
+/// names the database. A frontend refuses a database with no schema.
+///
+/// # Errors
+/// The check could not be run, or did not pass: its exit status and what it said.
+pub async fn schema(kbf: &Path, dir: &Path, url: &str) -> Outcome {
+    let config = dir.join("installer.toml");
+    // A JSON string is a TOML basic string.
+    let quoted = serde_json::to_string(url).ctx("the database URL as a string")?;
+    std::fs::write(&config, format!("database = {quoted}\n"))
+        .ctx(&format!("write {}", config.display()))?;
+    let out = tokio::process::Command::new(kbf)
+        .arg("boot-check")
+        .arg("--mode=frontend")
+        .arg(format!("--installer-config={}", config.display()))
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ctx(&format!("run {} boot-check", kbf.display()))?;
+    check(
+        out.status.success(),
+        format!(
+            "kbf boot-check ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    )
+}
+
 impl Rig {
     /// The stand-ins of the case `case` over `store`, with a base tree of `files` further files.
     ///
@@ -114,6 +146,7 @@ impl Rig {
             std::process::id()
         );
         let database = setup.postgres.database(&name)?;
+        schema(&setup.kbf, &dir, database.url()).await?;
         let proxy = Proxy::start(store.addr()).await?;
         let jobs = FakeJobServer::start().await.ctx("the job service")?;
         jobs.add_host(HOST, machine());
@@ -219,3 +252,7 @@ impl Rig {
         .await
     }
 }
+
+#[cfg(test)]
+#[path = "rig_tests.rs"]
+mod tests;

@@ -8,7 +8,7 @@ is a stand-in, or a third-party program:
 |---|---|
 | the job service | `FakeJobServer` (`kbf-job-client`'s `fake` feature), in the driver's process, with one Linux host |
 | the object store | the S3 service of `kbf-objstore`'s `testkit` in the driver's process, or SeaweedFS 4.54 (`weed server`) for the large-object cases; either behind the fault proxy (`src/proxy.rs`) |
-| the state store | a database of its own on a Postgres server, made for the case with `synchronous_commit` on |
+| the state store | a database of its own on a Postgres server, made for the case with `synchronous_commit` on and brought to the binary's own schema by its `kbf boot-check --mode=frontend`, the step a deploy runs before the frontend starts |
 | the base tree | a bundle of the binary's own commit (`kbf --version --json`), written by the driver |
 
 No two components of ours run together: the frontend is the only kbf process a case starts.
