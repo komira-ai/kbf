@@ -19,6 +19,7 @@ fn a_command_line_it_cannot_read_is_exit_2_and_help_is_exit_0() {
     let (code, said) = driven(&["--help"], dir.path());
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("--postgres-url"), "{said}");
+    assert!(!said.contains("--from-pg-run"), "{said}");
 }
 
 #[test]
@@ -30,15 +31,20 @@ fn with_no_server_named_and_no_pg_run_beside_it_says_so() {
         said,
         "kbf-blackbox: no Postgres server: give --postgres-url, or run the driver beside pg_run\n"
     );
+    // Told it runs under pg_run, it reads pg_run's variable, which nothing here sets.
+    let (code, said) = driven(&["--from-pg-run"], dir.path());
+    assert_eq!(code, 2);
+    assert!(
+        said.starts_with("kbf-blackbox: pg_run's KBF_BLACKBOX_POSTGRES_URL: "),
+        "{said}"
+    );
+    // The server is the flag's or pg_run's, never both.
     let (code, said) = driven(
-        &["--postgres-url-env=KBF_BLACKBOX_UNSET_VARIABLE"],
+        &["--from-pg-run", "--postgres-url=postgres://h/d"],
         dir.path(),
     );
     assert_eq!(code, 2);
-    assert!(
-        said.starts_with("kbf-blackbox: the variable KBF_BLACKBOX_UNSET_VARIABLE: "),
-        "{said}"
-    );
+    assert!(said.contains("cannot be used with"), "{said}");
 }
 
 #[test]

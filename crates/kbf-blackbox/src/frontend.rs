@@ -185,18 +185,24 @@ impl Frontend {
     }
 }
 
-/// Reads `from` line by line until it ends, handing each line to `put` with what was said.
+/// Reads `from` line by line until it ends, handing each line to `put` with what was said, and
+/// `None` once it has ended (or broken off).
 async fn keep(
     from: impl AsyncRead + Unpin,
     said: Arc<Mutex<Said>>,
-    put: impl Fn(&mut Said, String),
+    put: impl Fn(&mut Said, Option<String>),
 ) {
     let mut lines = BufReader::new(from).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = lines.next_line().await.ok().flatten();
+        let ended = line.is_none();
         put(
             &mut said.lock().unwrap_or_else(PoisonError::into_inner),
             line,
         );
+        if ended {
+            return;
+        }
     }
 }
 

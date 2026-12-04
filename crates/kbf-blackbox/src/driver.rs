@@ -7,7 +7,10 @@
 //! packages were put onto as its one argument, from a directory that also holds `pg_run` and a
 //! Postgres tree (`postgres`), SeaweedFS's release archive (`seaweedfs.tar.gz`) and the list of
 //! its cases (`cases`). With no Postgres server named, it runs itself again under `pg_run`, which
-//! starts a private server for the run and names it in an environment variable.
+//! starts a private server for the run. `pg_run` hands its program the server's URL only in an
+//! environment variable, the one the driver names to it ([`URL_ENV`]); the driver it runs is told
+//! so by `--from-pg-run`, and reads that variable and no other. Run by hand, the server is the
+//! `--postgres-url` flag's.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,7 +22,7 @@ use crate::fail::{Ctx as _, Fail, Outcome};
 use crate::postgres::Server;
 use crate::rig::Setup;
 
-/// The variable `pg_run` names the server in, when the driver runs itself under it.
+/// The variable the driver tells `pg_run` to name the server in, when it runs itself under it.
 const URL_ENV: &str = "KBF_BLACKBOX_POSTGRES_URL";
 
 /// What the driver's command line says.
@@ -36,11 +39,12 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub kbf: Option<PathBuf>,
     /// The Postgres server, by the URL of a database on it.
-    #[arg(long, value_name = "URL", conflicts_with = "postgres_url_env")]
+    #[arg(long, value_name = "URL", conflicts_with = "from_pg_run")]
     pub postgres_url: Option<String>,
-    /// The environment variable that holds that URL (the one `pg_run --url-env` names).
-    #[arg(long, value_name = "NAME")]
-    pub postgres_url_env: Option<String>,
+    /// Set only by the driver itself, on the command line it gives `pg_run`: the server is the
+    /// one `pg_run` started, named in [`URL_ENV`].
+    #[arg(long, hide = true)]
+    pub from_pg_run: bool,
     /// SeaweedFS's release archive; default: `seaweedfs.tar.gz` beside the driver, if it is there.
     #[arg(long, value_name = "PATH")]
     pub seaweedfs: Option<PathBuf>,
@@ -64,7 +68,7 @@ pub fn drive(args: &[String], beside: &Path, out: &mut impl Write) -> u8 {
         }
     };
     let pg_run = beside.join("pg_run");
-    let named = cli.postgres_url.is_some() || cli.postgres_url_env.is_some();
+    let named = cli.postgres_url.is_some() || cli.from_pg_run;
     if !named && pg_run.exists() {
         return under_pg_run(&pg_run, beside, args, out);
     }
@@ -102,7 +106,7 @@ fn under_pg_run(pg_run: &Path, beside: &Path, args: &[String], out: &mut impl Wr
         .arg(URL_ENV)
         .arg("--")
         .args(args.iter().take(1))
-        .arg(format!("--postgres-url-env={URL_ENV}"))
+        .arg("--from-pg-run")
         .args(args.iter().skip(1));
     let _ = out.flush();
     let status = command.status();
@@ -116,7 +120,7 @@ fn under_pg_run(pg_run: &Path, beside: &Path, args: &[String], out: &mut impl Wr
 
 /// The setup and the cases the command line asks for.
 fn plan(cli: Cli, beside: &Path) -> Outcome<(Setup, Vec<String>)> {
-    let url = postgres_url(cli.postgres_url, cli.postgres_url_env.as_deref())?;
+    let url = postgres_url(cli.postgres_url, cli.from_pg_run)?;
     let root = cli.root.unwrap_or_else(|| PathBuf::from("/"));
     let kbf = cli.kbf.unwrap_or_else(|| root.join("usr/bin/kbf"));
     let cases = chosen(cli.cases, beside)?;
@@ -143,11 +147,11 @@ fn plan(cli: Cli, beside: &Path) -> Outcome<(Setup, Vec<String>)> {
     Ok((setup, cases))
 }
 
-/// The server's URL: the flag's, or the variable's it names.
-fn postgres_url(url: Option<String>, env: Option<&str>) -> Outcome<String> {
-    let from_env = env.map(|name| std::env::var(name).ctx(&format!("the variable {name}")));
+/// The server's URL: the flag's, or, under `pg_run`, the one it handed over in [`URL_ENV`].
+fn postgres_url(url: Option<String>, from_pg_run: bool) -> Outcome<String> {
+    let handed = from_pg_run.then(|| std::env::var(URL_ENV).ctx(&format!("pg_run's {URL_ENV}")));
     url.map(Ok::<String, Fail>)
-        .or(from_env)
+        .or(handed)
         .ctx("no Postgres server: give --postgres-url, or run the driver beside pg_run")?
 }
 
