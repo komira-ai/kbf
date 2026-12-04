@@ -68,8 +68,10 @@ pub enum Fault {
     Status(u16, &'static str),
     /// The connection is closed with no answer: a store that went away mid-call, a reset.
     Reset,
-    /// `200 OK` with no bytes: the read of an object a store holds no bytes of (a store being
-    /// switched, whose new instance does not have the object open yet).
+    /// The read of an object a store holds no bytes of (a store being switched, whose new
+    /// instance does not have the object open yet): a ranged read answers `416 InvalidRange`
+    /// with `Content-Range: bytes */0`, as S3 answers a range of an empty object, and a read of
+    /// the whole object `200 OK` with no bytes.
     Empty,
     /// The request's head is sent on to the store, then the connection to the store is closed
     /// before the first byte of the body; the caller's connection is closed unanswered. What a
@@ -338,7 +340,7 @@ async fn handle(
         None => forward(shared.upstream, request).await,
         Some(Fault::Status(status, code)) => Ok(error(status, code)),
         Some(Fault::Reset) => Err(Cut),
-        Some(Fault::Empty) => Ok(answer(200, body(Empty::<Bytes>::new()))),
+        Some(Fault::Empty) => Ok(empty(ranged)),
         Some(Fault::CutBody) => {
             let (head, _) = request.into_parts();
             cut_after_head(shared.upstream, &head).await;
@@ -356,6 +358,19 @@ fn answer(status: u16, body: Body) -> http::Response<Body> {
     let mut answer = http::Response::new(body);
     *answer.status_mut() = http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::OK);
     answer
+}
+
+/// What a store that holds no bytes of an object answers a read of it, `ranged` or whole.
+fn empty(ranged: bool) -> http::Response<Body> {
+    if !ranged {
+        return answer(200, body(Empty::<Bytes>::new()));
+    }
+    let mut reply = error(416, "InvalidRange");
+    reply.headers_mut().insert(
+        http::header::CONTENT_RANGE,
+        http::HeaderValue::from_static("bytes */0"),
+    );
+    reply
 }
 
 /// An S3 error answer.

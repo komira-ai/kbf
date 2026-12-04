@@ -91,7 +91,10 @@ async fn a_rule_for_every_call_and_ranged_reads_only() {
         let empty = call(addr, "GET", "/b/cas/f/w/b/1", &[("range", "bytes=0-9")])
             .await
             .expect("answered");
-        assert_eq!((empty.status, empty.body.len()), (200, 0));
+        assert_eq!(empty.status, 416, "{}", empty.text());
+        assert!(empty.text().contains("<Code>InvalidRange</Code>"));
+        let range = empty.headers.get(http::header::CONTENT_RANGE);
+        assert_eq!(range.and_then(|v| v.to_str().ok()), Some("bytes */0"));
     }
     let whole = call(addr, "GET", "/b/cas/f/w/b/1", &[])
         .await
@@ -111,6 +114,13 @@ async fn a_rule_for_every_call_and_ranged_reads_only() {
             got: "empty",
         }
     );
+    proxy.clear();
+    // A read of the whole of an object with no bytes is 200 and nothing.
+    proxy.add(Rule::on(Some("GET"), Keys::Packs, Fault::Empty).ranged(false));
+    let whole = call(addr, "GET", "/b/cas/f/w/b/1", &[])
+        .await
+        .expect("answered");
+    assert_eq!((whole.status, whole.body.len()), (200, 0));
     proxy.clear();
     let passed = call(addr, "GET", "/b/cas/f/w/b/1", &[("range", "bytes=0-9")])
         .await

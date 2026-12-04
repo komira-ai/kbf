@@ -24,7 +24,7 @@ on how long anything took: every wait has a hang guard (`src/wait.rs`), which fa
 | K1 start | `start-store-down` | a store that answers 503 for good: exit 1 once `--pack-store-start-wait-secs` is spent, the last words naming the bound and the 503 |
 | K2 publish | `base-publish-in-flight` | a tree of 2,301 objects: exactly 16 calls in flight (the proxy holds each `HEAD` at a gate the case opens every 16), every object written, the root last |
 | K3 presence | `presence-not-found` | packs answering 404 while the index keeps their rows: each Execute refused `MISSING` is followed by a FindMissingBlobs naming those blobs, and uploading them again makes the Execute taken |
-| K3 presence | `presence-empty-read` | the same for packs whose read gives 200 and no bytes while `HEAD` still answers |
+| K3 presence | `presence-empty-read` | the same for packs the store holds no bytes of: a ranged read answers 416 InvalidRange while `HEAD` still answers |
 | K3 presence | `presence-refused` | ranged reads answering 503 for good: Execute refused UNAVAILABLE (never `MISSING`), nothing reported missing, the loss guard's first look logged; taken once the store answers |
 | K3 presence | `presence-transient` | reads with no answer: UNAVAILABLE, nothing reported missing, no look taken; one 503 after: taken with no upload |
 | K4 drain | `drain-owed-answers` | SIGTERM with a large `BatchReadBlobs`, a large ByteStream read (a client that has stopped reading) and an Execute in flight: the Execute gets its answer, the process does not exit until both reads are written to their end, then exits 0 |

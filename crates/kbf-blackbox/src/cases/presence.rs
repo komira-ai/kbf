@@ -119,9 +119,9 @@ pub(super) async fn not_found(setup: &Setup) -> Outcome {
     refused_until_uploaded(&up).await
 }
 
-/// Asserts the same as [`not_found`] when a read of the action's packs answers 200 with no bytes
-/// (a store being switched, whose new instance does not have the object open yet) while a `HEAD`
-/// of them still answers.
+/// Asserts the same as [`not_found`] when the store holds no bytes of the action's packs (a store
+/// being switched, whose new instance does not have the object open yet): a ranged read answers
+/// 416 InvalidRange, while a `HEAD` of them still answers.
 ///
 /// Catches a frontend that takes an empty read for an error of the moment rather than a blob it
 /// cannot give, or one that refuses MISSING while FindMissingBlobs says the blobs are held.
