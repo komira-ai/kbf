@@ -42,7 +42,8 @@
 //! - **File contents are never returned**: every job a call answers has them empty.
 //! - **A bearer token is required** on every call, else `UNAUTHENTICATED`. [`TOKEN`] is the
 //!   token of the service's `default` client ([`CLIENT`]); [`add_client`](FakeJobServer::add_client)
-//!   registers another. Every job a call answers names its submitter in `Job.client`, and a
+//!   registers another, and [`revoke_client`](FakeJobServer::revoke_client) refuses one from
+//!   then on. Every job a call answers names its submitter in `Job.client`, and a
 //!   client sees only its own jobs, as the service's `client` role does: `GetJob`,
 //!   `GetResult`, `GetLogs` and `CancelJob` of another client's job answer as an unknown job,
 //!   `ListJobs` lists only the caller's jobs, and `SubmitJob` of an id another client holds
@@ -319,6 +320,17 @@ impl FakeJobServer {
         let mut clients = locked(&self.shared.clients);
         clients.retain(|(known, _)| known != token);
         clients.push((token.to_owned(), name.to_owned()));
+    }
+
+    /// The service no longer accepts `token`, as when a client's credential is revoked: every
+    /// call that presents it is `UNAUTHENTICATED` and handled by no client, until
+    /// [`add_client`](Self::add_client) registers it again. The jobs it submitted are kept.
+    /// False when no client had it.
+    pub fn revoke_client(&self, token: &str) -> bool {
+        let mut clients = locked(&self.shared.clients);
+        let before = clients.len();
+        clients.retain(|(known, _)| known != token);
+        clients.len() != before
     }
 
     /// Adds a host, which jobs can be placed on and which admits the jobs it fits.

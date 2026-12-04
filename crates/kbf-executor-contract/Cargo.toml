@@ -1,0 +1,32 @@
+[package]
+name = "kbf-executor-contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The black-box contract of kbf-server's executor against the job service: the real
+# `Executor`, through the interface the REAPI layer calls (`kbf_front::Dispatch`), and a
+# stand-in job service on loopback (`kbf_job_client::fake`). The tests are the crate; the
+# library is empty. Not a dependency of any binary. Its tests run on the build farm as the
+# farm lane's `//crates/kbf-executor-contract:test` (docs/farm.md) and in ci.yml.
+[dev-dependencies]
+js-proto.workspace = true
+kbf-front.workspace = true
+# The stand-in job service: the service's rules on a loopback port, its states moved by the
+# test as the farm's hosts would move them.
+kbf-job-client = { workspace = true, features = ["fake"] }
+kbf-proto.workspace = true
+kbf-server.workspace = true
+kbf-types.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
+tonic.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.buildrules]
+# Policy only: `actions = { name = ["lint", "test"] }`, `default-action`, `[package.metadata.buildrules.lint]`.
+# Absent keys inherit [workspace.metadata.buildrules]. See docs/contract.md.
