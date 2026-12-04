@@ -21,8 +21,9 @@ const CLIENT: &str = "kbf-job-client";
 
 /// The crates that may depend on the client (with its fake as a dev-dependency too): the
 /// deploy tool, whose `job-service check` is no farm code, and the server, whose host executor
-/// submits its jobs through it.
-const USERS: [&str; 2] = ["kbf-deploy", "kbf-server"];
+/// submits its jobs through it, and the frontend's black-box suite, whose driver serves the
+/// frontend it starts the job service's fake.
+const USERS: &[&str] = &["kbf-blackbox", "kbf-deploy", "kbf-server"];
 
 /// The crate the host executor must not name.
 const LEASE_CLIENT: &str = "kbf_lease_client";
@@ -119,7 +120,7 @@ fn only_the_users_depend_on_the_job_client() {
         .filter(|d| d["name"] == CLIENT && d["kind"] == "dev")
         .count();
     assert_eq!(itself, 1, "the client's tests take it with the fake");
-    for user in USERS {
+    for &user in USERS {
         let package = packages
             .iter()
             .find(|p| p["name"] == user)
