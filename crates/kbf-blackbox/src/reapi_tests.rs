@@ -164,3 +164,45 @@ fn a_done_operation_gives_its_response() {
         "{why}"
     );
 }
+
+#[test]
+fn the_first_answer_of_an_execute_is_an_update_or_a_refusal() {
+    assert!(super::refusal(Ok(Some(Operation::default()))).is_none());
+    let ended = super::refusal(Ok(None)).expect("a refusal");
+    assert_eq!(ended.refused_code(), Some(Code::Unknown));
+    let unavailable = super::refusal(Err(Status::unavailable("store"))).expect("a refusal");
+    assert_eq!(unavailable.refused_code(), Some(Code::Unavailable));
+    let missing = super::refusal(Err(refusal(
+        Code::FailedPrecondition,
+        FAILURE,
+        &[("MISSING", "blobs/ab/1")],
+    )))
+    .expect("a refusal");
+    assert!(matches!(&missing, Executed::Missing(named) if named == &["blobs/ab/1"]));
+    assert_eq!(missing.refused_code(), None);
+}
+
+#[test]
+fn an_unavailable_execute_is_asked_again_and_another_refusal_fails() {
+    let again = taken_unless_unavailable(
+        Executed::Refused(Status::unavailable("a store call within its error")),
+        "an Execute",
+    );
+    assert!(matches!(again, Ok(None)));
+    let refused = taken_unless_unavailable(
+        Executed::Missing(vec!["blobs/ab/1".to_owned()]),
+        "an Execute",
+    )
+    .expect_err("refused MISSING");
+    assert_eq!(
+        refused,
+        Fail::new("an Execute: Execute was refused MISSING for [\"blobs/ab/1\"]")
+    );
+    let other =
+        taken_unless_unavailable(Executed::Refused(Status::internal("broken")), "an Execute")
+            .expect_err("refused INTERNAL");
+    assert_eq!(
+        other,
+        Fail::new("an Execute: Execute was refused Internal: broken")
+    );
+}

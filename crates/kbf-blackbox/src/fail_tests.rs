@@ -25,3 +25,12 @@ fn ctx_keeps_a_value_and_names_what_was_missing() {
     assert_eq!(None::<u8>.ctx("a value"), Err(Fail::new("a value")));
     assert_eq!(Fail::new("said").to_string(), "said");
 }
+
+#[test]
+fn adding_keeps_a_value_and_follows_a_failure_with_what_was_seen() {
+    assert_eq!(adding(Ok(5), "; unused"), Ok(5));
+    assert_eq!(
+        adding::<u8>(Err(Fail::new("no answer")), "; 3 were held"),
+        Err(Fail::new("no answer; 3 were held"))
+    );
+}

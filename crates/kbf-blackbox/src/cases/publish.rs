@@ -2,7 +2,7 @@
 //! calls in flight, every object once, the root last, so a start does not take the tree's size
 //! times a store's round trip, which outlasts the health probes of a rolling update.
 
-use crate::fail::{Fail, Outcome, check, check_eq};
+use crate::fail::{Outcome, adding, check, check_eq};
 use crate::proxy::{Fault, Keys, Rule};
 use crate::rig::{Rig, Setup};
 use crate::store::Store;
@@ -48,12 +48,8 @@ pub(super) async fn in_flight(setup: &Setup) -> Outcome {
             Ok((rig.proxy.parked() >= want).then_some(()))
         })
         .await;
-        held.map_err(|f| {
-            Fail::new(format!(
-                "{f}; at most {} were held",
-                rig.proxy.most_parked()
-            ))
-        })?;
+        let most = format!("; at most {} were held", rig.proxy.most_parked());
+        adding(held, &most)?;
         check(
             rig.proxy.most_parked() <= IN_FLIGHT,
             format!(

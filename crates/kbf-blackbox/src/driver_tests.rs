@@ -179,3 +179,21 @@ async fn an_unknown_case_fails_naming_the_cases() {
         "{why}"
     );
 }
+
+#[test]
+fn a_seaweedfs_archive_that_cannot_be_unpacked_is_exit_2() {
+    let dir = TestDir::under(std::env::temp_dir(), "kbf-blackbox-driver-bad-archive");
+    let archive = dir.path().join("no-such-archive.tar.gz");
+    let (code, said) = driven(
+        &[
+            "--postgres-url=postgres://postgres@localhost/postgres",
+            &format!("--seaweedfs={}", archive.display()),
+            &format!("--scratch={}", dir.path().join("scratch").display()),
+            "--case=start-store-down",
+        ],
+        dir.path(),
+    );
+    assert_eq!(code, 2, "{said}");
+    assert!(said.starts_with("kbf-blackbox: "), "{said}");
+    assert!(said.contains("no-such-archive.tar.gz"), "{said}");
+}

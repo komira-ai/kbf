@@ -9,12 +9,12 @@
 
 use tonic::Code;
 
-use crate::fail::{Fail, Outcome, check, check_eq};
+use crate::fail::{Outcome, check, check_eq};
 use crate::proxy::{Fault, Keys, Rule};
 use crate::reapi::{self, Blob, Built, Executed, pattern};
 use crate::rig::{Rig, Running, Setup};
 use crate::store::Store;
-use crate::wait::{LONG, PROMPT, until};
+use crate::wait::{LONG, PROMPT, rounds, until};
 
 /// How many times a case executes the action, uploading what each refusal names: more than the
 /// action has blobs.
@@ -68,7 +68,8 @@ async fn uploaded(setup: &Setup, case: &str, more: &[&str]) -> Outcome<Uploaded>
 /// FindMissingBlobs that names every blob it named, and those blobs are uploaded again. At least
 /// one refusal must come (the action's packs cannot be read).
 async fn refused_until_uploaded(up: &Uploaded) -> Outcome {
-    for refusals in 0..ROUNDS {
+    let what = "an Execute taken once what it named is uploaded again";
+    rounds(ROUNDS, what, async |refusals| {
         let named = match up.running.client.execute(&up.built.action).await? {
             Executed::Missing(named) => named,
             other => {
@@ -77,7 +78,7 @@ async fn refused_until_uploaded(up: &Uploaded) -> Outcome {
                     refusals > 0,
                     "Execute was taken with the action's packs unreadable, before any refusal",
                 )?;
-                return up.rig.job(0).await.map(drop);
+                return up.rig.job(0).await.map(|_| Some(()));
             }
         };
         let lacked = up.running.client.missing(&up.built.blobs).await?;
@@ -97,10 +98,9 @@ async fn refused_until_uploaded(up: &Uploaded) -> Outcome {
             .cloned()
             .collect();
         up.running.client.upload(&again).await?;
-    }
-    Err(Fail::new(format!(
-        "Execute was still refused MISSING after {ROUNDS} uploads of what it named"
-    )))
+        Ok(None)
+    })
+    .await
 }
 
 /// Asserts that when the action's packs answer 404 Not Found (the store lost them; the index
@@ -136,10 +136,8 @@ pub(super) async fn empty_read(setup: &Setup) -> Outcome {
 /// store call still within its error): a refusal MISSING fails it.
 async fn taken_again(up: &Uploaded, what: &str) -> Outcome {
     until(PROMPT, what, async || {
-        match up.running.client.execute(&up.built.action).await? {
-            Executed::Refused(status) if status.code() == Code::Unavailable => Ok(None),
-            other => reapi::taken(other, what).map(|_| Some(())),
-        }
+        let executed = up.running.client.execute(&up.built.action).await?;
+        Ok(reapi::taken_unless_unavailable(executed, what)?.map(drop))
     })
     .await
 }
@@ -159,10 +157,7 @@ pub(super) async fn refused(setup: &Setup) -> Outcome {
         .proxy
         .add(Rule::on(Some("GET"), failing, fault).ranged(true));
     let executed = up.running.client.execute(&up.built.action).await?;
-    let code = match &executed {
-        Executed::Refused(status) => Some(status.code()),
-        _ => None,
-    };
+    let code = executed.refused_code();
     check_eq(
         &code,
         &Some(Code::Unavailable),
@@ -194,10 +189,7 @@ pub(super) async fn transient(setup: &Setup) -> Outcome {
     let cut = Keys::Named(up.packs.clone());
     up.rig.proxy.add(Rule::on(Some("GET"), cut, Fault::Reset));
     let executed = up.running.client.execute(&up.built.action).await?;
-    let code = match &executed {
-        Executed::Refused(status) => Some(status.code()),
-        _ => None,
-    };
+    let code = executed.refused_code();
     check_eq(
         &code,
         &Some(Code::Unavailable),

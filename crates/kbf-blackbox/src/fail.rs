@@ -18,6 +18,14 @@ impl Fail {
 /// A case's result.
 pub type Outcome<T = ()> = Result<T, Fail>;
 
+/// `outcome`, a failure of it followed by `more` (what the case saw that explains it).
+///
+/// # Errors
+/// The failure of `outcome`, with `more` after it.
+pub fn adding<T>(outcome: Outcome<T>, more: &str) -> Outcome<T> {
+    outcome.map_err(|f| Fail::new(format!("{f}{more}")))
+}
+
 /// Fails with `why` unless `ok`.
 ///
 /// # Errors

@@ -26,6 +26,7 @@ fn keys_are_told_apart_by_their_class() {
     assert!(!Keys::Large.take("cas/f/w/b/1"));
     assert!(Keys::LargeBut("cas/l/root".to_owned()).take("cas/l/ab"));
     assert!(!Keys::LargeBut("cas/l/root".to_owned()).take("cas/l/root"));
+    assert!(!Keys::LargeBut("cas/l/root".to_owned()).take("cas/f/w/b/1"));
     assert!(Keys::Packs.take("cas/f/frontend/boot/0000000000000001"));
     assert!(!Keys::Packs.take("cas/f/frontend/boot/selftest"));
     assert!(!Keys::Packs.take("cas/l/ab"));

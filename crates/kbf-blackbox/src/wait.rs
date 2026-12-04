@@ -41,6 +41,24 @@ pub async fn until<T>(
     }
 }
 
+/// Runs `round` with 0, 1, ... until it gives a value, at most `most` times, and gives that
+/// value. A round that fails ends the rounds with its failure.
+///
+/// # Errors
+/// The round's failure, or `<what>: not within <most> rounds` when none gave a value.
+pub async fn rounds<T>(
+    most: usize,
+    what: &str,
+    mut round: impl AsyncFnMut(usize) -> Outcome<Option<T>>,
+) -> Outcome<T> {
+    for n in 0..most {
+        if let Some(value) = round(n).await? {
+            return Ok(value);
+        }
+    }
+    Err(Fail::new(format!("{what}: not within {most} rounds")))
+}
+
 #[cfg(test)]
 #[path = "wait_tests.rs"]
 mod tests;

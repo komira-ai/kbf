@@ -6,7 +6,7 @@
 //! database is made with `synchronous_commit` on as its own setting, which every session on it
 //! takes over the server's default.
 
-use crate::fail::{Ctx as _, Fail, Outcome};
+use crate::fail::{Ctx as _, Outcome};
 
 /// A Postgres server, by the URL of any database on it.
 #[derive(Debug, Clone)]
@@ -53,22 +53,23 @@ impl Server {
     /// Runs `statements` in turn on a connection of their own, off any async runtime (the
     /// client makes a runtime of its own, which tokio refuses inside another).
     fn run(&self, statements: &[&str]) -> Outcome {
-        let url = self.url.clone();
-        let statements: Vec<String> = statements.iter().map(|s| (*s).to_owned()).collect();
+        let mut done = Ok(());
+        // The scope waits for the thread, and a panic of it goes on as a panic of the driver.
         std::thread::scope(|scope| {
-            scope
-                .spawn(move || {
-                    let mut client = postgres::Client::connect(&url, postgres::NoTls)
-                        .ctx("connect to the Postgres server")?;
-                    for statement in &statements {
-                        client.batch_execute(statement).ctx(statement)?;
-                    }
-                    Ok(())
-                })
-                .join()
-                .unwrap_or_else(|_| Err(Fail::new("the Postgres client panicked")))
-        })
+            scope.spawn(|| done = execute(&self.url, statements));
+        });
+        done
     }
+}
+
+/// Runs `statements` in turn on the server at `url`, with a client of its own.
+fn execute(url: &str, statements: &[&str]) -> Outcome {
+    let mut client =
+        postgres::Client::connect(url, postgres::NoTls).ctx("connect to the Postgres server")?;
+    for statement in statements {
+        client.batch_execute(statement).ctx(statement)?;
+    }
+    Ok(())
 }
 
 impl Database {

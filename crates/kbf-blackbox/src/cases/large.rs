@@ -5,7 +5,7 @@
 //! replaces what the cut left. A frontend once left 0-byte objects there, and every action naming
 //! them failed.
 
-use crate::fail::{Fail, Outcome, check, check_eq};
+use crate::fail::{Ctx as _, Outcome, adding, check, check_eq};
 use crate::proxy::{Fault, Keys, Rule};
 use crate::reapi::{self, Blob, pattern};
 use crate::rig::{Rig, Running, Setup};
@@ -47,21 +47,14 @@ async fn replaced(rig: &Rig, running: &Running, blob: &Blob) -> Outcome {
     )
     .await;
     let held = rig.store.length(&key).await?;
-    agreed.map_err(|f| {
-        Fail::new(format!(
-            "{f}: FindMissingBlobs says the blob is held while {} holds {key} as {held:?} bytes \
-             of {}",
-            rig.store.name(),
-            blob.data.len()
-        ))
-    })?;
-    running.client.write(blob).await.map_err(|s| {
-        Fail::new(format!(
-            "the upload again was refused {:?}: {}",
-            s.code(),
-            s.message()
-        ))
-    })?;
+    let seen = format!(
+        ": FindMissingBlobs says the blob is held while {} holds {key} as {held:?} bytes of {}",
+        rig.store.name(),
+        blob.data.len()
+    );
+    adding(agreed, &seen)?;
+    let again = running.client.write(blob).await;
+    again.ctx("the upload again was refused")?;
     let held = rig.store.length(&key).await?;
     check_eq(
         &held,

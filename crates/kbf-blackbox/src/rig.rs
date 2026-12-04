@@ -232,12 +232,15 @@ impl Rig {
     /// The packs the frontend has written so far, each once, in the order written.
     #[must_use]
     pub fn packs(&self) -> Vec<String> {
-        let mut packs: Vec<String> = Vec::new();
-        for seen in self.proxy.seen() {
-            if seen.method == "PUT" && is_pack(&seen.key) && !packs.contains(&seen.key) {
-                packs.push(seen.key);
-            }
-        }
+        let mut packs: Vec<String> = self
+            .proxy
+            .seen()
+            .into_iter()
+            .filter(|seen| seen.method == "PUT" && is_pack(&seen.key))
+            .map(|seen| seen.key)
+            .collect();
+        let mut once = std::collections::BTreeSet::new();
+        packs.retain(|key| once.insert(key.clone()));
         packs
     }
 

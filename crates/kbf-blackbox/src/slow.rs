@@ -15,7 +15,7 @@ use bytes::{Buf as _, Bytes, BytesMut};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
-use crate::fail::{Ctx as _, Fail, Outcome, check, check_eq};
+use crate::fail::{Ctx as _, Outcome, check, check_eq};
 use crate::wait::PROMPT;
 
 /// The flow-control windows the client gives, stream and connection: larger than any answer a
@@ -80,10 +80,9 @@ impl AsyncRead for Slow {
         let got = part.filled();
         buf.put_slice(got);
         let len = got.len();
-        if len > 0 {
-            self.read += len;
-            self.pause();
-        }
+        self.read += len;
+        // After the last read (none, at the end) the pause is never waited out.
+        self.pause();
         Poll::Ready(Ok(()))
     }
 }
@@ -243,12 +242,8 @@ pub fn status_of(head: &http::Response<h2::RecvStream>) -> (String, String) {
 pub async fn read_to_end(mut body: h2::RecvStream, what: &str) -> Outcome<(Vec<Bytes>, String)> {
     let mut data = BytesMut::new();
     while let Some(chunk) = body.data().await {
-        let chunk = chunk.map_err(|e| {
-            Fail::new(format!(
-                "{what}: the answer broke off after {} bytes: {e}",
-                data.len()
-            ))
-        })?;
+        let broke = format!("{what}: the answer broke off after {} bytes", data.len());
+        let chunk = chunk.ctx(&broke)?;
         body.flow_control()
             .release_capacity(chunk.len())
             .ctx("capacity released")?;

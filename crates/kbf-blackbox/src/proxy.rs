@@ -18,6 +18,7 @@ use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty, Full};
 use hyper::body::Incoming;
+use hyper::client::conn::http1::handshake;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -204,7 +205,12 @@ impl Proxy {
         });
         let serving = Arc::clone(&shared);
         tokio::spawn(async move {
-            while let Ok((tcp, _)) = listener.accept().await {
+            loop {
+                // A listener that fails to accept serves no more.
+                let (tcp, _) = match listener.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(_) => return,
+                };
                 let shared = Arc::clone(&serving);
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |request| {
@@ -406,9 +412,7 @@ async fn forward(
     let tcp = tokio::net::TcpStream::connect(upstream)
         .await
         .map_err(|_| Cut)?;
-    let (mut send, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
-        .await
-        .map_err(|_| Cut)?;
+    let (mut send, connection) = handshake(TokioIo::new(tcp)).await.map_err(cut)?;
     tokio::spawn(connection);
     let request = request.map(|body| body.map_err(|e| Box::new(e) as BoxError).boxed_unsync());
     let answer = send.send_request(request).await.map_err(|_| Cut)?;
@@ -434,10 +438,16 @@ async fn cut_after_head(upstream: SocketAddr, head: &http::request::Parts) {
         ));
     }
     text.push_str("\r\n");
-    if tcp.write_all(text.as_bytes()).await.is_ok() && tcp.shutdown().await.is_ok() {
-        let mut said = Vec::new();
-        let _ = tokio::time::timeout(crate::wait::PROMPT, tcp.read_to_end(&mut said)).await;
-    }
+    // A write or shutdown that fails leaves a connection the read below finds closed.
+    let _ = tcp.write_all(text.as_bytes()).await;
+    let _ = tcp.shutdown().await;
+    let mut said = Vec::new();
+    let _ = tokio::time::timeout(crate::wait::PROMPT, tcp.read_to_end(&mut said)).await;
+}
+
+/// Any failure of a call passed on: the caller's connection is closed unanswered.
+fn cut<E>(_: E) -> Cut {
+    Cut
 }
 
 #[cfg(test)]

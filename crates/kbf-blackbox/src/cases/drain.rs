@@ -223,11 +223,8 @@ pub(super) async fn owed_answers(setup: &Setup) -> Outcome {
         &Some(Code::Unavailable as i32),
         "the done operation's status",
     )?;
-    check_eq(
-        &running.frontend.exit()?,
-        &None,
-        "the exit with two answers being written",
-    )?;
+    let exit = running.frontend.exit()?;
+    check_eq(&exit, &None, "the exit with two answers being written")?;
 
     held.store(false, Ordering::SeqCst);
     let reading_batch = tokio::spawn(slow::read_to_end(batch_answer, "BatchReadBlobs"));

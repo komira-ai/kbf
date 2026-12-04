@@ -259,11 +259,31 @@ impl Client {
         let first = tokio::time::timeout(PROMPT, stream.message())
             .await
             .ctx("the first answer to Execute")?;
-        Ok(match first {
-            Ok(Some(_)) => Executed::Taken(Box::new(stream)),
-            Ok(None) => Executed::Refused(Status::unknown("Execute ended with no update")),
-            Err(status) => judge(status),
-        })
+        Ok(refusal(first).unwrap_or_else(|| Executed::Taken(Box::new(stream))))
+    }
+}
+
+/// What the first answer to an Execute says when it is not an update: `None` for an update
+/// (the operation was taken).
+fn refusal(first: Result<Option<Operation>, Status>) -> Option<Executed> {
+    match first {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(Executed::Refused(Status::unknown(
+            "Execute ended with no update",
+        ))),
+        Err(status) => Some(judge(status)),
+    }
+}
+
+impl Executed {
+    /// The code of a refusal other than `MISSING`; `None` for a taken Execute or one refused
+    /// `MISSING`.
+    #[must_use]
+    pub fn refused_code(&self) -> Option<Code> {
+        match self {
+            Self::Refused(status) => Some(status.code()),
+            _ => None,
+        }
     }
 }
 
@@ -331,6 +351,21 @@ pub fn taken(executed: Executed, what: &str) -> Outcome<Streaming<Operation>> {
             status.message()
         ))),
     }
+}
+
+/// `None` when the Execute was refused UNAVAILABLE (a store call within its error: it is asked
+/// again), else what [`taken`] gives.
+///
+/// # Errors
+/// The frontend refused the Execute otherwise.
+pub fn taken_unless_unavailable(
+    executed: Executed,
+    what: &str,
+) -> Outcome<Option<Streaming<Operation>>> {
+    if executed.refused_code() == Some(Code::Unavailable) {
+        return Ok(None);
+    }
+    taken(executed, what).map(Some)
 }
 
 /// The `ExecuteResponse` a done operation carries.
