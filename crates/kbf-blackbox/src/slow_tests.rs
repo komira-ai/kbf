@@ -1,4 +1,5 @@
 use super::*;
+use crate::fail::Fail;
 use kbf_proto::reapi::Digest;
 
 #[test]

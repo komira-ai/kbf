@@ -1,4 +1,5 @@
 use super::*;
+use crate::fail::Fail;
 
 #[test]
 fn a_url_names_the_case_database_without_its_password() {
