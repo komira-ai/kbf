@@ -40,6 +40,13 @@
 //!   job submitted without one is answered with `NETWORK_LEVEL_NONE`, and the two are the same
 //!   job to a repeated submit.
 //! - **File contents are never returned**: every job a call answers has them empty.
+//! - **A callback's key is never returned either**: a job submitted with a `callback` is
+//!   answered with its URL and deadline and an empty `signing_key`, and with a
+//!   `callback_status` of `ARMED` while it is live and `PENDING` once it has ended. The fake
+//!   sends no call. Of the service's checks at submit it keeps two, each `INVALID_ARGUMENT`
+//!   with the service's text: an `https` URL, and a key of 32 to 64 bytes.
+//! - **No job is retried**: every job has one attempt, answered as attempt 0 (which reads as
+//!   1), with no attempt history. A `retry` policy is kept and compared, and never acted on.
 //! - **A bearer token is required** on every call, else `UNAUTHENTICATED`. [`TOKEN`] is the
 //!   token of the service's `default` client ([`CLIENT`]); [`add_client`](FakeJobServer::add_client)
 //!   registers another. Every job a call answers names its submitter in `Job.client`, and a
@@ -53,6 +60,7 @@
 //! [`callers`](FakeJobServer::callers) the client name of each; no authorization value is in
 //! either.
 
+mod callback;
 mod http;
 mod service;
 mod state;

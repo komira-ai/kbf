@@ -38,6 +38,9 @@
 //!
 //! The follower runs a task only while it follows a job. Its first listing goes out a poll after
 //! the first job is handed over, and it ends when no job is left.
+//!
+//! A job's verified completion call ([`super::callback`]) ends its wait, its own or for a
+//! listing, at once: the job is then read with `GetJob`, and a followed job stays followed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -49,6 +52,7 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 
 use super::Inner;
+use super::callback::{Armed, waited, woken};
 use super::class::RunClass;
 use super::submit::INSTANCE_LABEL;
 
@@ -239,9 +243,14 @@ impl Follow {
     /// The next read of the job, after `wait` when it is the job's own: none for the first
     /// read; the step or the poll after it ([`super::pace`]). A wait of a whole poll hands a job
     /// of this process to the follower, whose listing is then the read, unless it tells the job
-    /// to be read on its own. Safe to drop at any await: a cancel that comes while it waits
-    /// loses nothing.
-    pub(crate) async fn read(&mut self, wait: Option<Duration>) -> Result<Job, Error> {
+    /// to be read on its own. A verified completion call of `armed` ([`super::callback`]) ends
+    /// either wait at once, and the job is then read on its own; a followed job stays followed.
+    /// Safe to drop at any await: a cancel that comes while it waits loses nothing.
+    pub(crate) async fn read(
+        &mut self,
+        wait: Option<Duration>,
+        armed: Option<&Armed>,
+    ) -> Result<Job, Error> {
         let poll = self.inner.cfg.poll;
         let due = wait.is_some_and(|wait| wait >= poll);
         if self.heard.is_none() && self.ours && !self.alone && due {
@@ -251,17 +260,26 @@ impl Follow {
             }
             self.heard = Some(heard);
         }
-        match self.heard.as_mut() {
-            Some(heard) => match news(heard).await {
-                Some(News::Listed(job)) => return Ok(*job),
-                Some(News::Missing) => {}
-                // No listing can be had: read on its own, now and until it ends.
-                Some(News::Unlisted) | None => {
-                    self.inner.follower.registry().leave(&self.job);
-                    (self.heard, self.alone) = (None, true);
-                }
+        // `None`: no news, the job is read on its own (its own wait ended, or a call woke it).
+        let told = match self.heard.as_mut() {
+            Some(heard) => tokio::select! {
+                biased;
+                () = woken(armed) => None,
+                told = news(heard) => Some(told),
             },
-            None => waited(wait.map(|quiet| self.inner.busy.pause_or(quiet))).await,
+            None => {
+                waited(wait.map(|quiet| self.inner.busy.pause_or(quiet)), armed).await;
+                None
+            }
+        };
+        match told {
+            Some(Some(News::Listed(job))) => return Ok(*job),
+            Some(Some(News::Missing)) | None => {}
+            // No listing can be had: read on its own, now and until it ends.
+            Some(Some(News::Unlisted) | None) => {
+                self.inner.follower.registry().leave(&self.job);
+                (self.heard, self.alone) = (None, true);
+            }
         }
         let read = self.inner.api(self.class).get_job(&self.job).await;
         if let Ok(job) = &read {
@@ -291,13 +309,6 @@ fn names(job: &Job, instance: &str) -> bool {
         .as_ref()
         .and_then(|spec| spec.labels.get(INSTANCE_LABEL))
         .is_some_and(|label| label == instance)
-}
-
-/// Completes after `pause`, or at once when there is none.
-async fn waited(pause: Option<Duration>) {
-    if let Some(pause) = pause {
-        sleep(pause).await;
-    }
 }
 
 #[cfg(test)]
