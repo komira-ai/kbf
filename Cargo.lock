@@ -1452,6 +1452,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbf-executor-contract"
+version = "0.1.0"
+dependencies = [
+ "js-proto",
+ "kbf-front",
+ "kbf-job-client",
+ "kbf-proto",
+ "kbf-server",
+ "kbf-types",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
 name = "kbf-front"
 version = "0.1.0"
 dependencies = [

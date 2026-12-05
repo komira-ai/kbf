@@ -4,9 +4,10 @@
 //! job server), and the operator's deploy tool, `kbf-deploy`, whose `job-service check` calls
 //! the service with the same client, and whose `job-service apply` submits its canary job
 //! through it. The integration tests use it too, as a dev-dependency
-//! only: `tests/js_real_service.rs` drives it against the real service. The design makes kbf a
-//! client of the job service that links none of the scheduler's server crates, and the host
-//! executor no longer leases hosts: no file of it names the lease client.
+//! only: `tests/js_real_service.rs` drives it against the real service; and so do the
+//! executor's black-box contract tests (`kbf-executor-contract`), for its fake job service. The
+//! design makes kbf a client of the job service that links none of the scheduler's server
+//! crates, and the host executor no longer leases hosts: no file of it names the lease client.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,9 +30,10 @@ const USERS: &[&str] = &["kbf-blackbox", "kbf-deploy", "kbf-server"];
 const LEASE_CLIENT: &str = "kbf_lease_client";
 
 /// The crates whose tests alone may depend on the client, as a dev-dependency only: the
-/// real-service tests of kbf-integration-test, and kbf-cli's process tests of the frontend's
-/// drain, which run the `kbf` binary against the client's fake job service.
-const TESTS: [&str; 2] = ["kbf-cli", "kbf-integration-test"];
+/// real-service tests of kbf-integration-test, kbf-cli's process tests of the frontend's
+/// drain, which run the `kbf` binary against the client's fake job service, and the executor's
+/// black-box contract (kbf-executor-contract), whose stand-in job service is that fake.
+const TESTS: &[&str] = &["kbf-cli", "kbf-executor-contract", "kbf-integration-test"];
 
 /// The `js-*` crates the client may reach: the generated messages and service, and what
 /// `js-proto` needs: `js-caps` (through which it converts a job's needs into capability keys,
@@ -135,7 +137,7 @@ fn only_the_users_depend_on_the_job_client() {
             "{user} is listed as a user of the client and does not use it"
         );
     }
-    for tests in TESTS {
+    for &tests in TESTS {
         let package = packages
             .iter()
             .find(|p| p["name"] == tests)
@@ -173,6 +175,9 @@ fn a_crate_that_depends_on_the_job_client_is_named() {
                 {"name": "kbf-job-client", "kind": null},
                 {"name": "kbf-job-client", "kind": "dev"}]},
             {"name": "kbf-cli", "dependencies": [{"name": "kbf-job-client", "kind": "build"}]},
+            {"name": "kbf-executor-contract", "dependencies": [
+                {"name": "kbf-job-client", "kind": "dev"},
+                {"name": "kbf-job-client", "kind": null}]},
             {"name": "kbf-integration-test", "dependencies": [
                 {"name": "kbf-job-client", "kind": "dev"},
                 {"name": "kbf-job-client", "kind": null}]}
@@ -185,6 +190,7 @@ fn a_crate_that_depends_on_the_job_client_is_named() {
             "kbf-storage (normal)",
             "kbf-front (dev)",
             "kbf-cli (build)",
+            "kbf-executor-contract (normal)",
             "kbf-integration-test (normal)"
         ]
     );
