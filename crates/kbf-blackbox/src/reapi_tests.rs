@@ -110,8 +110,23 @@ fn a_refusal_naming_missing_blobs_is_told_from_others() {
     }
 }
 
-#[test]
-fn only_a_taken_execute_gives_its_stream() {
+/// A decoder that is never given a byte: a stream over an empty body ends before it decodes.
+struct NoMessage;
+
+impl tonic::codec::Decoder for NoMessage {
+    type Item = Operation;
+    type Error = Status;
+
+    fn decode(&mut self, _: &mut tonic::codec::DecodeBuf<'_>) -> Result<Option<Operation>, Status> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn only_a_taken_execute_gives_its_stream() {
+    let stream = Streaming::new_empty(NoMessage, http_body_util::Empty::<bytes::Bytes>::new());
+    let mut given = taken(Executed::Taken(Box::new(stream)), "after").expect("the stream");
+    assert!(matches!(given.message().await, Ok(None)));
     assert_eq!(
         taken(Executed::Missing(vec!["blobs/aa/1".to_owned()]), "after").map(drop),
         Err(Fail::new(

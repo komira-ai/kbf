@@ -59,7 +59,7 @@ pub struct Cli {
 
 /// Runs the driver with the command line `args` (the program's name first), the directory of
 /// its own binary `beside`, and its report written to `out`; gives the exit code.
-pub fn drive(args: &[String], beside: &Path, out: &mut impl Write) -> u8 {
+pub fn drive(args: &[String], beside: &Path, out: &mut dyn Write) -> u8 {
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(e) => {
@@ -97,7 +97,7 @@ pub fn drive(args: &[String], beside: &Path, out: &mut impl Write) -> u8 {
 /// Runs the driver again, its command line as it was, under `pg_run`, which starts a private
 /// Postgres server from the tree beside the driver and names it in [`URL_ENV`]; gives its exit
 /// code.
-fn under_pg_run(pg_run: &Path, beside: &Path, args: &[String], out: &mut impl Write) -> u8 {
+fn under_pg_run(pg_run: &Path, beside: &Path, args: &[String], out: &mut dyn Write) -> u8 {
     let mut command = Command::new(pg_run);
     command
         .arg("--prefix")
@@ -196,7 +196,7 @@ fn commit_of(kbf: &Path) -> Outcome<String> {
 }
 
 /// Runs `cases` in turn and reports each; whether all passed.
-pub async fn run_all(setup: &Setup, cases: &[String], out: &mut impl Write) -> bool {
+pub async fn run_all(setup: &Setup, cases: &[String], out: &mut dyn Write) -> bool {
     let mut failed = 0;
     for case in cases {
         let _ = writeln!(out, "CASE {case}");

@@ -206,21 +206,10 @@ impl Proxy {
         let serving = Arc::clone(&shared);
         tokio::spawn(async move {
             loop {
-                // A listener that fails to accept serves no more.
-                let (tcp, _) = match listener.accept().await {
-                    Ok(accepted) => accepted,
-                    Err(_) => return,
-                };
-                let shared = Arc::clone(&serving);
-                tokio::spawn(async move {
-                    let service = hyper::service::service_fn(move |request| {
-                        handle(Arc::clone(&shared), request)
-                    });
-                    // A connection closed unanswered ends here, as it should.
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(tcp), service)
-                        .await;
-                });
+                // An accept that fails (the process is out of descriptors) is tried again for
+                // the next connection.
+                let accepted = listener.accept().await;
+                let _ = accepted.map(|(tcp, _)| tokio::spawn(serve(Arc::clone(&serving), tcp)));
             }
         });
         Ok(Self { addr, shared })
@@ -397,9 +386,16 @@ fn error(status: u16, code: &str) -> http::Response<Body> {
 fn body(
     whole: impl hyper::body::Body<Data = Bytes, Error = std::convert::Infallible> + Send + 'static,
 ) -> Body {
-    whole
-        .map_err(|never| -> BoxError { match never {} })
-        .boxed_unsync()
+    whole.map_err(BoxError::from).boxed_unsync()
+}
+
+/// Answers the requests of one connection `tcp` with [`handle`].
+async fn serve(shared: Arc<Shared>, tcp: tokio::net::TcpStream) {
+    let service = hyper::service::service_fn(move |request| handle(Arc::clone(&shared), request));
+    // A connection closed unanswered ends here, as it should.
+    let _ = hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(tcp), service)
+        .await;
 }
 
 /// Passes `request` on to the store at `upstream` over a connection of its own, and its answer
@@ -412,7 +408,7 @@ async fn forward(
     let tcp = tokio::net::TcpStream::connect(upstream)
         .await
         .map_err(|_| Cut)?;
-    let (mut send, connection) = handshake(TokioIo::new(tcp)).await.map_err(cut)?;
+    let (mut send, connection) = handshake(TokioIo::new(tcp)).await.ok().ok_or(Cut)?;
     tokio::spawn(connection);
     let request = request.map(|body| body.map_err(|e| Box::new(e) as BoxError).boxed_unsync());
     let answer = send.send_request(request).await.map_err(|_| Cut)?;
@@ -443,11 +439,6 @@ async fn cut_after_head(upstream: SocketAddr, head: &http::request::Parts) {
     let _ = tcp.shutdown().await;
     let mut said = Vec::new();
     let _ = tokio::time::timeout(crate::wait::PROMPT, tcp.read_to_end(&mut said)).await;
-}
-
-/// Any failure of a call passed on: the caller's connection is closed unanswered.
-fn cut<E>(_: E) -> Cut {
-    Cut
 }
 
 #[cfg(test)]

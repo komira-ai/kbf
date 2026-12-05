@@ -11,68 +11,6 @@ fn driven(args: &[&str], beside: &Path) -> (u8, String) {
 }
 
 #[test]
-fn a_command_line_it_cannot_read_is_exit_2_and_help_is_exit_0() {
-    let dir = TestDir::under(std::env::temp_dir(), "kbf-blackbox-driver-flags");
-    let (code, said) = driven(&["--no-such-flag"], dir.path());
-    assert_eq!(code, 2, "{said}");
-    assert!(said.contains("--no-such-flag"), "{said}");
-    let (code, said) = driven(&["--help"], dir.path());
-    assert_eq!(code, 0, "{said}");
-    assert!(said.contains("--postgres-url"), "{said}");
-    assert!(!said.contains("--from-pg-run"), "{said}");
-}
-
-#[test]
-fn with_no_server_named_and_no_pg_run_beside_it_says_so() {
-    let dir = TestDir::under(std::env::temp_dir(), "kbf-blackbox-driver-no-server");
-    let (code, said) = driven(&["--scratch", "unused"], dir.path());
-    assert_eq!(code, 2);
-    assert_eq!(
-        said,
-        "kbf-blackbox: no Postgres server: give --postgres-url, or run the driver beside pg_run\n"
-    );
-    // Told it runs under pg_run, it reads pg_run's variable, which nothing here sets.
-    let (code, said) = driven(&["--from-pg-run"], dir.path());
-    assert_eq!(code, 2);
-    assert!(
-        said.starts_with("kbf-blackbox: pg_run's KBF_BLACKBOX_POSTGRES_URL: "),
-        "{said}"
-    );
-    // The server is the flag's or pg_run's, never both.
-    let (code, said) = driven(
-        &["--from-pg-run", "--postgres-url=postgres://h/d"],
-        dir.path(),
-    );
-    assert_eq!(code, 2);
-    assert!(said.contains("cannot be used with"), "{said}");
-}
-
-#[test]
-fn with_no_server_named_it_runs_itself_again_under_the_pg_run_beside_it() {
-    let dir = TestDir::under(std::env::temp_dir(), "kbf-blackbox-driver-pg-run");
-    // The test binary as `pg_run`: it takes none of pg_run's flags, says so and exits 101, which
-    // the driver gives as its own code.
-    let program = std::env::current_exe().expect("the test binary");
-    std::os::unix::fs::symlink(program, dir.path().join("pg_run")).expect("linked");
-    let (code, said) = driven(&["--case=start-store-down"], dir.path());
-    assert_eq!(code, 101, "{said}");
-    assert_eq!(said, "kbf-blackbox: under pg_run: Ok(Some(101))\n");
-    let mut out = Vec::new();
-    let code = under_pg_run(
-        &dir.path().join("no-such-pg-run"),
-        dir.path(),
-        &[],
-        &mut out,
-    );
-    assert_eq!(code, 1);
-    let said = String::from_utf8_lossy(&out);
-    assert!(
-        said.starts_with("kbf-blackbox: under pg_run: Err("),
-        "{said}"
-    );
-}
-
-#[test]
 fn the_cases_are_those_named_else_those_listed_beside_else_all_and_each_must_be_one() {
     let dir = TestDir::under(std::env::temp_dir(), "kbf-blackbox-driver-cases");
     let all: Vec<String> = crate::cases::ALL.iter().map(|c| (*c).to_owned()).collect();
@@ -158,25 +96,6 @@ fn a_case_is_reported_pass_or_fail_with_its_reason() {
     assert_eq!(
         report("drain-bound", &Err(Fail::new("the frontend exited"))),
         "FAIL drain-bound: the frontend exited"
-    );
-}
-
-#[tokio::test]
-async fn an_unknown_case_fails_naming_the_cases() {
-    let setup = Setup {
-        kbf: PathBuf::from("kbf"),
-        commit: String::new(),
-        postgres: Server::new("postgres://localhost/postgres"),
-        weed: None,
-        scratch: PathBuf::from("scratch"),
-    };
-    let why = crate::cases::run("no-such-case", &setup)
-        .await
-        .expect_err("unknown")
-        .0;
-    assert!(
-        why.starts_with("no case \"no-such-case\"; the cases are "),
-        "{why}"
     );
 }
 

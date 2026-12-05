@@ -76,14 +76,16 @@ pub(super) async fn store_down(setup: &Setup) -> Outcome {
         .add(Rule::on(None, Keys::Any, Fault::Status(503, "SlowDown")));
     let mut frontend = rig.spawn(&["--pack-store-start-wait-secs=2"])?;
     let status = frontend.exited(LONG).await?;
-    let said = until(PROMPT, "the frontend's last words", async || {
+    // The frontend has exited; what it wrote last reaches the reader soon after. A wait that
+    // ends without the words leaves the checks below to name what it did say.
+    let _ = until(PROMPT, "the frontend's last words", async || {
         let said = frontend.stderr();
         Ok(said
             .contains("gave up at --pack-store-start-wait-secs=2")
-            .then_some(said))
+            .then_some(()))
     })
     .await;
-    let said = said.unwrap_or_else(|_| frontend.stderr());
+    let said = frontend.stderr();
     check_eq(
         &status.code(),
         &Some(1),
