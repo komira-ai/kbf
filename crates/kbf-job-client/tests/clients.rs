@@ -163,6 +163,36 @@ async fn an_unregistered_token_is_unauthenticated() {
     assert!(alice.get_job("nothing").await.is_err());
 }
 
+/// Catches a revoked token that still reaches the service, or a revoke that loses the client's
+/// jobs: once `alice`'s token is revoked, every call with it is `UNAUTHENTICATED` and recorded
+/// nowhere while `bob` keeps working; a second revoke, or one of a token no client has, says
+/// false; registering the token again serves the same client, whose job is still there.
+#[tokio::test]
+async fn a_revoked_token_is_unauthenticated_until_it_is_registered_again() {
+    let (server, alice, bob) = two().await;
+    alice.submit_job(spec("a-job")).await.unwrap();
+    let handled = server.calls().len();
+
+    assert!(server.revoke_client(ALICE_TOKEN));
+    let error = alice.submit_job(spec("a-later")).await.unwrap_err();
+    assert_eq!(status_code(&error), Code::Unauthenticated);
+    let error = alice.get_job("a-job").await.unwrap_err();
+    assert_eq!(status_code(&error), Code::Unauthenticated);
+    assert_eq!(
+        server.calls().len(),
+        handled,
+        "a refused call is not recorded"
+    );
+    assert!(bob.submit_job(spec("b-job")).await.is_ok());
+    assert!(!server.revoke_client(ALICE_TOKEN), "already revoked");
+    assert!(!server.revoke_client("stranger-token-2222222222"));
+
+    server.add_client("alice", ALICE_TOKEN);
+    let job = alice.get_job("a-job").await.unwrap();
+    assert_eq!(job.client.as_deref(), Some("alice"));
+    assert_eq!(server.submitter("a-later"), None);
+}
+
 /// The recorded calls carry the name of the client that made each, in order, including a
 /// call a fault answered without applying it.
 #[tokio::test]
