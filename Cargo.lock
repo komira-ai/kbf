@@ -1203,6 +1203,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbf-blackbox"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "clap",
+ "flate2",
+ "futures",
+ "h2",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "js-proto",
+ "kbf-job-client",
+ "kbf-objstore",
+ "kbf-proto",
+ "kbf-state",
+ "kbf-testkit",
+ "kbf-tree-bundle",
+ "postgres",
+ "prost",
+ "prost-types",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
 name = "kbf-ca"
 version = "0.1.0"
 dependencies = [

@@ -25,7 +25,7 @@
 
 [external_cell_buildrules]
   git_origin = https://github.com/komira-ai/buildrules
-  commit_hash = f8a85377a9d390417d1f873ec954fbda7ca5fa85
+  commit_hash = ed5d0162602fb36ab0bbdbb9fe6f6440b7d44372
 
 [buildfile]
   name = BUCK
