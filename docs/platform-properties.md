@@ -131,7 +131,12 @@ job service for more, each sent as one of the job's native options:
 Without them a Mac job is sent as before, with no native options. The job service places a job
 that asks for either only on a Mac whose agent reports it can give it. A job service released
 before these options skips them and runs the job without either; kbf does not check its answer
-for them, so on such a service the action's first Unix socket or mount fails in the job. `kbf-network=allow` asks
+for them, so on such a service the action's first Unix socket or mount fails in the job. The Macs'
+`kbf-task` bundle (`--executor-mac-task-bundle`) is configured apart from the frontend, and must
+be of kbf v0.0.167 or later: an earlier `kbf-task` takes no `kbf-network` value but `allow`, so it
+refuses `loopback` before the Command starts (exit 11, run-start). The frontend then reports
+`Unavailable: the task tool exited nonzero (exit code Some(11))`, and the action runs again until
+its tries are spent. `kbf-network=allow` asks
 a Mac job for neither and does not lift the agent's sandbox: on a Mac the job, not `kbf-task`,
 is the sandbox. Any other value of either property (`Loopback`, `nfs`, an empty one), and either
 given twice in any spellings of its name, is refused with `INVALID_ARGUMENT` naming it. The names
