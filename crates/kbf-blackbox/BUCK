@@ -1,0 +1,57 @@
+load("@buildrules//rules/blackbox:defs.bzl", "blackbox_test")
+load("@buildrules//rules/core:pinned_file.bzl", "pinned_file")
+load("//:buildrules.bzl", "cargo_package")
+load(":blackbox.bzl", "blackbox_driver")
+
+cargo_package(path = ".")
+
+# SeaweedFS 4.54's release archive for linux-amd64 (the one program `weed`): the store the farm's frontends write large objects to, a
+# third-party program, which the large-object cases run as their store (src/seaweed.rs).
+pinned_file(
+    name = "seaweedfs_linux_amd64",
+    url = "https://github.com/seaweedfs/seaweedfs/releases/download/4.54/linux_amd64.tar.gz",
+    sha256 = "e7424a82eee327809bfa449fda4924c9a0f42f6669a01288eebb1b79674c8196",
+    size_bytes = 48705323,
+)
+
+# The farm's one base image: Ubuntu 24.04 (noble-20260917), the linux-amd64 manifest, as in buildrules' rules/blackbox/tests.
+_IMAGE = "docker://docker.io/library/ubuntu@sha256:f610ab94648195aa356059f5b41d6085c9d4d903c072430cdd1af7bdb646106b"
+
+# The package under test: the released kbf .deb (it puts `kbf` at /usr/bin/kbf). A release passes the package it is about to publish
+# with `-c blackbox.kbf_url=... -c blackbox.kbf_sha256=... -c blackbox.kbf_size=...`; an older release's three values run the cases
+# against it (README.md, "Runs against older releases").
+_KBF = {
+    "url": "https://github.com/komira-ai/kbf/releases/download/v0.0.170/kbf-fed38297e84e6be8dc4d9f30de882f82e4cee47e-linux-x86_64.deb",
+    "sha256": "243b27c2b651016982d4e2033622d1d9288a9a4d13382cd140dde2fa2caadbca",
+    "size": 32894784,
+    "candidate": "kbf",
+}
+
+# One test per contract (README.md): its driver runs that contract's cases against the package, on the farm (`buck2 test`; `buck2
+# build` runs nothing), as an ordinary user with loopback and no other network.
+_CONTRACTS = {
+    "drain": ["drain-owed-answers", "drain-bound", "drain-second-sigterm"],
+    "large_put": ["large-put-cut-store", "large-put-cut-client"],
+    "presence": ["presence-not-found", "presence-empty-read", "presence-refused", "presence-transient"],
+    "publish": ["base-publish-in-flight"],
+    "start": ["start-store-faults", "start-store-down"],
+}
+
+[
+    blackbox_driver(
+        name = name + "_driver",
+        bins = ":bin",
+        cases = cases,
+    )
+    for name, cases in _CONTRACTS.items()
+]
+
+[
+    blackbox_test(
+        name = name,
+        image = _IMAGE,
+        packages = [_KBF],
+        driver = ":" + name + "_driver",
+    )
+    for name in _CONTRACTS
+]

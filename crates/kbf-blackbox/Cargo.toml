@@ -1,0 +1,74 @@
+[package]
+name = "kbf-blackbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The driver of the frontend's black-box contract suite (README.md): it starts a `kbf frontend`
+# it is given by path, over stand-ins of every other component (a job service, an object store
+# behind a fault proxy, a Postgres database of its own), and judges what the frontend answers.
+[[bin]]
+name = "kbf-blackbox"
+path = "src/main.rs"
+
+# A stand-in for SeaweedFS's `weed server` for this crate's own tests, which have no SeaweedFS
+# (`seaweed`): the S3 service of `kbf-objstore` behind the fault proxy, on the port it is given.
+[[bin]]
+name = "kbf-blackbox-weed-stand-in"
+path = "src/bin/weed_stand_in.rs"
+
+[dependencies]
+bytes.workspace = true
+clap.workspace = true
+# The SeaweedFS release archive the farm's driver unpacks (`seaweed`).
+flate2.workspace = true
+futures.workspace = true
+# The slow client of the drain cases speaks HTTP/2 itself (`slow`).
+h2.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+# The fault proxy (`proxy`) and the plain HTTP calls of the operator API and the stores (`http`).
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+# The job service stand-in's hosts (`jobs`).
+js-proto.workspace = true
+kbf-job-client = { workspace = true, features = ["fake"] }
+# The object store stand-in (`store`): an S3 service on loopback.
+kbf-objstore = { workspace = true, features = ["testkit"] }
+kbf-proto.workspace = true
+kbf-tree-bundle.workspace = true
+# A database of its own for each case, on the Postgres server it is given (`postgres`).
+postgres.workspace = true
+prost.workspace = true
+rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tonic.workspace = true
+
+[dev-dependencies]
+# The database server of the test run, for the cases run against this build's `kbf` (tests/cases.rs).
+kbf-state = { workspace = true, features = ["test-database"] }
+kbf-testkit.workspace = true
+# The `Any` of a refusal's details, built by the tests of `reapi`.
+prost-types.workspace = true
+# A paused clock for the tests of `wait`.
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
+
+[package.metadata.buildrules]
+# The farm lane's `//:ci` (docs/farm.md) checks the format of, builds and lints this package but
+# does not run its tests: they start the `kbf` binary cargo builds beside the test binary in
+# `target/` and need a durable Postgres (`synchronous_commit` on, komira-ai/buildrules#166). They
+# run in ci.yml alone. The suite itself runs on the farm as the `blackbox_test` targets of BUCK.
+
+[package.metadata.buildrules.actions]
+ci = ["fmt", "lint"]
