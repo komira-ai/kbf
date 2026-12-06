@@ -687,3 +687,8 @@ async fn a_download_its_client_drops_counts_client_cancel() {
 // The same keepalive under a WaitExecution stream, and the caller of its operation it holds.
 #[path = "serve_keepalive_wait_tests.rs"]
 mod wait;
+
+// The same keepalive under an Execute stream whose client keeps its connection as Buck2 does,
+// across stalls seen through TCP.
+#[path = "serve_keepalive_execute_tests.rs"]
+mod execute;

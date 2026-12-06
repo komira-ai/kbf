@@ -89,7 +89,8 @@ pub struct Listeners {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamTiming {
     /// How often every open Execute and WaitExecution stream is sent its operation
-    /// again (`--progress-interval-secs`).
+    /// again (`--progress-interval-secs`): under Buck2's 30 s PING interval, so a client
+    /// reading one has no PING out when its path stalls, and its wait starts 20 s later.
     pub progress_interval: Duration,
     /// How often the REAPI and worker listeners send an HTTP/2 PING on a connection
     /// that has been quiet (`--http2-keepalive-interval-secs`).
@@ -104,7 +105,7 @@ pub struct StreamTiming {
 impl Default for StreamTiming {
     fn default() -> Self {
         Self {
-            progress_interval: Duration::from_secs(30),
+            progress_interval: Duration::from_secs(10),
             keepalive_interval: Duration::from_secs(30),
             keepalive_timeout: Duration::from_secs(120),
         }
