@@ -114,5 +114,6 @@ jobs:
         run: cargo xtask farm-config --address "$FARM_ADDRESS" --instance "$FARM_INSTANCE" --tls "$FARM_TLS" --properties "$FARM_PROPERTIES" --out "$HOME/.buckconfig.d/farm.buckconfig"
       # One command (crates/xtask/src/farm/gate.rs): the .deb held to SHA256SUMS, then the contract
       # tests built and every black-box test run on the farm with that .deb, local 0, all passed.
+      # Quoted: the package pattern ends in `:`, which YAML would read as a mapping.
       - name: The black-box suites on the build farm, with this run's kbf .deb
-        run: cargo xtask farm-gate --buck2 "$RUNNER_TEMP/bin/buck2" --deb "dist/kbf-$GITHUB_SHA-linux-x86_64.deb" --sums sums/SHA256SUMS --build //crates/kbf-executor-contract:test --blackbox //crates/kbf-blackbox:
+        run: 'cargo xtask farm-gate --buck2 "$RUNNER_TEMP/bin/buck2" --deb "dist/kbf-$GITHUB_SHA-linux-x86_64.deb" --sums sums/SHA256SUMS --build //crates/kbf-executor-contract:test --blackbox //crates/kbf-blackbox:'

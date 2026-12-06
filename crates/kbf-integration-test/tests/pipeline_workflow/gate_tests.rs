@@ -5,9 +5,9 @@
 use super::super::tests::{plant, red};
 use super::*;
 
-/// The gate step as the real file has it.
+/// The gate step as the real file has it: quoted, since the command ends in `:`.
 fn gate_step() -> String {
-    format!("        run: {COMMAND}\n")
+    format!("        run: '{COMMAND}'\n")
 }
 
 #[test]
