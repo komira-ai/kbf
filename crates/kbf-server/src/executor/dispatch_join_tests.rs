@@ -43,7 +43,8 @@ async fn joined_and_held(rig: &Rig, first: &Caller) -> Held {
 /// runs submits no job of its own, follows the first operation, and is answered with its
 /// result under its own name, which any frontend then answers from the store. One job ran,
 /// and its pack was read once. The follower's read of the store is held until the first
-/// operation is answered: the order in which that read comes back last.
+/// operation is answered, the order in which that read comes back last; once it is let go, the
+/// follower is answered with no further poll.
 #[tokio::test(start_paused = true)]
 async fn an_execute_of_an_action_another_frontend_runs_follows_it_with_no_second_job() {
     let rig = Rig::stored().await;
@@ -65,12 +66,9 @@ async fn an_execute_of_an_action_another_frontend_runs_follows_it_with_no_second
     rig.host_finishes(&job, 0);
     let answer = rig.until_done(&first).await;
     assert!(matches!(&answer, Finished::Ran(result) if result.exit_code == 7));
-    for _ in 0..4 {
-        if second.finished().is_some() {
-            break;
-        }
-        rig.advance(rig.cfg.poll).await;
-    }
+    assert!(second.finished().is_none(), "answered before its read");
+    read.release();
+    until_now(|| second.finished().is_some()).await;
     assert_eq!(second.finished(), Some(answer.clone()));
     assert_eq!(rig.fake.jobs().len(), 1);
     assert_eq!(
@@ -82,12 +80,12 @@ async fn an_execute_of_an_action_another_frontend_runs_follows_it_with_no_second
     let named = third.wait(&second.name).expect("answered from the store");
     assert_eq!(*named.stage.borrow(), kbf_front::Stage::Done(answer));
     assert_eq!(other.open(), 0);
-    read.release();
 }
 
 /// Catches a follower answered CANCELLED for a cancel it never asked for: when the operation
 /// it follows is cancelled by its own callers, the follower runs the action itself, as the
-/// only open operation of it, with a job of its own.
+/// only open operation of it, with a job of its own. Its read of the store is held until the
+/// cancel is written, and once let go it submits with no further poll.
 #[tokio::test(start_paused = true)]
 async fn a_follower_of_an_operation_its_callers_cancelled_runs_the_action_itself() {
     let rig = Rig::stored().await;
@@ -95,20 +93,16 @@ async fn a_follower_of_an_operation_its_callers_cancelled_runs_the_action_itself
     rig.submitted(&first, 0).await;
     let other = rig.executor("p-other");
     let second = submit(&other, 5);
-    rig.advance(rig.cfg.poll).await;
+    let read = joined_and_held(&rig, &first).await;
     assert_eq!(rig.fake.jobs().len(), 1);
 
     assert!(rig.exec.cancel(&first.name));
     let cancelled = rig.until_done(&first).await;
     assert_eq!(code(&cancelled), Some(Code::Cancelled as i32));
     let own = rig.job_of(&second, 0);
-    for _ in 0..4 {
-        if rig.fake.submitted(&own).is_some() {
-            break;
-        }
-        rig.advance(rig.cfg.poll).await;
-    }
-    assert!(rig.fake.submitted(&own).is_some(), "the follower's own job");
+    assert!(rig.fake.submitted(&own).is_none(), "submitted before its read");
+    read.release();
+    until_now(|| rig.fake.submitted(&own).is_some()).await;
     assert!(second.finished().is_none(), "answered the other's cancel");
     rig.host_finishes(&own, 0);
     rig.until_done(&second).await;

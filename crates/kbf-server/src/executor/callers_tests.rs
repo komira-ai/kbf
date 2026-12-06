@@ -12,7 +12,9 @@ use tonic::Code;
 
 use crate::executor::rows::{OpRow, WATCH_PREFIX};
 use crate::executor::task::RunId;
-use crate::executor::tests::{Caller, IMAGE, Rig, Setup, digest_of, locked, settle, submission_of};
+use crate::executor::tests::{
+    Caller, IMAGE, Rig, Setup, digest_of, locked, settle, submission_of, until_now,
+};
 use crate::executor::{Running, job_id, stored_name};
 
 /// The grace of these tests: shorter than a job's wall limit at the fake (six minutes), so the
@@ -426,7 +428,9 @@ fn left_by_a_gone_process(rig: &Rig, operation: u64) -> String {
 }
 
 /// Catches an operation taken up with no caller that is never cancelled, or one cancelled
-/// before a client had the grace to come back: its grace starts when it is taken up.
+/// before a client had the grace to come back: its grace starts when it is taken up. At the
+/// grace the cancel waits on a read of the store and a call to the job service, which end off
+/// the runtime's thread: the test waits for the cancel with the clock still at the grace.
 #[tokio::test(start_paused = true)]
 async fn an_operation_taken_up_with_no_caller_is_cancelled_after_the_grace() {
     let rig = stored().await;
@@ -441,14 +445,17 @@ async fn an_operation_taken_up_with_no_caller_is_cancelled_after_the_grace() {
     rig.advance(SHORT).await;
     assert_eq!(rig.calls_of("CancelJob"), 0);
     rig.advance(Duration::from_millis(1)).await;
+    until_now(|| rig.calls_of("CancelJob") > 0).await;
     assert_eq!(rig.calls_of("CancelJob"), 1);
     stopped(&rig, &job);
     running.stop().await;
 }
 
 /// Catches an operation taken up that is cancelled on a read of the other frontends' callers
-/// that has not come back: that read, at the first wake of the grace, is held at the store past
-/// the end of the grace.
+/// that has not come back, or one left running once that read is back past the grace: the
+/// read, at the first wake of the grace, is held at the store until the grace is over. Nothing
+/// is cancelled while it is held; once it is let go, empty, the job is cancelled with the clock
+/// still at the grace.
 #[tokio::test(start_paused = true)]
 async fn an_operation_taken_up_is_cancelled_once_a_slow_read_of_its_callers_is_back() {
     let rig = stored().await;
@@ -462,11 +469,18 @@ async fn an_operation_taken_up_is_cancelled_once_a_slow_read_of_its_callers_is_b
     assert_eq!(rig.counted(ALONE), 1);
 
     rig.advance(SHORT).await;
-    assert_eq!(rig.calls_of("CancelJob"), 0);
+    until_now(|| read.reached()).await;
     rig.advance(Duration::from_millis(1)).await;
-    assert_eq!(rig.calls_of("CancelJob"), 1);
-    stopped(&rig, &job);
+    assert_eq!(rig.calls_of("CancelJob"), 0, "cancelled on a read not back");
+    assert_eq!(rig.counted(CANCELLED), 0);
+    assert_eq!(rig.counted(ALONE), 1);
+
     read.release();
+    until_now(|| rig.calls_of("CancelJob") > 0).await;
+    assert_eq!(rig.calls_of("CancelJob"), 1);
+    assert_eq!(rig.counted(CANCELLED), 1);
+    assert_eq!(rig.counted(ALONE), 0);
+    stopped(&rig, &job);
     running.stop().await;
 }
 
