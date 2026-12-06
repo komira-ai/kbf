@@ -100,7 +100,10 @@ async fn a_follower_of_an_operation_its_callers_cancelled_runs_the_action_itself
     let cancelled = rig.until_done(&first).await;
     assert_eq!(code(&cancelled), Some(Code::Cancelled as i32));
     let own = rig.job_of(&second, 0);
-    assert!(rig.fake.submitted(&own).is_none(), "submitted before its read");
+    assert!(
+        rig.fake.submitted(&own).is_none(),
+        "submitted before its read"
+    );
     read.release();
     until_now(|| rig.fake.submitted(&own).is_some()).await;
     assert!(second.finished().is_none(), "answered the other's cancel");

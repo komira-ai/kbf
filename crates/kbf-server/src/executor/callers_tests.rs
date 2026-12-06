@@ -463,7 +463,10 @@ async fn an_operation_taken_up_is_cancelled_once_a_slow_read_of_its_callers_is_b
     let job = left_by_a_gone_process(&rig, 52);
     let store = rig.store.as_ref().expect("a store");
     let read = store.hold_scan(&format!("{WATCH_PREFIX}{:016x}/", 52));
-    assert!(rig.cfg.live < GRACE, "the watch reads the store inside the grace");
+    assert!(
+        rig.cfg.live < GRACE,
+        "the watch reads the store inside the grace"
+    );
     let running = Running::spawn(&rig.exec);
     running.kept(1).await;
     rig.host_runs(&job);
