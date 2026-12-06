@@ -263,9 +263,9 @@ fn run_hook(slot: &Mutex<Option<(String, BeforeRead)>>, read: &str) {
     }
 }
 
-/// A read the store keeps waiting on its blocking thread, as a slow store does, until the test
-/// lets it go ([`Faulty::hold_read`], [`Faulty::hold_scan`]): the order of a run in which a read
-/// has not come back when the test looks.
+/// A read held at the store, on its blocking thread, until the test lets it go
+/// ([`Faulty::hold_read`], [`Faulty::hold_scan`]): a store slow to answer, so the test can look
+/// while the read is still out.
 pub(crate) struct Held {
     reached: Arc<AtomicBool>,
     release: std::sync::mpsc::Sender<()>,

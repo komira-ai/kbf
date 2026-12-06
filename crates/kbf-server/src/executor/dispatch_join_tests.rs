@@ -24,11 +24,11 @@ fn code(finished: &Finished) -> Option<i32> {
     }
 }
 
-/// `second`, on `other`, has joined the operation `first` runs: the join is counted when the
-/// follower's task is spawned, and that task's first turn sets its wait for the next poll at
-/// this time. Then the follower's next read of `first`'s row is held at the store, and a poll
-/// later the read has reached it: whatever the test does, that read finds what the store holds
-/// once it is let go.
+/// Waits until an Execute on another frontend has joined the operation of `first`: the join is
+/// counted when the follower's task is spawned, and that task's first turn sets its wait for
+/// the next poll at this time. Then holds the follower's next read of `first`'s row at the
+/// store, and a poll later waits until the read has reached it: whatever the test does, that
+/// read finds what the store holds once it is let go.
 async fn joined_and_held(rig: &Rig, first: &Caller) -> Held {
     until_now(|| rig.counted(JOINED) == 1).await;
     settle().await;

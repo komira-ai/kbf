@@ -453,7 +453,8 @@ async fn an_operation_taken_up_with_no_caller_is_cancelled_after_the_grace() {
 
 /// Catches an operation taken up that is cancelled on a read of the other frontends' callers
 /// that has not come back, or one left running once that read is back past the grace: the
-/// read, at the first wake of the grace, is held at the store until the grace is over. Nothing
+/// read at the watch's first wake (one `--executor-live-secs` into the grace, before it runs
+/// out) is held at the store until the grace is over. Nothing
 /// is cancelled while it is held; once it is let go, empty, the job is cancelled with the clock
 /// still at the grace.
 #[tokio::test(start_paused = true)]
@@ -462,6 +463,7 @@ async fn an_operation_taken_up_is_cancelled_once_a_slow_read_of_its_callers_is_b
     let job = left_by_a_gone_process(&rig, 52);
     let store = rig.store.as_ref().expect("a store");
     let read = store.hold_scan(&format!("{WATCH_PREFIX}{:016x}/", 52));
+    assert!(rig.cfg.live < GRACE, "the watch reads the store inside the grace");
     let running = Running::spawn(&rig.exec);
     running.kept(1).await;
     rig.host_runs(&job);
