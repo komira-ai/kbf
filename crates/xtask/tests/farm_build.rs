@@ -5,6 +5,8 @@
 //! (`buck2.calls`; the stand-in `buildrules` records its own in `buildrules.calls`). Each test reads
 //! the verb's exit status and words, those calls, and for a stale table the patch and the job
 //! summary it wrote. Nothing here reaches a network or a build farm.
+//!
+//! `farm-gate`, the release gate, is tested the same way, with the same stand-in, in [`gate`].
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -12,6 +14,8 @@ use std::process::{Command, Output};
 use kbf_testkit::dir::TestDir;
 use sha2::Digest as _;
 use xtask::farm::table::{PATCH_ARTIFACT, PATCH_FILE, summary_markdown};
+
+mod gate;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_xtask-fake");
 const XTASK: &str = env!("CARGO_BIN_EXE_xtask");

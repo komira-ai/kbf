@@ -1,0 +1,118 @@
+# The release gate on the build farm, a stage of the pipeline (pipeline.yml, the job `blackbox`,
+# `needs: [artifacts]`): the black-box contract suites of kbf, run on the farm against the kbf
+# .deb this run built, the file the release will publish. `passed` needs this stage, and the
+# release (release.yml) starts only from the pipeline's success, so a red suite here is no tag
+# and no release. There is no input, flag or variable that skips a suite or lets a red one pass.
+#
+# What runs, as one command (`cargo xtask farm-gate`, crates/xtask/src/farm/gate.rs):
+#
+# - every `blackbox_test` of //crates/kbf-blackbox (the frontend's contracts with its store, its
+#   clients and the process that stops it; crates/kbf-blackbox/README.md), each a farm job that
+#   puts this run's linux-x86_64 kbf .deb onto the farm's base image and runs its driver, with
+#   stand-ins for the job service and the store (SeaweedFS for the large objects), by
+#   `buck2 test`; the .deb is held to the run's SHA256SUMS first, and handed to the tests as the
+#   package of `-c blackbox.kbf_deb` (crates/kbf-blackbox/BUCK);
+# - //crates/kbf-executor-contract:test (the executor's contract with the job service, against a
+#   stand-in job service), which buildrules runs as a build action on the farm, by `buck2 build`.
+#
+# The gate is red unless every black-box test passed, exactly once each, the contract tests'
+# build passed, and every action ran on the farm (`local: 0`).
+#
+# The farm is reachable only on its Tailscale network, which the job joins after the xtask build
+# (no build script sees that network) as an ephemeral node with the run's OIDC token, as `tag:ci`
+# (workload identity federation: no stored secret), as farm.yml does. That token is why the job
+# runs for a push to main only: the workflow lint lets `id-token: write` be held under exactly that
+# `if:`. `cargo xtask farm-config` writes the farm's buckconfig from the organisation variables
+# FARM_*, masking the address first, and refuses an empty one: with no farm, the gate is red, not
+# skipped.
+#
+# Same hosted-runner, pinning and permission rules as ci.yml
+# (crates/kbf-integration-test/tests/repo_lints.rs); the pipeline lint
+# (crates/kbf-integration-test/tests/pipeline_workflow/gate.rs) holds this file to its shape.
+name: blackbox
+
+on:
+  workflow_call:
+
+permissions: {}
+
+# No concurrency group: the pipeline's group (pipeline.yml) is the run's.
+
+jobs:
+  blackbox:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # For the tailnet join alone: the OIDC token the farm's network trusts.
+      id-token: write
+    env:
+      BUCK2_VERSION: 2026-09-15
+      BUCK2_SHA256: 1268fce33fb61273091dd5dd8c60b65de1521a3caa36b88983813e882b7ffd89
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # xtask is built on the runner (the one cargo build of this job); its own cache.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cargo-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - run: cargo build -p xtask --locked
+      # Only a push to main writes the Cargo cache, and only when its exact key missed.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: buck2-cache
+        with:
+          path: ${{ runner.temp }}/pinned/buck2.zst
+          key: pinned-buck2-${{ env.BUCK2_VERSION }}-${{ env.BUCK2_SHA256 }}
+      - name: Install buck2 (pinned version and checksum)
+        run: cargo xtask fetch --url "https://github.com/facebook/buck2/releases/download/$BUCK2_VERSION/buck2-x86_64-unknown-linux-gnu.zst" --sha256 "$BUCK2_SHA256" --cache "$RUNNER_TEMP/pinned/buck2.zst" --out "$RUNNER_TEMP/bin/buck2" --extract zst
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.buck2-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/pinned/buck2.zst
+          key: ${{ steps.buck2-cache.outputs.cache-primary-key }}
+      # The linux-x86_64 files of the artifacts stage of this run (no run id: the same run), not
+      # rebuilt, and the run's SHA256SUMS, which the gate holds the .deb to.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: assets-linux-x86_64
+          path: dist
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: sha256sums
+          path: sums
+      - name: Join the farm's Tailscale network
+        uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:ci
+      # One command (crates/xtask/src/farm_config.rs): it masks the address, refuses an empty or
+      # multi-line value, and writes the farm's buckconfig, which every buck2 of this job reads.
+      - name: Write the farm's buckconfig
+        env:
+          FARM_ADDRESS: ${{ vars.FARM_ADDRESS }}
+          FARM_INSTANCE: ${{ vars.FARM_INSTANCE }}
+          FARM_TLS: ${{ vars.FARM_TLS || 'false' }}
+          FARM_PROPERTIES: ${{ vars.FARM_LINUX_X86_64_PROPERTIES }}
+        run: cargo xtask farm-config --address "$FARM_ADDRESS" --instance "$FARM_INSTANCE" --tls "$FARM_TLS" --properties "$FARM_PROPERTIES" --out "$HOME/.buckconfig.d/farm.buckconfig"
+      # One command (crates/xtask/src/farm/gate.rs): the .deb held to SHA256SUMS, then the contract
+      # tests built and every black-box test run on the farm with that .deb, local 0, all passed.
+      - name: The black-box suites on the build farm, with this run's kbf .deb
+        run: cargo xtask farm-gate --buck2 "$RUNNER_TEMP/bin/buck2" --deb "dist/kbf-$GITHUB_SHA-linux-x86_64.deb" --sums sums/SHA256SUMS --build //crates/kbf-executor-contract:test --blackbox //crates/kbf-blackbox:

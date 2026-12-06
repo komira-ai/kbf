@@ -11,6 +11,9 @@ push to `main` and on every pull request from a branch of this repository (not a
 Dependabot's). It is not a gate: no check of it is required, it never runs in the merge queue, and
 a build farm outage turns it red and holds nothing. Nothing of it is shipped.
 
+One farm run does gate: the release gate (`.github/workflows/blackbox.yml`, the pipeline's stage
+`blackbox`, below). A build farm outage turns it red, and that holds the release.
+
 ## What it builds
 
 `buck2 build //:ci` runs three steps for each member of the workspace, but where the member's
@@ -136,6 +139,41 @@ Some checks only `ci.yml` makes, for every member:
 - Doctests: buildrules does not run them.
 - The macOS tests (`macos-pr.yml`), the Arm run, and the jobs that need root, systemd, Docker or a
   service other than Postgres (`beta.yml`).
+
+## The release gate: the black-box suites on the farm
+
+The pipeline of a push to `main` (`.github/workflows/pipeline.yml`) has a stage `blackbox`
+(`.github/workflows/blackbox.yml`) beside `artifacts-sign` and `smoke`, and the release follows the
+pipeline's success only: a red stage is no release. Its job downloads the linux-x86_64 files of the
+run's `artifacts` stage and the run's `SHA256SUMS`, joins the farm's network as `farm.yml` does, and
+runs one command, `cargo xtask farm-gate` (`crates/xtask/src/farm/gate.rs`):
+
+1. the kbf `.deb` must be the file `SHA256SUMS` lists under its name, with that digest;
+2. buck2 must have the worker property set, as for `farm-build`;
+3. the `.deb` is copied to `crates/kbf-blackbox/candidate/kbf.deb` (git ignores the directory), and
+   every buck2 call is given `-c blackbox.kbf_deb=candidate/kbf.deb`, which makes that file, not
+   the pinned release, the package of the black-box tests (`crates/kbf-blackbox/BUCK`);
+4. `buck2 uquery "kind('_blackbox_test', //crates/kbf-blackbox:)"` lists the tests: every
+   contract of that package, so a new one joins the gate with no change to the workflow;
+5. `buck2 build //crates/kbf-executor-contract:test`: the executor's contract tests, run as a build
+   action on the farm;
+6. `buck2 test` of every black-box test: each a farm job on the farm's base image, the `.deb` put
+   onto it, its driver run against stand-ins.
+
+It is red unless each step passed, every action ran on the farm (`local: 0` for the build and for
+the tests), and the `Tests finished:` line counts one pass per black-box test and nothing else.
+`buck2 test` says `NO TESTS RAN` and exits 0 when it finds no test; that is red here. Nothing skips
+it: the workflow has no input, the job no `if:` but the push to main, the step no `if:` and no
+`continue-on-error`, and with no farm configured `farm-config` refuses and the job is red. The
+pipeline lint (`crates/kbf-integration-test/tests/pipeline_workflow/gate.rs`) holds the workflow
+to that.
+
+To run what the gate runs against another `.deb` (an older release's, to see a contract go red):
+
+```sh
+mkdir -p crates/kbf-blackbox/candidate && cp <the .deb> crates/kbf-blackbox/candidate/kbf.deb
+buck2 test -c blackbox.kbf_deb=candidate/kbf.deb //crates/kbf-blackbox:drain
+```
 
 ## Running it yourself
 

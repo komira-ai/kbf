@@ -45,7 +45,7 @@
       "finished": 5000
     }
   ],
-  "note": "gate run: pipeline 111 (ci, artifacts, artifacts-sign, smoke); smoke on the run's own kbf",
+  "note": "gate run: pipeline 111 (ci, artifacts, artifacts-sign, smoke, blackbox); smoke and the black-box suites on the run's own kbf",
   "tag": "v0.3.7",
   "not_reversible": [
     "meta-log format"

@@ -739,8 +739,12 @@ fn the_release_is_built_by_plain_cargo_on_hosted_runners() {
     let called: Vec<&str> = w.called.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(
         called,
-        [".github/workflows/ci.yml", ".github/workflows/smoke.yml"],
-        "the pipeline calls ci and smoke, besides artifacts.yml"
+        [
+            ".github/workflows/ci.yml",
+            ".github/workflows/smoke.yml",
+            ".github/workflows/blackbox.yml"
+        ],
+        "the pipeline calls ci, smoke and the black-box gate, besides artifacts.yml"
     );
     let found = problems(&w).expect("the workflows are read");
     assert!(found.is_empty(), "{}", found.join("\n"));

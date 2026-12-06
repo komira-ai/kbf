@@ -560,6 +560,7 @@ A push to `main` runs one pipeline, `pipeline.yml`:
  push to main -+-> ci ---------------------------------------------+
   (pipeline)   +-> artifacts (build) -+-> artifacts-sign (needs ci) +-> passed -> release
                |                      +-> smoke ------------------- +      (release.yml)
+               |                      +-> blackbox (the build farm) +
                +-> cancel-after-ci, cancel-after-build (cancel the run when that stage has failed)
 
  push to main --> suites: beta (beta.yml) -> release-red (the main-red issue)
@@ -582,9 +583,9 @@ A push to `main` runs one pipeline, `pipeline.yml`:
   its sums job is not. The attest jobs stay in `artifacts.yml` because an attestation's signer identity is the workflow file that
   signed, and the installers verify exactly that file. A pull request or merge-queue run has no `stage` input, so its
   build and sums jobs run as before and the attest and verify jobs never do.
-- **Each check runs once.** `ci.yml`, `artifacts.yml`, `beta.yml` and `smoke.yml` have a `workflow_call` trigger and no `push`
+- **Each check runs once.** `ci.yml`, `artifacts.yml`, `beta.yml`, `smoke.yml` and `blackbox.yml` have a `workflow_call` trigger and no `push`
   trigger of their own. `ci.yml` and `artifacts.yml` keep `pull_request` and `merge_group`, so the pull-request gate and the
-  merge queue are unchanged; `beta.yml` and `smoke.yml` have `workflow_call` alone (they never ran for a pull request); `beta.yml` is called by `suites.yml`, the others by `pipeline.yml`. In a called workflow
+  merge queue are unchanged; `beta.yml`, `smoke.yml` and `blackbox.yml` have `workflow_call` alone (they never ran for a pull request); `beta.yml` is called by `suites.yml`, the others by `pipeline.yml`. In a called workflow
   `github.event_name` and `github.ref` are the caller's, so the jobs that attest still read as a push to `main`.
 - **The pull request checks the static target.** The release builds `kbf-task` for `x86_64-unknown-linux-musl` and
   `aarch64-unknown-linux-musl` (`artifacts.yml`), where libc's type aliases differ from glibc's (`libc::Ioctl` is `c_int`, not
@@ -592,6 +593,14 @@ A push to `main` runs one pipeline, `pipeline.yml`:
   the actions cache or the pinned mirrors through `cargo xtask debs`, never `apt-get`) and the musl target, as `artifacts.yml` does, and runs
   `cargo check --locked --target x86_64-unknown-linux-musl -p kbf-task --bin kbf-task`, so a glibc-only type is red on the pull
   request and not on the release build after the merge. `kbf-task` is the only binary the release builds for a musl target.
+- **The release waits for the black-box suites on the farm.** `blackbox` (`blackbox.yml`) needs `artifacts`, so it runs beside
+  `artifacts-sign` and `smoke`, and `passed` needs it. Its one job downloads the run's `assets-linux-x86_64` and `sha256sums`
+  (no run id), joins the build farm's network, and runs `cargo xtask farm-gate`: the linux-x86_64 kbf `.deb`, held to the sums,
+  becomes the package of every `blackbox_test` of `crates/kbf-blackbox` (`-c blackbox.kbf_deb`), which run as farm jobs by
+  `buck2 test` (the frontend against stand-ins of its store and job service), and `//crates/kbf-executor-contract:test` (the
+  executor against a stand-in job service) is built on the farm; red unless every test passed and nothing ran on the runner.
+  No input, flag or variable skips it, and with no farm configured it is red. The pipeline lint (`pipeline_workflow/gate.rs`)
+  holds the file to that.
 - **Smoke tests the files that will be released.** `smoke` needs `artifacts` (the build call), so it runs beside `artifacts-sign` in the same run, and downloads that run's
   `assets-*` and `sha256sums` artifacts (no run id), checks them with `verify-assets sums`, checks the tarball's `kbf` with `build-commit check-asset` (this commit, a
   release build), and the smoke farm runs the `kbf` out of the linux-x86_64 tarball. The release then publishes those same files (`release.yml` downloads them from the same
@@ -680,7 +689,7 @@ and the notes (items 1 to 3) are built. There is no hand-started dry run: a fail
 
 The additions:
 
-1. **No verdict gates the release (a maintainers' ruling).** Release gating is the successful `pipeline` run (`ci`, `artifacts`, `artifacts-sign` and `smoke`; `artifacts-sign` needs `ci` and `artifacts`, `smoke` needs `artifacts`) that started the release, and `release verify` in the `notes` job: the attestations and the release set, and the tag (annotated,
+1. **No verdict gates the release (a maintainers' ruling).** Release gating is the successful `pipeline` run (`ci`, `artifacts`, `artifacts-sign`, `smoke` and `blackbox`; `artifacts-sign` needs `ci` and `artifacts`, `smoke` and `blackbox` need `artifacts`) that started the release, and `release verify` in the `notes` job: the attestations and the release set, and the tag (annotated,
    on main, naming this commit). This is a release-process check in GitHub; it is **not host-update trust** (hosts never read
    the tag, and verify only the artifact attestation). Nothing judges a verdict document: the annotated tag's message carries
    the **Beta record** `release verdict-write` wrote (commit, set hash, tag, the pipeline run), as an audit record. A tag with no

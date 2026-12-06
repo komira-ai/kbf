@@ -5,3 +5,5 @@
 **/*.rs.bk
 .buckconfig.local
 buck-out/
+# The package a release gate run tests (crates/kbf-blackbox/BUCK, `cargo xtask farm-gate`)
+/crates/kbf-blackbox/candidate/
