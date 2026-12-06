@@ -15,6 +15,7 @@ use kbf_testkit::dir::TestDir;
 use sha2::Digest as _;
 use xtask::farm::table::{PATCH_ARTIFACT, PATCH_FILE, summary_markdown};
 
+#[path = "farm_build/gate.rs"]
 mod gate;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_xtask-fake");
