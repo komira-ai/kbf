@@ -315,8 +315,9 @@ pub struct Args {
     pub shutdown_timeout_secs: u64,
     /// How often, in seconds, every open Execute and WaitExecution stream is sent its
     /// operation again (same name, not done, current stage), so a load balancer's idle
-    /// timeout never cuts a long action. 0 sends none.
-    #[arg(long, default_value_t = 30)]
+    /// timeout never cuts a long action, and a client that PINGs a connection after 30 s
+    /// without a read (Buck2) has no PING out when its path stalls. 0 sends none.
+    #[arg(long, default_value_t = 10)]
     pub progress_interval_secs: u64,
     /// How often, in seconds, the REAPI and worker listeners send an HTTP/2 PING on a
     /// quiet connection. 0 sends none and closes none (`--http2-keepalive-timeout-secs` unused).

@@ -118,9 +118,9 @@ Options:
           [default: 0]
 
       --progress-interval-secs <PROGRESS_INTERVAL_SECS>
-          How often, in seconds, every open Execute and WaitExecution stream is sent its operation again (same name, not done, current stage), so a load balancer's idle timeout never cuts a long action. 0 sends none
+          How often, in seconds, every open Execute and WaitExecution stream is sent its operation again (same name, not done, current stage), so a load balancer's idle timeout never cuts a long action, and a client that PINGs a connection after 30 s without a read (Buck2) has no PING out when its path stalls. 0 sends none
           
-          [default: 30]
+          [default: 10]
 
       --http2-keepalive-interval-secs <HTTP2_KEEPALIVE_INTERVAL_SECS>
           How often, in seconds, the REAPI and worker listeners send an HTTP/2 PING on a quiet connection. 0 sends none and closes none (`--http2-keepalive-timeout-secs` unused)

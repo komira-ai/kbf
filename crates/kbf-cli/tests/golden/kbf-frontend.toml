@@ -330,8 +330,8 @@ pack-index = false
 # placement-load = "MODE"
 # Retired: no longer read, kbf schedules nothing. Accepted and ignored for one release
 # placement-predictions = "MODE"
-# How often, in seconds, every open Execute and WaitExecution stream is sent its operation again (same name, not done, current stage), so a load balancer's idle timeout never cuts a long action. 0 sends none
-progress-interval-secs = 30
+# How often, in seconds, every open Execute and WaitExecution stream is sent its operation again (same name, not done, current stage), so a load balancer's idle timeout never cuts a long action, and a client that PINGs a connection after 30 s without a read (Buck2) has no PING out when its path stalls. 0 sends none
+progress-interval-secs = 10
 # Retired: no longer read, kbf schedules nothing. Accepted and ignored for one release
 # qos-allowed = "LEVELS"
 # How often, in milliseconds, a frontend asks each of the dependencies behind `GET /readyz` (the storage node, the state store, the storage map) again, in the background. `GET /readyz` and the REAPI listener's `grpc.health.v1` service answer from the last answers at once and wait for no probe; a probe that has not answered within `--readyz-store-timeout-ms` counts as failed
