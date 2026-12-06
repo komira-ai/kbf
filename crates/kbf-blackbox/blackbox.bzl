@@ -9,6 +9,8 @@ it is the program, and what the driver is to run is a file there too:
   under `pg_run`, which starts a private server for the run;
 - `seaweedfs.tar.gz`, SeaweedFS's release archive, which the driver unpacks for the large-object cases;
 - `cases`, the cases this driver runs, one a line.
+
+`kbf_package`: the kbf package the tests run, the pin or a candidate file (BUCK says when each).
 """
 
 def _impl(ctx):
@@ -43,3 +45,19 @@ blackbox_driver = rule(
         "seaweedfs": attrs.dep(default = "//crates/kbf-blackbox:seaweedfs_linux_amd64"),
     },
 )
+
+def kbf_package(pin):
+    """The kbf package of the tests: `pin` (a `blackbox_test` pin, its `candidate` keys included), or, when `-c blackbox.kbf_deb=<path>` is
+    given, the label of an `export_file` of that file, which must be under `candidate/` of this package. Both `kbf_deb` and `kbf_url` given is
+    refused: a run tests one package."""
+    deb = read_config("blackbox", "kbf_deb", "")
+    if not deb.strip():
+        return pin
+    who = "//{}".format(native.package_name())
+    if read_config("blackbox", "kbf_url", None) != None:
+        fail("{}: -c blackbox.kbf_deb and -c blackbox.kbf_url name two packages; a run tests one".format(who))
+    parts = deb.split("/")
+    if len(parts) < 2 or parts[0] != "candidate" or any([p in ("", ".", "..") for p in parts]):
+        fail("{}: -c blackbox.kbf_deb={} is not a file under candidate/ of this package".format(who, repr(deb)))
+    native.export_file(name = "kbf_candidate_deb", src = deb)
+    return ":kbf_candidate_deb"

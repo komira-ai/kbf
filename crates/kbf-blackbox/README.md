@@ -40,6 +40,14 @@ image, and the driver run with that root. Run one with `buck2 test //crates/kbf-
 `drain`, `large_put`). The driver's directory holds buildrules' `pg_run` and Postgres tree, SeaweedFS's release archive and the list of its
 cases; with no Postgres server named, the driver runs itself again under `pg_run`.
 
+### The release gate
+
+A release waits for these tests. The pipeline's stage `blackbox` (`.github/workflows/blackbox.yml`) runs `cargo xtask farm-gate`, which copies
+the run's linux-x86_64 kbf `.deb` (held to the run's `SHA256SUMS`) to `candidate/kbf.deb` of this directory and runs every `blackbox_test` of
+`BUCK` with `-c blackbox.kbf_deb=candidate/kbf.deb`: the package is then that file, not the pin. The gate is red unless each test passes
+(docs/farm.md, "The release gate"). `-c blackbox.kbf_deb` names a file under `candidate/` (which git ignores), and is refused beside
+`-c blackbox.kbf_url`.
+
 ### Runs against older releases
 
 The package is the pin `candidate = "kbf"`; `-c blackbox.kbf_url=... -c blackbox.kbf_sha256=... -c blackbox.kbf_size=...` runs the cases

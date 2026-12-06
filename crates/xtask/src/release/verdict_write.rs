@@ -97,7 +97,7 @@ pub fn build(a: &WriteArgs, now: u64) -> Result<ResultDoc, Error> {
     doc.finished = Some(at);
     doc.tag = Some(a.tag.clone());
     doc.note = Some(format!(
-        "gate run: pipeline {} (ci, artifacts, artifacts-sign, smoke); smoke on the run's own kbf",
+        "gate run: pipeline {} (ci, artifacts, artifacts-sign, smoke, blackbox); smoke and the black-box suites on the run's own kbf",
         a.pipeline_run
     ));
     doc.not_reversible = a.not_reversible.clone();

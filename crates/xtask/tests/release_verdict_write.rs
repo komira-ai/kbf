@@ -157,7 +157,7 @@ fn each_of_the_three_gates_is_a_green_gate_and_the_note_names_the_runs() {
     let note = doc.note.expect("a note");
     assert_eq!(
         note,
-        "gate run: pipeline 111 (ci, artifacts, artifacts-sign, smoke); smoke on the run's own kbf"
+        "gate run: pipeline 111 (ci, artifacts, artifacts-sign, smoke, blackbox); smoke and the black-box suites on the run's own kbf"
     );
 }
 

@@ -3,6 +3,7 @@
 #   ci --------------------------------------------+
 #   artifacts (build) --+--> artifacts-sign (also needs ci) --+--> passed --> the release (release.yml)
 #                       +--> smoke -------------------------+
+#                       +--> blackbox (the build farm) -----+
 #
 # ci.yml is the pull-request gate, run again on the merged result. artifacts.yml is called twice.
 # `artifacts` (stage build) builds and sums the files of the commit and needs nothing, so its
@@ -12,10 +13,15 @@
 # attestation. smoke.yml needs only `artifacts`, so it runs beside the signing: it is the one job
 # that tests the files the build stage made (the files `artifacts-sign` signs beside it). It
 # assembles and checks the files of this run's artifacts (no run id, no rebuild) and runs the
-# images the stage built. The release (release.yml) publishes the same files; it starts from this
-# workflow's success and from nothing else. Each stage is a called workflow (`workflow_call`), so
-# the pull request and the merge queue keep running ci.yml and artifacts.yml as before and a push
-# to main runs each check exactly once: none of the three has a push trigger of its own. `passed`
+# images the stage built. blackbox.yml needs only `artifacts` too, and runs beside them: the
+# release gate on the build farm, where the black-box contract suites of the frontend
+# (crates/kbf-blackbox, its every `blackbox_test`) run against the linux-x86_64 kbf .deb this run
+# built, and the executor's contract tests (crates/kbf-executor-contract) run beside them; red
+# unless every one passed, with no way to skip one. The release (release.yml) publishes the same
+# files; it starts from this workflow's success and from nothing else. Each stage is a called
+# workflow (`workflow_call`), so the pull request and the merge queue keep running ci.yml and
+# artifacts.yml as before and a push to main runs each check exactly once: none of the stages'
+# workflows has a push trigger of its own. `passed`
 # needs every stage (the two artifacts calls included), and does nothing else: a skipped stage
 # skips it.
 #
@@ -50,10 +56,12 @@
 # push that waits in the group has built nothing yet.
 #
 # Least privilege. A called workflow gets at most what its caller job grants. Every stage gets
-# `contents: read`; only the two calls of artifacts.yml are also granted the two scopes that sign
-# build provenance (`id-token`, `attestations`), under the same exact `if:` the signing jobs of
-# artifacts.yml carry (their own adds the sign stage), and those jobs alone use them: they are
-# skipped in the build call, which runs beside ci and so cannot sign (the build call has the grant
+# `contents: read`; the `blackbox` call is also granted `id-token: write`, under the push-to-main
+# `if:` below, for its one job's join of the farm's Tailscale network, which signs nothing. Only
+# the two calls of artifacts.yml are also granted the two scopes that sign build provenance
+# (`id-token`, `attestations`), under the same exact `if:` the signing jobs of artifacts.yml carry
+# (their own adds the sign stage), and those jobs alone use them: they are skipped in the build
+# call, which runs beside ci and so cannot sign (the build call has the grant
 # because a called workflow is checked against it statically; tests/pipeline_workflow requires
 # every signing job of artifacts.yml to be in the sign stage). The two cancel jobs alone hold
 # `actions: write`, to cancel this run, and nothing else, under the exact `if:` above, and the
@@ -121,6 +129,18 @@ jobs:
     permissions:
       contents: read
 
+  # The release gate on the build farm (blackbox.yml): the black-box suites and the executor's
+  # contract tests, against the kbf .deb `artifacts` built, beside `artifacts-sign` and `smoke`.
+  # `id-token: write` is for the farm's Tailscale join alone, which is why the call, like its job,
+  # runs for a push to main only.
+  blackbox:
+    needs: [artifacts]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/blackbox.yml
+    permissions:
+      contents: read
+      id-token: write
+
   # The fail-fast (see "Fail fast"): each of the two stages that start the run, when it ends red,
   # cancels the run. A job that needs a stage runs only when the stage has ended, so these cost
   # nothing on a green push (skipped) and a few seconds on a red one.
@@ -153,10 +173,10 @@ jobs:
   # Needs every stage and does nothing: the pipeline is green when this ran (a stage that failed
   # or was cancelled skips it).
   passed:
-    needs: [ci, artifacts, artifacts-sign, smoke]
+    needs: [ci, artifacts, artifacts-sign, smoke, blackbox]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - run: echo "ci, artifacts, artifacts-sign and smoke passed"
+      - run: echo "ci, artifacts, artifacts-sign, smoke and blackbox passed"

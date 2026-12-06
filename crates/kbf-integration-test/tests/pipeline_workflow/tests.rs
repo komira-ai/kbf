@@ -9,7 +9,7 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(crate::repo_root().join(DIR).join(name)).expect(name)
 }
 
-fn real() -> Files {
+pub(super) fn real() -> Files {
     let mut others = Vec::new();
     for entry in std::fs::read_dir(crate::repo_root().join(DIR)).expect("workflow dir") {
         let name = entry
@@ -24,6 +24,7 @@ fn real() -> Files {
             "artifacts.yml",
             "beta.yml",
             "smoke.yml",
+            "blackbox.yml",
             "release.yml",
         ];
         if (name.ends_with(".yml") || name.ends_with(".yaml")) && !own.contains(&name.as_str()) {
@@ -37,13 +38,14 @@ fn real() -> Files {
         artifacts: read("artifacts.yml"),
         beta: read("beta.yml"),
         smoke: read("smoke.yml"),
+        blackbox: read("blackbox.yml"),
         release: read("release.yml"),
         others,
     }
 }
 
 /// The problems with `from` replaced by `to` once in the file `file`, which must hold it once.
-fn plant(file: &str, from: &str, to: &str) -> Vec<String> {
+pub(super) fn plant(file: &str, from: &str, to: &str) -> Vec<String> {
     let mut files = real();
     let text = match file {
         "pipeline.yml" => &mut files.pipeline,
@@ -52,6 +54,7 @@ fn plant(file: &str, from: &str, to: &str) -> Vec<String> {
         "artifacts.yml" => &mut files.artifacts,
         "beta.yml" => &mut files.beta,
         "smoke.yml" => &mut files.smoke,
+        "blackbox.yml" => &mut files.blackbox,
         "release.yml" => &mut files.release,
         other => panic!("no file {other}"),
     };
@@ -78,7 +81,7 @@ fn plant_nth(file: &str, from: &str, to: &str, nth: usize) -> Vec<String> {
     problems(&files).unwrap_or_else(|e| vec![e])
 }
 
-fn red(found: &[String], want: &str) {
+pub(super) fn red(found: &[String], want: &str) {
     assert!(
         found.iter().any(|p| p.contains(want)),
         "want a problem with `{want}`: {found:#?}"
@@ -431,7 +434,7 @@ fn the_run_is_green_only_when_every_stage_is() {
     red(
         &plant(
             "pipeline.yml",
-            "    needs: [ci, artifacts, artifacts-sign, smoke]\n",
+            "    needs: [ci, artifacts, artifacts-sign, smoke, blackbox]\n",
             "    needs: [ci, artifacts, artifacts-sign]\n",
         ),
         "the job `passed` needs",
@@ -439,7 +442,7 @@ fn the_run_is_green_only_when_every_stage_is() {
     red(
         &plant(
             "pipeline.yml",
-            "    needs: [ci, artifacts, artifacts-sign, smoke]\n",
+            "    needs: [ci, artifacts, artifacts-sign, smoke, blackbox]\n",
             "    needs: [ci, artifacts, smoke, cancel-after-ci]\n",
         ),
         "the job `passed` needs",

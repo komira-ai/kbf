@@ -4,14 +4,16 @@
 //! real files must report none, and `tests` plants a defect for each rule.
 //!
 //! - **One pipeline.** `pipeline.yml` runs on a push to `branches: [main]` and on nothing
-//!   else, with the jobs [`JOBS`]. `ci`, `artifacts`, `artifacts-sign` and `smoke` call
-//!   `ci.yml`, `artifacts.yml`, `artifacts.yml` and `smoke.yml`. `ci` and `artifacts` (the
-//!   builds, `with: stage: build`) need nothing and start together; `artifacts-sign` (the attest
-//!   and verify jobs, `with: stage: sign`) needs `ci` and `artifacts`, and `smoke`, the one job
-//!   that tests the artifacts, needs `artifacts` alone, so it runs beside the signing (a commit
-//!   that fails the gate is built but not signed; the smoke reads the built files, which need no
-//!   signature). No stage can pass or run after a red one, so a red or cancelled stage stops the
-//!   stages after it.
+//!   else, with the jobs [`JOBS`]. `ci`, `artifacts`, `artifacts-sign`, `smoke` and `blackbox`
+//!   call `ci.yml`, `artifacts.yml`, `artifacts.yml`, `smoke.yml` and `blackbox.yml`. `ci` and
+//!   `artifacts` (the builds, `with: stage: build`) need nothing and start together;
+//!   `artifacts-sign` (the attest and verify jobs, `with: stage: sign`) needs `ci` and
+//!   `artifacts`, and `smoke`, which tests the artifacts, needs `artifacts` alone, so it runs
+//!   beside the signing (a commit that fails the gate is built but not signed; the smoke reads the
+//!   built files, which need no signature). `blackbox`, the release gate on the build farm, needs
+//!   `artifacts` alone too: it runs the black-box suites on the farm against the run's kbf `.deb`
+//!   ([`gate`] holds `blackbox.yml`). No stage can pass or run after a red one, so a red or
+//!   cancelled stage stops the stages after it.
 //! - **The source suite is not in the pipeline.** `beta.yml` (about an hour of tests) is called
 //!   by the job `beta` of `suites.yml` and by nothing else; `pipeline.yml` does not call it, so
 //!   the release, which follows the pipeline's success, never waits for it (`suites_workflow`
@@ -24,16 +26,16 @@
 //!   needs only jobs under it (a skipped `need` would skip it and let an unsigned commit pass).
 //! - **Everything must pass.** `passed` needs every stage and has no `if:`, so the run is green
 //!   only when each stage is, and the release (which follows the run's success) is made only
-//!   then.
+//!   then: a red black-box suite is no release.
 //! - **Fail fast.** [`CANCELS`] are two jobs, `cancel-after-ci` and `cancel-after-build`, each
 //!   needing exactly one of the two stages that start the run. Each runs only when that stage has
 //!   failed, for a push to main (the one condition, [`CANCEL_IF`], the workflow lint lets hold
 //!   `actions: write`), holds exactly `actions: write`, and has one step: `gh run cancel` for this
 //!   run with the token in its environment. It checks out and builds nothing, so no repository code
 //!   runs beside the token. A skipped job holds no runner, so a green push pays for neither.
-//! - **Each check once.** The four called workflows have a `workflow_call` trigger and no
+//! - **Each check once.** The called workflows have a `workflow_call` trigger and no
 //!   `push` trigger; `ci.yml` and `artifacts.yml` keep `pull_request` and `merge_group`;
-//!   `beta.yml` and `smoke.yml` have `workflow_call` alone. The jobs that call them are one
+//!   `beta.yml`, `smoke.yml` and `blackbox.yml` have `workflow_call` alone. The jobs that call them are one
 //!   each (`suites.yml#beta` for `beta.yml`, the pipeline's for the others), but for
 //!   `artifacts.yml`, which `artifacts` (stage build) and `artifacts-sign` (stage sign) call, so a
 //!   push to main runs each check once.
@@ -49,8 +51,9 @@
 //!   newest. Nothing in it releases (no environment, no secret, no token of the release bot). The
 //!   release is another workflow, in a group of its own that never cancels (`release_workflow`
 //!   holds that rule), started by the success of a run of this one.
-//! - **Least privilege.** Every job has `contents: read` and nothing else but the signing
-//!   scopes of the two calls of `artifacts.yml` (the build call has them only because a called
+//! - **Least privilege.** Every job has `contents: read` and nothing else but the `id-token:
+//!   write` of `blackbox` (its job joins the farm's network with the run's OIDC token, under the
+//!   push-to-main `if:` [`SIGNING_IF`]), the signing scopes of the two calls of `artifacts.yml` (the build call has them only because a called
 //!   workflow is checked against its caller's grant statically; its signing jobs are skipped),
 //!   the `actions: read` of `ci` (its `test` job waits for the coverage shards' artifacts) and
 //!   the `actions: write` of the two cancel jobs, which hold nothing else; a called workflow gets at most what its caller job grants
@@ -58,26 +61,30 @@
 
 use super::workflows;
 
+mod gate;
+
 /// The pipeline's `name:`, which `release.yml` follows.
 const NAME: &str = "pipeline";
 
 /// The jobs, in file order.
-const JOBS: [&str; 7] = [
+const JOBS: [&str; 8] = [
     "ci",
     "artifacts",
     "artifacts-sign",
     "smoke",
+    "blackbox",
     "cancel-after-ci",
     "cancel-after-build",
     "passed",
 ];
 
 /// `(job, workflow file, the jobs it needs)`: the stages, in order.
-const STAGES: [(&str, &str, &[&str]); 4] = [
+const STAGES: [(&str, &str, &[&str]); 5] = [
     ("ci", "ci.yml", &[]),
     ("artifacts", "artifacts.yml", &[]),
     ("artifacts-sign", "artifacts.yml", &["ci", "artifacts"]),
     ("smoke", "smoke.yml", &["artifacts"]),
+    (gate::JOB, gate::FILE, &["artifacts"]),
 ];
 
 /// The source suite: its file, called by the job [`SUITE_JOB`] of `suites.yml` and by no job of
@@ -171,6 +178,7 @@ pub struct Files {
     pub artifacts: String,
     pub beta: String,
     pub smoke: String,
+    pub blackbox: String,
     pub release: String,
     /// Every other workflow file, `(name, text)`.
     pub others: Vec<(String, String)>,
@@ -182,6 +190,7 @@ impl Files {
             "ci.yml" => &self.ci,
             "artifacts.yml" => &self.artifacts,
             "smoke.yml" => &self.smoke,
+            gate::FILE => &self.blackbox,
             _ => &self.beta,
         }
     }
@@ -220,6 +229,7 @@ pub fn problems(files: &Files) -> Result<Vec<String>, String> {
     each_check_once(files, &mut out)?;
     beta_needs_nothing_of_the_run(&files.beta, &mut out);
     smoke_consumes_the_run(&files.smoke, &mut out)?;
+    gate::rules(&files.blackbox, &mut out)?;
     fail_fast(&files.pipeline, &mut out)?;
     release_follows(files, &mut out)?;
     Ok(out)
@@ -267,7 +277,7 @@ fn pipeline(files: &Files, out: &mut Vec<String>) -> Result<(), String> {
         let want_needs: Vec<String> = needs.iter().map(|n| (*n).to_owned()).collect();
         if have != want_needs {
             out.push(format!(
-                "the job `{job}` needs {have:?}, not {want_needs:?}: the builds start with ci, signing needs ci and the build call, and smoke needs the build call"
+                "the job `{job}` needs {have:?}, not {want_needs:?}: the builds start with ci, signing needs ci and the build call, and smoke and the black-box gate need the build call"
             ));
         }
         let steps = workflows::job_steps(text, job);
@@ -277,7 +287,8 @@ fn pipeline(files: &Files, out: &mut Vec<String>) -> Result<(), String> {
             ));
         }
         let condition = workflows::job_condition(text, job)?;
-        let want_if = (job == BUILD_JOB || job == SIGNING_JOB).then_some(SIGNING_IF);
+        let want_if =
+            (job == BUILD_JOB || job == SIGNING_JOB || job == gate::JOB).then_some(SIGNING_IF);
         if condition.as_deref() != want_if {
             out.push(format!(
                 "the job `{job}` has `if: {}`, not {}: a stage that can be skipped lets the later stages and the release run without it",
@@ -343,6 +354,8 @@ fn permissions(text: &str, out: &mut Vec<String>) -> Result<(), String> {
             ],
             // The `test` job of ci.yml lists the run's jobs and artifacts, to wait for the shards.
             "ci" => vec![("contents", "read"), ("actions", "read")],
+            // The gate's job joins the farm's network with the run's OIDC token.
+            gate::JOB => vec![("contents", "read"), ("id-token", "write")],
             "cancel-after-ci" | "cancel-after-build" => vec![("actions", "write")],
             _ => vec![("contents", "read")],
         };
@@ -453,13 +466,13 @@ fn called(files: &Files, out: &mut Vec<String>) -> Result<(), String> {
         if has(&events, "push") {
             out.push(format!("{file} has a `push` trigger: a push to main would run it beside the pipeline, and each check must run once"));
         }
-        let pull_requests = !matches!(file, "beta.yml" | "smoke.yml");
+        let pull_requests = !matches!(file, "beta.yml" | "smoke.yml" | gate::FILE);
         for event in ["pull_request", "merge_group"] {
             if pull_requests && !has(&events, event) {
                 out.push(format!("{file} does not run on `{event}`: the pull-request gate and the merge queue keep running it"));
             }
             if !pull_requests && has(&events, event) {
-                out.push(format!("{file} runs on `{event}`: beta and smoke are called workflows of a push to main, and run nowhere else"));
+                out.push(format!("{file} runs on `{event}`: beta, smoke and the black-box gate are called workflows of a push to main, and run nowhere else"));
             }
         }
         if let Some((group, _)) = workflows::concurrency(text)?
@@ -481,6 +494,7 @@ fn each_check_once(files: &Files, out: &mut Vec<String>) -> Result<(), String> {
         ("artifacts.yml", &files.artifacts),
         ("beta.yml", &files.beta),
         ("smoke.yml", &files.smoke),
+        (gate::FILE, &files.blackbox),
         ("release.yml", &files.release),
     ];
     all.extend(files.others.iter().map(|(n, t)| (n.as_str(), t.as_str())));

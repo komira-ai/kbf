@@ -15,10 +15,11 @@ stages:
   # pipeline.yml, on a push to main, runs the stages that lead to the release: ci (the
   # pull-request gate, ci.yml, run again on the merged result) and the build calls of
   # artifacts.yml start together (stage `build`, no signing); the signing call (`artifacts-sign`)
-  # needs ci and the build call, and the smoke (stage `beta`, smoke.yml) needs the build call
-  # alone, so it runs beside the signing. The release (prod) is a workflow of its own started
-  # by the pipeline's success, which needs ci, build and the smoke stage (`after: [beta]`, which
-  # follows build, which follows ci), and does not wait for the suite. The pipeline's own jobs
+  # needs ci and the build call, and the smoke (stage `beta`, smoke.yml) and the release gate on
+  # the build farm (stage `blackbox`, blackbox.yml) each need the build call alone, so they run
+  # beside the signing. The release (prod) is a workflow of its own started by the pipeline's
+  # success, which needs ci, build, the smoke stage and the gate (`after: [beta, blackbox]`, each
+  # of which follows build, which follows ci), and does not wait for the suite. The pipeline's own jobs
   # are the callers of the stage workflows, `cancel-after-ci` and `cancel-after-build` (the
   # fail-fast: each waits for one of the two stages the run starts with and cancels the run when it
   # has failed, so they belong to the stage the run starts with, and their trigger is `push`) and
@@ -68,6 +69,16 @@ stages:
     after: [build]
     result: artifacts checked
     events: [workflow_call]
+  # blackbox.yml, called by the pipeline after build (beside signing and the smoke): the release
+  # gate on the build farm. Every black-box contract suite of the frontend (crates/kbf-blackbox)
+  # runs as a farm job against the linux-x86_64 kbf .deb of build's own run, and the executor's
+  # contract tests (crates/kbf-executor-contract) run on the farm beside them. `passed` needs it,
+  # so a red suite is no release. blackbox.yml has no trigger of its own.
+  - name: blackbox
+    runs: actions
+    after: [build]
+    result: black-box suites green on the farm
+    events: [workflow_call]
   # release.yml plans, verifies, tags with the release bot, publishes, bumps the internal
   # repository, publishes the release's native .debs to the apt repository (suite testing, an
   # install check on each architecture, then suite stable), and its `gamma` job proves the farm
@@ -76,10 +87,11 @@ stages:
   # started by the completion of a successful pipeline run (`workflow_run`), the one workflow
   # that is, so that the release is a run of its own that no push cancels once it has started.
   # gamma.yml is deleted, and the 24 hour bake and its verdict run outside Actions. It waits
-  # for the pipeline (ci, build and the smoke stage `beta`), not for the suite.
+  # for the pipeline (ci, build, the smoke stage `beta` and the gate `blackbox`), not for the
+  # suite.
   - name: prod
     runs: actions
-    after: [beta]
+    after: [beta, blackbox]
     result: release.json
     events: [workflow_run]
   # hostkeeper-desired.yml sets the release as the desired version of kbf on hostkeeper's
@@ -106,6 +118,11 @@ jobs:
     signing: true
   - job: pipeline.yml#smoke
     stage: beta
+  # Granted `id-token: write` for the gate's join of the farm's Tailscale network, which signs
+  # nothing: the row is `signing: true` because the call holds it, which only a signing row may.
+  - job: pipeline.yml#blackbox
+    stage: blackbox
+    signing: true
   - job: pipeline.yml#cancel-after-ci
     stage: ci
   - job: pipeline.yml#cancel-after-build
@@ -136,6 +153,11 @@ jobs:
     stage: build
   - job: smoke.yml#smoke
     stage: beta
+  # Joins the farm's Tailscale network with the run's OIDC token and signs nothing: the row is
+  # `signing: true` because the job holds `id-token: write`, which only a signing row may.
+  - job: blackbox.yml#blackbox
+    stage: blackbox
+    signing: true
   # Called by suites.yml#beta; its `release-red` job opens, comments on and closes the
   # RELEASE-RED issue and writes nothing else.
   - job: suites.yml#beta

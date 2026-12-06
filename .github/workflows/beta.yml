@@ -6,7 +6,8 @@
 # stage lint (crates/kbf-integration-test/tests/workflows/stages.rs) allows `workflow_call` only.
 #
 # This suite is not part of the pipeline (pipeline.yml) and so never gates the release: it takes
-# about an hour, and a release that waited for it would be that hour late. suites.yml runs it
+# about an hour, and a release that waited for it would be that hour late. The black-box contract
+# suites do gate it: they are the pipeline's stage `blackbox` (blackbox.yml), on the build farm. suites.yml runs it
 # beside the pipeline; when it is red, its `release-red` job keeps the RELEASE-RED issue
 # (`cargo xtask release-red`). pipeline_workflow refuses a call of this file from pipeline.yml.
 #

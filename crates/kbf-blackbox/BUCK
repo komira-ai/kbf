@@ -1,7 +1,7 @@
 load("@buildrules//rules/blackbox:defs.bzl", "blackbox_test")
 load("@buildrules//rules/core:pinned_file.bzl", "pinned_file")
 load("//:buildrules.bzl", "cargo_package")
-load(":blackbox.bzl", "blackbox_driver")
+load(":blackbox.bzl", "blackbox_driver", "kbf_package")
 
 cargo_package(path = ".")
 
@@ -17,15 +17,21 @@ pinned_file(
 # The farm's one base image: Ubuntu 24.04 (noble-20260917), the linux-amd64 manifest, as in buildrules' rules/blackbox/tests.
 _IMAGE = "docker://docker.io/library/ubuntu@sha256:f610ab94648195aa356059f5b41d6085c9d4d903c072430cdd1af7bdb646106b"
 
-# The package under test: the released kbf .deb (it puts `kbf` at /usr/bin/kbf). A release passes the package it is about to publish
-# with `-c blackbox.kbf_url=... -c blackbox.kbf_sha256=... -c blackbox.kbf_size=...`; an older release's three values run the cases
-# against it (README.md, "Runs against older releases").
-_KBF = {
+# The package under test: the released kbf .deb (it puts `kbf` at /usr/bin/kbf), the pin below. Two ways replace it:
+#
+# - `-c blackbox.kbf_url=... -c blackbox.kbf_sha256=... -c blackbox.kbf_size=...`: another release's .deb, by its download (README.md,
+#   "Runs against older releases").
+# - `-c blackbox.kbf_deb=candidate/kbf.deb`: a .deb that has no download yet, a file of this package's directory (`candidate/`, which git
+#   ignores). The release gate (`cargo xtask farm-gate`, README.md, "The release gate") copies there the .deb of the pipeline run it
+#   gates, the bytes the release will publish, and names it so; buck2 sends the file to the farm as an input of the test.
+#
+# Naming both is refused: a gate must test the one package it was given.
+_KBF = kbf_package({
     "url": "https://github.com/komira-ai/kbf/releases/download/v0.0.170/kbf-fed38297e84e6be8dc4d9f30de882f82e4cee47e-linux-x86_64.deb",
     "sha256": "243b27c2b651016982d4e2033622d1d9288a9a4d13382cd140dde2fa2caadbca",
     "size": 32894784,
     "candidate": "kbf",
-}
+})
 
 # One test per contract (README.md): its driver runs that contract's cases against the package, on the farm (`buck2 test`; `buck2
 # build` runs nothing), as an ordinary user with loopback and no other network.
