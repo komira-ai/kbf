@@ -233,6 +233,9 @@ pub(crate) struct Faulty {
     /// Run once, just before the first read of a key under the prefix: another process's
     /// write landing between two reads of a caller.
     pub before_read: Mutex<Option<(String, BeforeRead)>>,
+    /// Run once, just before the first scan of a prefix under the hook's prefix: as
+    /// [`Faulty::before_read`] is for a read of one key.
+    pub before_scan: Mutex<Option<(String, BeforeRead)>>,
     /// How many reads of one key were made.
     pub reads: AtomicU64,
     /// How many reads panicked ([`Faulty::reads_panic`]): a read runs on a blocking thread, so a
@@ -242,8 +245,57 @@ pub(crate) struct Faulty {
     pub batches: AtomicU64,
 }
 
-/// What [`Faulty::before_read`] runs.
+/// What [`Faulty::before_read`] and [`Faulty::before_scan`] run.
 pub(crate) type BeforeRead = Box<dyn FnOnce() + Send>;
+
+/// Runs, and takes away, the hook in `slot` when `read` (a key or a scanned prefix) is under its
+/// prefix.
+fn run_hook(slot: &Mutex<Option<(String, BeforeRead)>>, read: &str) {
+    let armed = {
+        let mut hook = locked(slot);
+        match hook.as_ref() {
+            Some((prefix, _)) if read.starts_with(prefix.as_str()) => hook.take(),
+            _ => None,
+        }
+    };
+    if let Some((_, run)) = armed {
+        run();
+    }
+}
+
+/// A read held at the store, on its blocking thread, until the test lets it go
+/// ([`Faulty::hold_read`], [`Faulty::hold_scan`]): a store slow to answer, so the test can look
+/// while the read is still out.
+pub(crate) struct Held {
+    reached: Arc<AtomicBool>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl Held {
+    /// Whether the read has reached the store and waits there.
+    pub(crate) fn reached(&self) -> bool {
+        self.reached.load(Ordering::SeqCst)
+    }
+
+    /// Lets the read go on. Dropping the hold does too, so a test that fails leaves no thread
+    /// waiting.
+    pub(crate) fn release(self) {
+        let _ = self.release.send(());
+    }
+}
+
+/// Arms `slot` to hold the next read under `prefix` until the [`Held`] lets it go.
+fn hold(slot: &Mutex<Option<(String, BeforeRead)>>, prefix: &str) -> Held {
+    let (release, go) = std::sync::mpsc::channel::<()>();
+    let reached = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&reached);
+    let wait: BeforeRead = Box::new(move || {
+        seen.store(true, Ordering::SeqCst);
+        let _ = go.recv();
+    });
+    *locked(slot) = Some((prefix.to_owned(), wait));
+    Held { reached, release }
+}
 
 impl Faulty {
     pub(crate) fn new(clock: Arc<ManualClock>) -> Self {
@@ -257,6 +309,7 @@ impl Faulty {
             fail_write: AtomicU64::new(0),
             race: Mutex::new(None),
             before_read: Mutex::new(None),
+            before_scan: Mutex::new(None),
             reads: AtomicU64::new(0),
             panicked: AtomicU64::new(0),
             batches: AtomicU64::new(0),
@@ -285,6 +338,16 @@ impl Faulty {
     /// Fails the `nth` read from now on, counting from 1, and no other.
     pub(crate) fn fail_nth_read(&self, nth: u64) {
         self.fail_read.store(nth, Ordering::SeqCst);
+    }
+
+    /// Holds the next read of a key under `prefix` until the [`Held`] lets it go.
+    pub(crate) fn hold_read(&self, prefix: &str) -> Held {
+        hold(&self.before_read, prefix)
+    }
+
+    /// Holds the next scan of a prefix under `prefix` until the [`Held`] lets it go.
+    pub(crate) fn hold_scan(&self, prefix: &str) -> Held {
+        hold(&self.before_scan, prefix)
     }
 
     /// Fails the `nth` write from now on, counting from 1, and no other.
@@ -324,21 +387,13 @@ impl Store for Faulty {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.read_fault()?;
-        let armed = {
-            let mut hook = locked(&self.before_read);
-            match hook.as_ref() {
-                Some((prefix, _)) if key.starts_with(prefix.as_str()) => hook.take(),
-                _ => None,
-            }
-        };
-        if let Some((_, run)) = armed {
-            run();
-        }
+        run_hook(&self.before_read, key);
         self.inner.get(key)
     }
 
     fn scan_prefix(&self, prefix: &str) -> Result<Vec<(String, Versioned)>, StoreError> {
         self.read_fault()?;
+        run_hook(&self.before_scan, prefix);
         self.inner.scan_prefix(prefix)
     }
 
@@ -398,16 +453,29 @@ impl Drop for ClockHold {
     }
 }
 
-/// Lets the tasks the executor spawned run to rest, and the calls they have in flight to the
-/// job service on loopback be answered. Each round waits on blocking tasks that do nothing,
-/// which lets the runtime park on its I/O driver as one with nothing to run does. No time is
-/// waited for, real or virtual.
+/// Lets the tasks the executor spawned take a fixed number of turns: each round waits on a
+/// blocking task that does nothing, which lets the runtime park on its I/O driver as one with
+/// nothing to run does, then yields. No time is waited for, real or virtual. It is enough for
+/// what the tasks do on this thread, and it is no wait for a step that ends elsewhere: a call
+/// to the state store runs on a blocking thread of its own, which can be still running when the
+/// rounds are over. A test that looks at what such a step does waits for it with [`until_now`].
 pub(crate) async fn settle() {
     for _ in 0..48 {
         let _ = tokio::task::spawn_blocking(|| ()).await;
         for _ in 0..4 {
             tokio::task::yield_now().await;
         }
+    }
+}
+
+/// Lets the tasks run, with the clock where it is, until `ready`: for a step that ends on a
+/// blocking thread (a call to the state store) or across a loopback socket (a call to the job
+/// service), which no number of turns of the runtime is sure to see. The clock does not move,
+/// so what is ready is ready at this time. Nothing bounds the wait: a step that never comes
+/// leaves the test to nextest's hang guard.
+pub(crate) async fn until_now(mut ready: impl FnMut() -> bool) {
+    while !ready() {
+        settle().await;
     }
 }
 
