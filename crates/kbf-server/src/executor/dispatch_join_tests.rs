@@ -6,7 +6,11 @@ use kbf_front::{Dispatch, Finished};
 use tonic::Code;
 
 use super::*;
-use crate::executor::tests::{Caller, FakeIngest, Rig, digest_of, settle, submission_of};
+use crate::executor::tests::{
+    Caller, FakeIngest, Held, Rig, digest_of, settle, submission_of, until_now,
+};
+
+const JOINED: &str = "kbf_executor_operations_joined_total ";
 
 /// The caller of an Execute of the action of `tag` on `exec`.
 fn submit(exec: &Executor, tag: u8) -> Caller {
@@ -20,10 +24,26 @@ fn code(finished: &Finished) -> Option<i32> {
     }
 }
 
+/// `second`, on `other`, has joined the operation `first` runs: the join is counted when the
+/// follower's task is spawned, and that task's first turn sets its wait for the next poll at
+/// this time. Then the follower's next read of `first`'s row is held at the store, and a poll
+/// later the read has reached it: whatever the test does, that read finds what the store holds
+/// once it is let go.
+async fn joined_and_held(rig: &Rig, first: &Caller) -> Held {
+    until_now(|| rig.counted(JOINED) == 1).await;
+    settle().await;
+    let store = rig.store.as_ref().expect("a store");
+    let read = store.hold_read(&rows::op_key(first.operation()));
+    rig.advance(rig.cfg.poll).await;
+    until_now(|| read.reached()).await;
+    read
+}
+
 /// Catches a rebuild across frontends: an Execute on a second frontend of an action the first
 /// runs submits no job of its own, follows the first operation, and is answered with its
 /// result under its own name, which any frontend then answers from the store. One job ran,
-/// and its pack was read once.
+/// and its pack was read once. The follower's read of the store is held until the first
+/// operation is answered: the order in which that read comes back last.
 #[tokio::test(start_paused = true)]
 async fn an_execute_of_an_action_another_frontend_runs_follows_it_with_no_second_job() {
     let rig = Rig::stored().await;
@@ -37,7 +57,7 @@ async fn an_execute_of_an_action_another_frontend_runs_follows_it_with_no_second
     let other = rig.executor("p-other");
     let second = submit(&other, 5);
     assert_ne!(second.name, first.name);
-    rig.advance(rig.cfg.poll).await;
+    let read = joined_and_held(&rig, &first).await;
     assert_eq!(rig.fake.jobs().len(), 1, "a second job");
     assert_eq!(rig.calls_of("SubmitJob"), 1);
     assert!(second.finished().is_none());
@@ -62,6 +82,7 @@ async fn an_execute_of_an_action_another_frontend_runs_follows_it_with_no_second
     let named = third.wait(&second.name).expect("answered from the store");
     assert_eq!(*named.stage.borrow(), kbf_front::Stage::Done(answer));
     assert_eq!(other.open(), 0);
+    read.release();
 }
 
 /// Catches a follower answered CANCELLED for a cancel it never asked for: when the operation
