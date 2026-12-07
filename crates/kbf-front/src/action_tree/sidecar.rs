@@ -602,12 +602,18 @@ impl Sidecars {
     /// recorded are kept: the key is content-bound. The base tree's objects are recorded so as
     /// the frontend publishes it, as no other writer records theirs.
     ///
+    /// An object of no bytes (an empty file of the base tree) has no cells, so it is passed
+    /// over: nothing is asked or recorded for it and it is not counted. The pack index holds no
+    /// row of size 0 ([`ObjectCells::checked`]), and no tree list names its key, as a file of
+    /// size 0 has no key there, so no sidecar needs its cells.
+    ///
     /// # Errors
     /// [`SidecarError::Index`]: the pack index failed. The cells recorded before it stay.
     pub async fn record_missing(
         &self,
-        held: BTreeMap<String, ObjectCells>,
+        mut held: BTreeMap<String, ObjectCells>,
     ) -> Result<usize, SidecarError> {
+        held.retain(|_, cells| cells.size > 0);
         let keys: Vec<String> = held.keys().cloned().collect();
         let found = self.cells(&keys).await?;
         let mut recorded = 0;
