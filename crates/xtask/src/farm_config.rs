@@ -208,6 +208,11 @@ pub fn render(settings: &Settings<'_>) -> String {
     // `max_concurrent_uploads_per_action`: at most 4 blobs of one action in flight at once (buck2
     // sends them all at once by default). Fewer streams share the connection, so each blob
     // finishes sooner, and the answers the client reads keep it from needing a PING at all.
+    //
+    // `cas_ttl_secs`: how long buck2 trusts that a blob it saw in the farm's CAS is still there,
+    // and so skips uploading it. buck2's default is 3 h; the farm promises no retention, and a
+    // blob it evicted within that time fails the action instead of being uploaded again. With
+    // 300 s buck2 asks the CAS again after 5 minutes.
     format!(
         "[buck2_re_client]\n  \
          engine_address = {address}\n  \
@@ -217,7 +222,8 @@ pub fn render(settings: &Settings<'_>) -> String {
          tls = {tls}\n  \
          execution_concurrency_limit = 256\n  \
          grpc_keepalive_timeout_secs = 60\n  \
-         max_concurrent_uploads_per_action = 4\n\
+         max_concurrent_uploads_per_action = 4\n  \
+         cas_ttl_secs = 300\n\
          [buildrules_re]\n  \
          linux_x86_64_properties = {properties}\n"
     )

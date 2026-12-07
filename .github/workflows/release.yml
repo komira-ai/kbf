@@ -648,8 +648,8 @@ jobs:
       contents: read
       id-token: write
     env:
-      BUCK2_VERSION: 2026-10-01
-      BUCK2_SHA256: 828aba01bf80e8ba50ed27d89be86efe0246b3807c3d040e1ea7b4810a55fb78
+      BUCK2_VERSION: 2026-11-15
+      BUCK2_SHA256: 51d209f834c3509bc83024bf4ede62cd907135e7b289b29ed69d763dcde67b04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5

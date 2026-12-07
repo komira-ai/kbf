@@ -172,11 +172,12 @@ fn the_settings_are_checked_before_anything_is_written() {
 fn the_buckconfig_turns_remote_on_and_local_off_with_the_farm_and_the_nonce() {
     // Catches: local execution left on, the properties or nonce missing from the file the
     // platform rule reads, a TLS flag that does not follow the variable, an empty instance
-    // name written as a setting, and one of the three REAPI addresses forgotten.
+    // name written as a setting, one of the three REAPI addresses forgotten, and the CAS
+    // presence time left at buck2's 3 h default, with or without an instance name.
     let settings = Settings::of(&args(Path::new("p"))).expect("valid");
     assert_eq!(
         render_buckconfig(&settings),
-        "[buck2_re_client]\n  engine_address = grpc://farm.example:8980\n  action_cache_address = grpc://farm.example:8980\n  cas_address = grpc://farm.example:8980\n  tls = true\n  instance_name = main\n\n[build]\n  execution_platforms = root//platforms:remote\n\n[kbf_gamma]\n  remote_enabled = true\n  local_enabled = false\n  properties = OSFamily=linux,ISA=x86-64\n  nonce = 77-1\n"
+        "[buck2_re_client]\n  engine_address = grpc://farm.example:8980\n  action_cache_address = grpc://farm.example:8980\n  cas_address = grpc://farm.example:8980\n  tls = true\n  instance_name = main\n  cas_ttl_secs = 300\n\n[build]\n  execution_platforms = root//platforms:remote\n\n[kbf_gamma]\n  remote_enabled = true\n  local_enabled = false\n  properties = OSFamily=linux,ISA=x86-64\n  nonce = 77-1\n"
     );
     let mut plain = args(Path::new("p"));
     plain.tls = "false".to_owned();
@@ -184,6 +185,10 @@ fn the_buckconfig_turns_remote_on_and_local_off_with_the_farm_and_the_nonce() {
     let text = render_buckconfig(&Settings::of(&plain).expect("valid"));
     assert!(text.contains("  tls = false\n"), "{text}");
     assert!(!text.contains("instance_name"), "{text}");
+    assert!(
+        text.contains("  tls = false\n  cas_ttl_secs = 300\n\n[build]"),
+        "{text}"
+    );
 }
 
 #[test]
