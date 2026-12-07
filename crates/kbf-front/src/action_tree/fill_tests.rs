@@ -323,6 +323,60 @@ async fn record_missing_records_only_the_objects_with_no_cells() {
     assert!(text.contains("kbf_l2_cells_recorded_total 1\n"), "{text}");
 }
 
+/// The key of the object of no bytes: `cas/l/` and the SHA-256 of no bytes.
+const EMPTY_KEY: &str = "cas/l/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// Catches: one object of no bytes (an empty file of the base tree) failing the whole record,
+/// which left every object after it with no cells. `record_missing` over objects of which one
+/// has no bytes records the cells of each of the others, the ones sorted after the empty key
+/// among them, records nothing for the empty one, and counts only what it recorded.
+#[tokio::test]
+async fn record_missing_records_the_others_beside_an_object_of_no_bytes() {
+    let h = harness();
+    let (small, large) = (object(5, 1), object((1 << 20) + 1, 2));
+    let given = BTreeMap::from([
+        ("cas/l/a".to_owned(), cells_of(&small)),
+        (EMPTY_KEY.to_owned(), cells_of(&[])),
+        ("cas/l/f".to_owned(), cells_of(&large)),
+    ]);
+
+    let recorded = h.sidecars.record_missing(given).await.expect("recorded");
+
+    assert_eq!(recorded, 2);
+    let keys = [
+        "cas/l/a".to_owned(),
+        EMPTY_KEY.to_owned(),
+        "cas/l/f".to_owned(),
+    ];
+    assert_eq!(
+        h.index.object_cells(&keys).expect("cells"),
+        vec![Some(cells_of(&small)), None, Some(cells_of(&large))]
+    );
+    let text = rendered(&h.sidecars);
+    assert!(text.contains("kbf_l2_cells_recorded_total 2\n"), "{text}");
+}
+
+/// Catches: a base tree whose only object without cells is one of no bytes failing its record.
+/// `record_missing` of the object of no bytes alone records nothing, counts nothing and is not
+/// an error.
+#[tokio::test]
+async fn record_missing_of_only_an_object_of_no_bytes_records_nothing() {
+    let h = harness();
+    let given = BTreeMap::from([(EMPTY_KEY.to_owned(), cells_of(&[]))]);
+
+    let recorded = h.sidecars.record_missing(given).await.expect("recorded");
+
+    assert_eq!(recorded, 0);
+    assert_eq!(
+        h.index
+            .object_cells(&[EMPTY_KEY.to_owned()])
+            .expect("cells"),
+        vec![None]
+    );
+    let text = rendered(&h.sidecars);
+    assert!(text.contains("kbf_l2_cells_recorded_total 0\n"), "{text}");
+}
+
 /// A pack index that finds no cells and refuses to record any.
 struct RefusesCells(kbf_pack_index::memory::MemoryPackIndex);
 
