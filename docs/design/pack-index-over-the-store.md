@@ -6,7 +6,7 @@ reshaped by phase 2. Everything else is proposed and lands in the phases of sect
 Claims are tagged:
 
 - **[code]**: true at the commit this document was written against, with the file or function.
-- **[buck2]**: read from Buck2's source at its release tag `2026-10-01` (the version kbf's release workflow pins).
+- **[buck2]**: read from Buck2's source at its release tag `2026-10-01` (the version kbf's release workflow pinned when this was written).
   Paths are relative to that tree.
 - **[measured]**: with how it was measured.
 - **[proposed]**: not built.
@@ -344,8 +344,8 @@ is then deleted, and the same daemon builds B, which takes X as an input.
   them (`client.rs:804`, held by a test in the same file).
 
 With `cas_ttl_secs` at 5 min, every expiry is inside the headroom, so a digest is asked about again once the cache is
-cleared, at most 5 min after the last answer. In the pinned release, the 12 h cache can answer "exists" for up to
-12 h, whatever `cas_ttl_secs` says.
+cleared, at most 5 min after the last answer. In `2026-10-01`, the 12 h cache can answer "exists" for up to 12 h,
+whatever `cas_ttl_secs` says.
 
 **So Buck2 does not recover by itself.** A live daemon that holds a deleted output's digest fails every build that needs
 it, until it is restarted. The farm test of phase 0 checks this reading at runtime.
@@ -362,8 +362,9 @@ kbf cannot make a live Buck2 daemon rerun a producer. So it does three things.
   `VERIFIED_FOR`. In this repository that is the gamma fixture's `.buckconfig`, the overlay `prove-farm` renders, and
   the one `kbf-deploy pilot buckconfig` writes. The komira and buildrules repositories carry the same line, each in its
   own pull request.
-- kbf pins a Buck2 release whose find-missing cache follows `cas_ttl_secs`, as main does. The pinned `2026-10-01`
-  keeps a fixed 12 h cache.
+- kbf pins a Buck2 release whose find-missing cache follows `cas_ttl_secs`, as main does: `2026-11-15`
+  (`remote_execution/oss/re_grpc/src/client.rs:1027-1029` at that tag). The `2026-10-01` pinned before kept a fixed
+  12 h cache.
 - If `--pack-verified-for` is ever changed, the buckconfig line changes with it.
 
 With both windows at 5 min, a client trusts an "exists" no longer than kbf would itself answer it without asking the

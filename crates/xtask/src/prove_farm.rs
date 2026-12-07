@@ -12,9 +12,10 @@
 //!    no empty or repeated entry, and nothing carries a character that could end a line of
 //!    the configuration file.
 //! 3. `<project>/.buckconfig.local` is written ([`render_buckconfig`]): the farm's addresses,
-//!    TLS and instance name, the execution platform (remote on, local off, the properties),
-//!    and the run's nonce, which every action of the project takes as an argument, so no
-//!    action of this run was ever run, or cached, before.
+//!    TLS and instance name, how long buck2 trusts a blob it saw in the CAS (300 s), the
+//!    execution platform (remote on, local off, the properties), and the run's nonce, which
+//!    every action of the project takes as an argument, so no action of this run was ever
+//!    run, or cached, before.
 //! 4. `buck2 build` runs in the project. Its output is printed, and its
 //!    `Commands: N (cached: C, remote: R, local: L)` line is read ([`parse_commands`]).
 //!    The verb ends with 1 when the build fails, when the line is missing, when no action
@@ -202,6 +203,10 @@ pub fn render_buckconfig(s: &Settings) -> String {
     if !s.instance.is_empty() {
         out.push_str(&format!("  instance_name = {}\n", s.instance));
     }
+    // buck2 trusts a blob it saw in the CAS for 3 h by default and then skips its upload; the
+    // farm promises no retention, so a blob evicted in that time would fail the build. 300 s, as
+    // `farm-config` writes.
+    out.push_str("  cas_ttl_secs = 300\n");
     let properties: Vec<String> = s
         .properties
         .iter()
