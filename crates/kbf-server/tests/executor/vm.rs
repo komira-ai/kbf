@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use js_proto::v1::{Needs, Runtime, VmSpec, mount};
 use kbf_front::{Finished, Lease, VmLease};
+use kbf_job_client::fake::Fault;
 use kbf_proto::reapi::platform::Property;
 use kbf_server::executor::{ActionFacts, OUT_TARGET, System};
+use tonic::Code;
 
-use crate::rig::{HOST, IMAGE, Rig, built_class, locked};
+use crate::rig::{HOST, IMAGE, Rig, built_class, locked, submits};
 
 /// The guest image the actions here book.
 const GUEST: &str =
@@ -95,6 +97,37 @@ async fn a_vm_action_is_a_vm_job_and_its_output_is_read_from_its_put_directory()
     assert!(matches!(caller.done().await, Finished::Ran(_)));
     let [read] = rig.ingest.keys_read().try_into().expect("one output read");
     assert_eq!(*dir, format!("/mnt/ts/put/{read}"));
+}
+
+/// Asserts what a VM action ends with while the job service refuses a VM job that carries layers
+/// (as it does today, answering INVALID_ARGUMENT `field: spec.layers` without details): the job
+/// kbf sends is the VM job with the action tree as its layer, it is sent once and not again, no
+/// job is made, and the caller is answered INVALID_ARGUMENT with exactly
+/// "the job service refused the job as written (INVALID_ARGUMENT)". Catches a refused VM job
+/// sent again for ever, answered as the farm's fault, or sent as a container job that would run.
+#[tokio::test]
+async fn a_vm_job_the_service_refuses_for_its_layers_ends_invalid_argument() {
+    let rig = rig(Some(booked())).await;
+    rig.fake.inject_on(
+        "SubmitJob",
+        Fault::Status {
+            code: Code::InvalidArgument,
+            message: "field: spec.layers".to_owned(),
+        },
+    );
+    let mut caller = rig.submit(1);
+    let Finished::Failed(status) = caller.done().await else {
+        panic!("not refused");
+    };
+    assert_eq!(Code::from_i32(status.code), Code::InvalidArgument);
+    assert_eq!(
+        status.message,
+        "the job service refused the job as written (INVALID_ARGUMENT)"
+    );
+    let [sent] = submits(&rig.fake.calls()).try_into().expect("one submit");
+    assert_eq!(sent.runtime(), Runtime::Vm);
+    assert!(!sent.layers.is_empty(), "{:?}", sent.layers);
+    assert!(rig.jobs().is_empty());
 }
 
 /// Asserts that an action that books no VM is submitted as before: no `runtime` and no `vm`, the
