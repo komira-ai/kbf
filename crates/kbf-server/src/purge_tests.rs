@@ -531,11 +531,22 @@ async fn a_page_token_given_twice_ends_the_purge() {
     );
 }
 
-/// An action cache that fails its `n`th delete and every read after `reads` reads.
+/// An action cache that fails its `n`th delete and every read after `reads` reads; or one
+/// whose rows go just before each delete (another remover got there first); or one whose
+/// reads panic.
 struct Breaks {
     inner: MemoryPackIndex,
     deletes_before: AtomicUsize,
     reads_before: AtomicUsize,
+    odd: Odd,
+}
+
+/// How a [`Breaks`] goes wrong besides its counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Odd {
+    No,
+    RowsGoFirst,
+    ReadsPanic,
 }
 
 impl Breaks {
@@ -544,6 +555,16 @@ impl Breaks {
             inner: inner.handle(),
             deletes_before: AtomicUsize::new(deletes),
             reads_before: AtomicUsize::new(reads),
+            odd: Odd::No,
+        })
+    }
+
+    fn odd(inner: &MemoryPackIndex, odd: Odd) -> Arc<Self> {
+        Arc::new(Self {
+            inner: inner.handle(),
+            deletes_before: AtomicUsize::new(usize::MAX),
+            reads_before: AtomicUsize::new(usize::MAX),
+            odd,
         })
     }
 }
@@ -581,6 +602,10 @@ impl PackIndex for Breaks {
 
 impl ActionStore for Breaks {
     fn get_action(&self, action: &BlobDigest) -> Result<Option<ActionEntry>, PackIndexError> {
+        assert!(
+            self.odd != Odd::ReadsPanic,
+            "the action cache's read panicked"
+        );
         if spent(&self.reads_before) {
             return Err(PackIndexError::NotMigrated);
         }
@@ -598,8 +623,68 @@ impl ActionStore for Breaks {
         if spent(&self.deletes_before) {
             return Err(PackIndexError::NotMigrated);
         }
+        if self.odd == Odd::RowsGoFirst {
+            self.inner.delete_action(action)?;
+        }
         self.inner.delete_action(action)
     }
+}
+
+/// Asserts that a row another remover took between the read and the delete is counted as
+/// cached and not as removed, and is gone all the same.
+#[tokio::test]
+async fn a_row_gone_before_its_delete_is_not_counted_removed() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let purge = purger(
+        vec![fake.client().expect("client")],
+        Breaks::odd(&index, Odd::RowsGoFirst),
+    );
+
+    let report = purge.purge(&asked(range, true)).await.expect("purged");
+
+    assert_eq!((report.cached, report.removed), (4, 0));
+    assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
+}
+
+/// Asserts that a sweep that panics ends the purge as stopped part way, which may have
+/// removed rows, not as a failure of the job service.
+#[tokio::test]
+async fn a_sweep_that_panics_ends_the_purge_as_stopped() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let purge = purger(
+        vec![fake.client().expect("client")],
+        Breaks::odd(&index, Odd::ReadsPanic),
+    );
+
+    let failed = purge.purge(&asked(range, true)).await;
+
+    assert!(
+        matches!(&failed, Err(PurgeError::Stopped(why)) if why.contains("panic")),
+        "{failed:?}"
+    );
+    assert_eq!(rows(&index, &CACHED), CACHED);
+}
+
+/// Asserts that a listed job with no times is neither counted nor taken as the oldest queued.
+#[test]
+fn a_job_with_no_times_is_not_counted() {
+    let mut ran = Ran::default();
+    let job = Job {
+        id: "untimed".to_owned(),
+        host_id: BAD.to_owned(),
+        ..Job::default()
+    };
+    let range = Range {
+        since_ms: 0,
+        until_ms: u64::MAX,
+    };
+    ran.note(&job, &hosts(&[BAD]), range);
+    assert_eq!((ran.jobs, ran.oldest_queued_ms), (0, None));
+    assert!(ran.tallies.is_empty());
 }
 
 /// Asserts that an action cache that fails part way through an apply ends the purge with the

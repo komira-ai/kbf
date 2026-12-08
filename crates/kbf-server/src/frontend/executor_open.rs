@@ -170,7 +170,8 @@ mod tests {
         rig.fake.advance(Duration::from_millis(1_796_083_200_000));
         rig.fake.record(spec).expect("recorded");
         assert!(rig.fake.place("purged-job", "h1"));
-        assert!(rig.fake.starting("purged-job") && rig.fake.run("purged-job"));
+        assert!(rig.fake.starting("purged-job"));
+        assert!(rig.fake.run("purged-job"));
         let table = Arc::new(MemoryPackIndex::new(Arc::new(ManualClock::default())));
         table.put_action(&action, b"zeroed", &[]).expect("put");
         let parts = ExecutorParts {
