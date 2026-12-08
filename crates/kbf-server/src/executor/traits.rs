@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::executor::task::RunId;
-use kbf_front::{DecodedAction, HeldFinding};
+use kbf_front::{DecodedAction, HeldFinding, VmLease};
 use kbf_proto::reapi::{ActionResult, Digest};
 
 use crate::executor::config::InputTree;
@@ -269,6 +269,9 @@ pub struct ActionFacts {
     /// The system the action's platform asks for: a Linux host, or a Mac
     /// ([`crate::executor::mac`]).
     pub system: System,
+    /// The VM the action's platform books (`kbf-lease=vm`, [`kbf_front::Lease::of`]): its guest
+    /// image and size. `None` for every other lease.
+    pub vm: Option<VmLease>,
     /// The class the job service sizes the action's job by, its target and whether it is a
     /// test, and the class of its kind, what runs, read from its `Command`
     /// ([`SizeClass::of_action`]).

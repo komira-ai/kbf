@@ -549,7 +549,7 @@ async fn the_answers_keep_the_order_of_reads_made_one_after_another() {
 
     let rig = Rig::new();
     let job = rig
-        .job("refused platform", &[("kbf-lease", "vm")], &["file"])
+        .job("refused platform", &[("kbf-lease", "pool")], &["file"])
         .await;
     rig.hold(Call::Read(job.command));
     let status = rig.execute(&job, false).await.expect_err("refused");
@@ -651,7 +651,7 @@ async fn an_execute_that_ends_missing_tells_its_write_the_inputs_are_not_held() 
 #[tokio::test(start_paused = true)]
 async fn no_tree_write_is_started_where_no_run_can_take_it() {
     let rig = Rig::new();
-    let job = rig.job("refused", &[("kbf-lease", "vm")], &[]).await;
+    let job = rig.job("refused", &[("kbf-lease", "pool")], &[]).await;
     rig.execute(&job, true).await.expect_err("refused");
     assert_eq!(rig.started().len(), 0, "a refused platform");
 

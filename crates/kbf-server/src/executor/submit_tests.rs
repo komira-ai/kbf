@@ -58,6 +58,7 @@ impl Inputs for Easy {
             image: format!("registry.test/app@sha256:{}", "ab".repeat(32)),
             timeout: Some(Duration::from_secs(20)),
             system: crate::executor::System::Linux,
+            vm: None,
             size_class: built_class(),
         })
     }
@@ -219,6 +220,7 @@ impl Inputs for Timed {
             image: format!("registry.test/app@sha256:{DIGEST}"),
             timeout: self.0,
             system: crate::executor::System::Linux,
+            vm: None,
             size_class: built_class(),
         })
     }

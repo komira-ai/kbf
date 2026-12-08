@@ -1475,6 +1475,7 @@ dependencies = [
  "futures",
  "hmac",
  "http-body",
+ "js-types",
  "kbf-auth",
  "kbf-front",
  "kbf-invocation",

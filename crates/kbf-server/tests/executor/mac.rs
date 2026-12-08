@@ -52,6 +52,7 @@ async fn rig(macs: bool, mac_host: bool) -> Rig {
             os_version: None,
             options: MacOptions::default(),
         },
+        vm: None,
         size_class: built_class(),
     });
     rig

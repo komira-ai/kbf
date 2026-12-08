@@ -1,5 +1,6 @@
-//! What Execute reads from the platform: the lease kind, its name in any case; and the Action
-//! and Command it decoded, which the submission carries.
+//! What Execute reads from the platform: the lease kind, its name in any case, and a `vm`
+//! lease's guest image and sizes; and the Action and Command it decoded, which the submission
+//! carries.
 
 use super::*;
 
@@ -62,7 +63,7 @@ async fn the_lease_kind_comes_from_the_platform() {
     );
 
     for (why, props) in [
-        ("an unknown kind", vec![("kbf-lease", "vm")]),
+        ("an unknown kind", vec![("kbf-lease", "pool")]),
         (
             "a repeated property",
             vec![("kbf-lease", "action"), ("kbf-lease", "action")],
@@ -136,4 +137,158 @@ async fn the_submission_carries_the_action_and_command_the_execute_decoded() {
         Command::decode(job.blobs[1].data.as_slice()).expect("a Command")
     );
     assert_eq!(decoded.command.arguments, ["carried"]);
+}
+
+/// A guest image pinned by digest, as `vm.image` names one.
+const VM_IMAGE: &str =
+    "blackbox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A `kbf-lease=vm` platform with [`VM_IMAGE`], 4 CPUs and 8 GiB, less the property named
+/// `without`, and with `image` in place of the guest image when given.
+fn vm_platform(without: &str, image: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+    [
+        ("kbf-lease", "vm"),
+        ("vm.image", image.unwrap_or(VM_IMAGE)),
+        ("kbf-book-cpus", "4"),
+        ("kbf-book-mem-gib", "8"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| *name != without)
+    .collect()
+}
+
+/// Asserts that `kbf-lease=vm` with its guest image and sizes is taken and submitted, not as a
+/// whole machine, and that the submission carries the Action whose platform books that VM: the
+/// image and the sizes the dispatcher reads from it. Catches the `vm` kind still refused as
+/// unknown, a VM submitted as a whole machine (which the dispatcher refuses), and a VM booked
+/// from anything but the client's platform.
+#[tokio::test]
+async fn a_vm_lease_with_its_image_and_sizes_is_submitted() {
+    let script = Arc::new(Script::default());
+    let farm = Farm::with_execution(Arc::clone(&script)).await;
+    let vm = job("vm", &vm_platform("", None), false);
+    farm.upload(&vm.blobs.iter().collect::<Vec<_>>()).await;
+    start(&farm, &vm.action).await.expect("Execute");
+
+    let [submitted] = script.submitted().try_into().expect("one submission");
+    assert!(!submitted.whole_machine);
+    let decoded = submitted.decoded.expect("the decode is carried");
+    let platform = decoded
+        .action
+        .platform
+        .clone()
+        .expect("the Action's platform");
+    let Ok(kbf_front::Lease::Vm(booked)) = kbf_front::Lease::of(&platform.properties) else {
+        panic!("not a vm lease: {platform:?}");
+    };
+    assert_eq!(booked.image.as_str(), VM_IMAGE);
+    assert_eq!((booked.cpus.get(), booked.mem_gib.get()), (4, 8));
+}
+
+/// Asserts that a `kbf-lease=vm` action without its guest image, with a guest image not pinned
+/// by a well-formed digest, or without or with a bad size, is refused INVALID_ARGUMENT at the
+/// Execute, by exact message naming the property, and nothing is submitted. Catches a VM action
+/// sent to the job service with no image or no size, where it would be refused or sized from
+/// another class's history, or wait for a host that holds no such image.
+#[tokio::test]
+async fn a_vm_lease_without_its_image_or_sizes_or_with_a_malformed_digest_is_refused() {
+    let script = Arc::new(Script::default());
+    let farm = Farm::with_execution(Arc::clone(&script)).await;
+    let needs_image = "kbf-lease=vm needs the platform property vm.image: the guest image, \
+                       <name>@sha256:<64 lower-case hex digits>";
+    let upper = "blackbox@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
+    let short = "blackbox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde";
+    let cases = [
+        (
+            "no guest image",
+            vm_platform("vm.image", None),
+            needs_image.to_owned(),
+        ),
+        (
+            "a tag",
+            vm_platform("", Some("blackbox:latest")),
+            "platform property vm.image=\"blackbox:latest\" is not a guest image: a guest image \
+             needs a digest: <name>@sha256:<64 lower-case hex digits>"
+                .to_owned(),
+        ),
+        (
+            "upper-case hex",
+            vm_platform("", Some(upper)),
+            format!(
+                "platform property vm.image={upper:?} is not a guest image: the digest of a guest \
+                 image must be 64 lower-case hex digits"
+            ),
+        ),
+        (
+            "63 hex digits",
+            vm_platform("", Some(short)),
+            format!(
+                "platform property vm.image={short:?} is not a guest image: the digest of a guest \
+                 image must be 64 lower-case hex digits"
+            ),
+        ),
+        (
+            "no CPUs",
+            vm_platform("kbf-book-cpus", None),
+            "kbf-lease=vm needs the platform property kbf-book-cpus: the whole CPUs the VM books"
+                .to_owned(),
+        ),
+        (
+            "no memory",
+            vm_platform("kbf-book-mem-gib", None),
+            "kbf-lease=vm needs the platform property kbf-book-mem-gib: the whole GiB of memory \
+             the VM books"
+                .to_owned(),
+        ),
+        (
+            "no memory at all",
+            [
+                vm_platform("kbf-book-mem-gib", None),
+                vec![("kbf-book-mem-gib", "0")],
+            ]
+            .concat(),
+            "platform property kbf-book-mem-gib=\"0\" is not a whole number above 0".to_owned(),
+        ),
+    ];
+    for (why, props, message) in cases {
+        let bad = job(why, &props, false);
+        farm.upload(&bad.blobs.iter().collect::<Vec<_>>()).await;
+        let status = start(&farm, &bad.action).await.expect_err(why);
+        assert_eq!(status.code(), Code::InvalidArgument, "{why}");
+        assert_eq!(status.message(), message, "{why}");
+    }
+    assert!(script.submitted().is_empty());
+}
+
+/// Asserts that `action`, no lease and `whole_machine` are as before with a VM's properties
+/// beside them, even malformed ones: they are submitted, as a whole machine only for
+/// `whole_machine`. Catches the VM's rules applied to every action, which would refuse actions
+/// that ran before.
+#[tokio::test]
+async fn action_and_whole_machine_are_as_before_beside_vm_properties() {
+    let script = Arc::new(Script::default());
+    let farm = Farm::with_execution(Arc::clone(&script)).await;
+    let beside = [
+        ("vm.image", "blackbox:latest"),
+        ("kbf-book-cpus", "0"),
+        ("kbf-book-mem-gib", "lots"),
+    ];
+    for (why, kind, whole) in [
+        ("no lease", None, false),
+        ("action", Some("action"), false),
+        ("whole_machine", Some("whole_machine"), true),
+    ] {
+        let mut props: Vec<(&str, &str)> = kind.map(|k| ("kbf-lease", k)).into_iter().collect();
+        props.extend_from_slice(&beside);
+        let ran = job(why, &props, false);
+        farm.upload(&ran.blobs.iter().collect::<Vec<_>>()).await;
+        start(&farm, &ran.action).await.expect(why);
+        let submitted = script.submitted();
+        assert_eq!(
+            submitted.last().expect("submitted").whole_machine,
+            whole,
+            "{why}"
+        );
+    }
+    assert_eq!(script.submitted().len(), 3);
 }

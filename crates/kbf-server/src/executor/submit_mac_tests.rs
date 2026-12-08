@@ -52,6 +52,7 @@ impl Inputs for Mac {
             image: format!("registry.test/kbf@sha256:{}", "ab".repeat(32)),
             timeout: Some(Duration::from_secs(20)),
             system: System::of(Some(&platform(&self.platform))).map_err(InputsError::Invalid)?,
+            vm: None,
             size_class: built_class(),
         })
     }
