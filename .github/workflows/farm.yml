@@ -52,8 +52,8 @@ jobs:
       # For the tailnet join alone: the OIDC token the farm's network trusts.
       id-token: write
     env:
-      BUCK2_VERSION: 2026-09-15
-      BUCK2_SHA256: 1268fce33fb61273091dd5dd8c60b65de1521a3caa36b88983813e882b7ffd89
+      BUCK2_VERSION: 2026-11-15
+      BUCK2_SHA256: 51d209f834c3509bc83024bf4ede62cd907135e7b289b29ed69d763dcde67b04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

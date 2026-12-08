@@ -74,6 +74,7 @@ fn the_file_is_written_whole_in_a_directory_made_for_it_and_only_its_name_is_pri
   execution_concurrency_limit = 256
   grpc_keepalive_timeout_secs = 60
   max_concurrent_uploads_per_action = 4
+  cas_ttl_secs = 300
 [buildrules_re]
   linux_x86_64_properties = OSFamily=Linux,ISA=x86-64
 "

@@ -12,6 +12,7 @@ const WHOLE: &str = "\
   execution_concurrency_limit = 256
   grpc_keepalive_timeout_secs = 60
   max_concurrent_uploads_per_action = 4
+  cas_ttl_secs = 300
 [buildrules_re]
   linux_x86_64_properties = OSFamily=Linux,ISA=x86-64
 ";
@@ -113,6 +114,23 @@ fn the_buckconfig_is_exactly_the_farms_keys_and_the_worker_properties_under_buil
             .replace("grpc://", "")
             .replace("tls = true", "tls = false")
     );
+}
+
+#[test]
+fn buck2_trusts_a_blob_seen_in_the_farms_cas_for_five_minutes_only() {
+    // Catches: the key dropped (buck2 then trusts a blob's presence for its default of 3 h, and a
+    // blob the farm evicted in that time fails the build instead of being uploaded again), a
+    // longer time, or the key under a section buck2's RE client does not read.
+    let args = args(Path::new("config"));
+    let text = render(&check(&args).expect("valid"));
+    let (client, rest) = text.split_once("[buildrules_re]\n").expect("both sections");
+    assert!(client.starts_with("[buck2_re_client]\n"), "{text}");
+    let ttl: Vec<&str> = client
+        .lines()
+        .filter(|l| l.contains("cas_ttl_secs"))
+        .collect();
+    assert_eq!(ttl, ["  cas_ttl_secs = 300"], "{text}");
+    assert!(!rest.contains("cas_ttl_secs"), "{text}");
 }
 
 #[test]
