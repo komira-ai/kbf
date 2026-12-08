@@ -13,9 +13,11 @@
 //!   and nothing is recorded; a wall limit that is missing or 0 is `wall-time-not-positive`,
 //!   one above the ceiling ([`set_wall_ceiling`](FakeJobServer::set_wall_ceiling))
 //!   `wall-time-above-ceiling`. An id the service would not take, an image not pinned by
-//!   digest, or no image without a layer or with a command that is not an absolute path (the
-//!   service's rule for a job whose root is its layers), is `INVALID_ARGUMENT` without a
-//!   refusal.
+//!   digest, or no image without a layer (a job of `runtime` vm excepted: its guest image is its
+//!   root) or with a command that is not an absolute path (the service's rule for a job whose
+//!   root is its layers or its VM), is `INVALID_ARGUMENT` without a refusal. The fake holds no
+//!   other rule of a VM job: it takes a VM job's mounts, as the service does once it builds
+//!   section 9 of jobscheduler's `docs/design/vm-leases-linux.md`.
 //! - **States are the test's to move**, one step at a time: [`place`](FakeJobServer::place),
 //!   [`starting`](FakeJobServer::starting), [`run`](FakeJobServer::run),
 //!   [`finish`](FakeJobServer::finish), [`fail_to_start`](FakeJobServer::fail_to_start),

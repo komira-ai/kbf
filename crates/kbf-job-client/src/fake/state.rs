@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use js_proto::refusal::refusal_status;
 use js_proto::v1::{
     ExecMode, GetLogsResponse, Job, JobFile, JobResult, JobSpec, JobState, JobTimes,
-    ListJobsRequest, ListJobsResponse, NetworkLevel, PortForward, RefusalCode, ResultReason, Shape,
-    StartFailureCode,
+    ListJobsRequest, ListJobsResponse, NetworkLevel, PortForward, RefusalCode, ResultReason,
+    Runtime, Shape, StartFailureCode,
 };
 use tonic::Status;
 
@@ -354,10 +354,13 @@ impl State {
             let checked = crate::id::check(&spec.job_id);
             checked.map_err(|bad| Status::invalid_argument(bad.to_string()))?;
         }
+        // A job with no image has a root of its own: its layers, or a VM's guest image.
+        let rooted = !spec.layers.is_empty() || spec.runtime() == Runtime::Vm;
         let rules = [
             (
-                pinned(&spec.image) || (spec.image.is_empty() && !spec.layers.is_empty()),
-                "the image is not pinned by digest (NAME@sha256:HEX), or is empty without a layer",
+                pinned(&spec.image) || (spec.image.is_empty() && rooted),
+                "the image is not pinned by digest (NAME@sha256:HEX), or is empty without a layer \
+                 or a VM",
             ),
             (
                 !spec.image.is_empty() || spec.command.starts_with('/'),

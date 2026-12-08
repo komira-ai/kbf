@@ -86,6 +86,7 @@ mod submit;
 mod task;
 mod traits;
 mod tree_writes;
+mod vm_job;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
