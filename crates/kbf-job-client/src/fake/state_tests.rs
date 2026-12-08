@@ -726,6 +726,54 @@ fn a_job_with_no_image_needs_a_layer_and_an_absolute_command() {
     assert_eq!(taken.spec.expect("the spec").image, "");
 }
 
+/// Asserts the rule for a VM job, as the service has it: the guest image is its whole root, so a
+/// job of `runtime` vm with no image and no layer is taken, with its mounts, and one with no image,
+/// no layer and a relative command is refused (`INVALID_ARGUMENT`, nothing recorded), as is a job
+/// of the host's own runtime with no image and no layer. Catches a fake that refuses every VM job
+/// sent without the tree as a layer, or that takes any job with no image and no root.
+#[test]
+fn a_vm_job_needs_no_image_and_no_layer() {
+    let put = js_proto::v1::Mount {
+        source: Some(js_proto::v1::mount::Source::HostPath(
+            "/mnt/ts/put/cas/b/x/y".to_owned(),
+        )),
+        target: "/work/.kbf-out".to_owned(),
+        mode: js_proto::v1::MountMode::ReadWrite.into(),
+        ..js_proto::v1::Mount::default()
+    };
+    let rootless = |name: &str, command: &str, runtime: Runtime| JobSpec {
+        image: String::new(),
+        command: command.to_owned(),
+        layers: Vec::new(),
+        mounts: vec![put.clone()],
+        runtime: runtime.into(),
+        vm: (runtime == Runtime::Vm).then(|| js_proto::v1::VmSpec {
+            image: IMAGE.to_owned(),
+            outputs: vec!["/work/.kbf-out/pack".to_owned()],
+        }),
+        ..spec(name)
+    };
+    let mut state = state();
+    for bad in [
+        rootless("relative", "work/tool", Runtime::Vm),
+        rootless("container", "/work/tool", Runtime::Unspecified),
+    ] {
+        let status = state.submit(bad.clone()).unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument, "{bad:?}");
+        assert!(refusal_of(&status).is_none(), "{bad:?}");
+        assert!(state.jobs().is_empty(), "{bad:?}");
+    }
+    let taken = state
+        .submit(rootless("vm", "/work/tool", Runtime::Vm))
+        .expect("taken")
+        .spec
+        .expect("the spec");
+    assert_eq!(
+        (taken.image.as_str(), taken.layers.len(), taken.mounts),
+        ("", 0, vec![put])
+    );
+}
+
 /// Asserts the result of a job whose host's input failed, as the agent reports it: failed, for
 /// reason input-failed, with the agent's code and the job's own exit code kept (0 here, which
 /// the service still reports as failed), on its host; a job that finished by itself has no
