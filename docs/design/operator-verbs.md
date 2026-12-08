@@ -45,6 +45,7 @@ http_invocations,http_sched,http_history,enroll/api,node_self,ui_mount}.rs` and 
 | begin the frontend's drain | `POST /v1/frontend/drain` | [F] | write |
 | frontend retire status | `GET /v1/frontend/retire` | [F] | open |
 | retire the frontend (stop its intake and worker streams, keep its callers) | `POST /v1/frontend/retire` | [F] | write |
+| list, and with `apply` remove, the action-cache rows of the actions a host's jobs ran in a time range | `POST /v1/actions/purge-host` | [F] | write |
 | storage health (under-replicated blobs) | `GET /v1/storage` | [F] | open |
 
 There is no rebalance verb: handoff of data between members is not built, and none is invented

@@ -63,10 +63,13 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::api::{PURGE_HOST, error, gate, json};
+use crate::api::{error, gate, json};
 use crate::executor::{Executor, FRONTEND_LABEL};
 use crate::proxy_auth::Caller;
 use crate::token::ApiToken;
+
+/// The path of `POST /v1/actions/purge-host`, re-exported as `api::PURGE_HOST`.
+pub const PURGE_HOST: &str = "/v1/actions/purge-host";
 
 /// How long before the range's start the listing begins: a job queued a day before the range
 /// and still running in it is found.

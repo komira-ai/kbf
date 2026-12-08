@@ -104,8 +104,9 @@ pub const MEMBERS: &str = "/v1/members";
 /// The path of `POST /v1/denied` (add an entry) and `DELETE /v1/denied?entry=...`.
 pub const DENIED: &str = "/v1/denied";
 
-/// The path of `POST /v1/actions/purge-host`: the action-cache rows of a host's jobs.
-pub const PURGE_HOST: &str = "/v1/actions/purge-host";
+/// The path of `POST /v1/actions/purge-host`: the action-cache rows of a host's jobs. It is
+/// defined beside its route, where the route-docs check reads it.
+pub use crate::purge::PURGE_HOST;
 
 /// `text` percent-encoded to stand as one path segment: every byte but an ASCII letter,
 /// digit, `-`, `.`, `_` or `~` becomes `%XX`.

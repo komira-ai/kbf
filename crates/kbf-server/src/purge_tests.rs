@@ -440,8 +440,9 @@ impl Breaks {
 
 /// Whether the counter has run out, counting this call.
 fn spent(left: &AtomicUsize) -> bool {
-    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-        .is_err()
+    let n = left.load(Ordering::SeqCst);
+    left.store(n.saturating_sub(1), Ordering::SeqCst);
+    n == 0
 }
 
 impl PackIndex for Breaks {
