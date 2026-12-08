@@ -1,15 +1,14 @@
-//! The purge of a host's action-cache rows over a job service in the process
+//! The purge of hosts' action-cache rows over a job service in the process
 //! ([`FakeJobServer`]) and the in-memory action cache ([`MemoryPackIndex`]): which jobs are the
-//! host's in the range, what a dry run lists and an apply removes, and how the route answers.
+//! hosts' in the range, what a dry run lists and counts and an apply removes, and how the route
+//! answers.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::body::{Bytes, to_bytes};
-use axum::extract::State;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::body::Bytes;
 use js_proto::v1::{ExecMode, Job, JobSpec, JobTimes, ListJobsResponse, Shape};
 use kbf_job_client::fake::{FakeJobServer, Fault, Machine};
 use kbf_pack_index::action::{ActionEntry, ActionPut, ActionStore};
@@ -177,9 +176,15 @@ fn farm(fake: &FakeJobServer) -> Range {
 /// Every action of [`farm`] that is cached.
 const CACHED: [u8; 9] = [1, 2, 3, 4, 6, 7, 8, 9, 10];
 
+/// The set of `hosts`.
+fn hosts(hosts: &[&str]) -> BTreeSet<String> {
+    hosts.iter().map(|h| (*h).to_owned()).collect()
+}
+
+/// A purge of [`BAD`] over `range`.
 fn asked(range: Range, apply: bool) -> Asked {
     Asked {
-        host: BAD.to_owned(),
+        hosts: hosts(&[BAD]),
         range,
         apply,
     }
@@ -203,6 +208,7 @@ async fn a_dry_run_lists_the_rows_of_the_hosts_actions_and_removes_nothing() {
 
     let entry = |n: u8, job: &str| Entry {
         action: text(&digest(n)),
+        host: BAD.to_owned(),
         job: job.to_owned(),
         started_ms: fake
             .jobs()
@@ -217,10 +223,16 @@ async fn a_dry_run_lists_the_rows_of_the_hosts_actions_and_removes_nothing() {
             .expect("a row")
             .written_us,
     };
+    let farm_count = Count {
+        jobs: 7,
+        jobs_without_action: 1,
+        actions: 5,
+        cached: 4,
+    };
     assert_eq!(
         report,
         Report {
-            host: BAD.to_owned(),
+            hosts: vec![BAD.to_owned()],
             since_ms: range.since_ms,
             until_ms: range.until_ms,
             applied: false,
@@ -230,6 +242,14 @@ async fn a_dry_run_lists_the_rows_of_the_hosts_actions_and_removes_nothing() {
             cached: 4,
             removed: 0,
             oldest_queued_ms: Some(DECEMBER_MS),
+            by_host: vec![HostCount {
+                host: BAD.to_owned(),
+                count: farm_count,
+                days: vec![DayCount {
+                    day: "2026-12-01".to_owned(),
+                    count: farm_count,
+                }],
+            }],
             entries: vec![
                 entry(2, "across"),
                 entry(3, "inside-later"),
@@ -312,6 +332,96 @@ async fn the_jobs_of_every_class_client_are_listed() {
     let report = both.purge(&asked(range, true)).await.expect("purged");
     assert_eq!((report.jobs, report.removed), (2, 2));
     assert_eq!(rows(&index, &[1, 2]), Vec::<u8>::new());
+}
+
+/// Asserts that a purge of several hosts counts each host, and each UTC day of each host,
+/// apart: a job that started before the range counts on its first day, an action two hosts
+/// ran counts for each of them and once in the totals, its entry names the host of the later
+/// job, and a host asked for that ran no job is answered with zeros.
+#[tokio::test]
+async fn a_purge_of_several_hosts_counts_each_host_and_each_day() {
+    let fake = FakeJobServer::start().await.expect("a job service");
+    fake.add_host(BAD, machine());
+    fake.add_host(GOOD, machine());
+    fake.advance(Duration::from_millis(DECEMBER_MS - 10_000));
+    run(&fake, spec("early", FARM, Some(1)), BAD);
+    fake.advance(Duration::from_secs(10));
+    let since_ms = fake.now_ms();
+    run(&fake, spec("day-one", FARM, Some(2)), BAD);
+    fake.advance(Duration::from_secs(24 * 60 * 60));
+    run(&fake, spec("day-two", FARM, Some(3)), BAD);
+    fake.advance(Duration::from_secs(1));
+    run(&fake, spec("good-two", FARM, Some(3)), GOOD);
+    run(&fake, spec("good-uncached", FARM, Some(4)), GOOD);
+    for id in ["day-one", "day-two", "good-two", "good-uncached"] {
+        assert!(fake.finish(id, 0), "{id} finished");
+    }
+    let range = Range {
+        since_ms,
+        until_ms: fake.now_ms() + 1,
+    };
+    let index = cache(&[1, 2, 3]);
+    let purge = purger(vec![fake.client().expect("client")], index.clone());
+    let asked = Asked {
+        hosts: hosts(&[GOOD, "host-idle", BAD]),
+        range,
+        apply: false,
+    };
+
+    let report = purge.purge(&asked).await.expect("purged");
+
+    let tally = |jobs, actions, cached| Count {
+        jobs,
+        jobs_without_action: 0,
+        actions,
+        cached,
+    };
+    let day = |day: &str, count| DayCount {
+        day: day.to_owned(),
+        count,
+    };
+    assert_eq!(report.hosts, [BAD, GOOD, "host-idle"]);
+    assert_eq!((report.jobs, report.actions, report.cached), (5, 4, 3));
+    assert_eq!(
+        report.by_host,
+        [
+            HostCount {
+                host: BAD.to_owned(),
+                count: tally(3, 3, 3),
+                days: vec![
+                    day("2026-12-01", tally(2, 2, 2)),
+                    day("2026-12-02", tally(1, 1, 1)),
+                ],
+            },
+            HostCount {
+                host: GOOD.to_owned(),
+                count: tally(2, 2, 1),
+                days: vec![day("2026-12-02", tally(2, 2, 1))],
+            },
+            HostCount {
+                host: "host-idle".to_owned(),
+                count: Count::default(),
+                days: Vec::new(),
+            },
+        ]
+    );
+    let named: Vec<_> = report
+        .entries
+        .iter()
+        .map(|e| (e.host.as_str(), e.job.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [(BAD, "early"), (BAD, "day-one"), (GOOD, "good-two")]
+    );
+}
+
+/// Asserts that a day is the UTC date of a time, and empty for a time past the year 9999.
+#[test]
+fn a_day_is_the_utc_date_of_a_time() {
+    assert_eq!(day_of(DECEMBER_MS), "2026-12-01");
+    assert_eq!(day_of(DECEMBER_MS - 1), "2026-11-30");
+    assert_eq!(day_of(u64::MAX), "");
 }
 
 /// Asserts that a listing longer than one page is read to its end: every job of the host on
@@ -538,7 +648,12 @@ fn an_answer_lists_at_most_its_limit_of_rows() {
             size: count(n),
         };
         index.put_action(&action, b"r", &[]).expect("put");
-        ran.insert(action, (format!("job-{n}"), 1));
+        let latest = Latest {
+            host: BAD.to_owned(),
+            job: format!("job-{n}"),
+            started_ms: 1,
+        };
+        ran.insert(action, latest);
     }
     let swept = sweep(&index, &ran, false).expect("swept");
     assert_eq!(swept.cached, count(ENTRIES_LISTED) + 1);
@@ -569,8 +684,8 @@ fn timed(host: &str, started: Option<u64>, ended: Option<u64>) -> Job {
 
 /// Asserts which runs are in `[since, until)`: one that ends at `since` or starts just
 /// before `until` is, one that ends just before `since` or starts at `until` is not, one not
-/// ended is from its start on, and a job that never started, has no times, or is another
-/// host's is not.
+/// ended is from its start on, and a job that never started, has no times, or is the host's
+/// of no host asked for is not.
 #[test]
 fn a_run_is_in_the_range_when_it_overlaps_it() {
     let range = Range {
@@ -586,6 +701,7 @@ fn a_run_is_in_the_range_when_it_overlaps_it() {
         (timed(BAD, Some(200), None), None),
         (timed(BAD, None, None), None),
         (timed(GOOD, Some(150), Some(160)), None),
+        (timed("host-other", Some(150), Some(160)), None),
         (
             Job {
                 host_id: BAD.to_owned(),
@@ -595,8 +711,17 @@ fn a_run_is_in_the_range_when_it_overlaps_it() {
         ),
     ];
     for (job, want) in cases {
-        assert_eq!(ran_in(&job, BAD, range), want, "{:?}", job.times);
+        assert_eq!(ran_in(&job, &hosts(&[BAD]), range), want, "{:?}", job.times);
     }
+    let both = hosts(&[BAD, GOOD]);
+    assert_eq!(
+        ran_in(&timed(GOOD, Some(150), None), &both, range),
+        Some(150)
+    );
+    assert_eq!(
+        ran_in(&timed("host-other", Some(150), None), &both, range),
+        None
+    );
 }
 
 /// Asserts that a job's action is the digest after `--action`, and that a job with no spec,
@@ -632,17 +757,22 @@ fn the_action_of_a_job_is_the_digest_after_its_action_flag() {
 }
 
 /// Asserts that a body is read with its defaults and with an offset, and that each wrong body
-/// is refused with its reason: not JSON, an unknown field, a missing field, an empty host, a
-/// time that is not RFC 3339 (a date with no time among them), and a range that is empty.
+/// is refused with its reason: not JSON, an unknown field, a missing field, no host, an empty
+/// host, a time that is not RFC 3339 (a date with no time among them), and a range that is
+/// empty. A host named twice is asked for once.
 #[test]
 fn a_body_is_parsed_or_refused_with_its_reason() {
     let parsed = Asked::parse(
-        br#"{"host":"h","since":"2026-12-01T00:00:00Z","until":"2026-12-01T00:00:02.5Z"}"#,
+        concat!(
+            r#"{"hosts":["h2","h1","h2"],"since":"2026-12-01T00:00:00Z","#,
+            r#""until":"2026-12-01T00:00:02.5Z"}"#
+        )
+        .as_bytes(),
     );
     assert_eq!(
         parsed,
         Ok(Asked {
-            host: "h".to_owned(),
+            hosts: hosts(&["h1", "h2"]),
             range: Range {
                 since_ms: DECEMBER_MS,
                 until_ms: DECEMBER_MS + 2500,
@@ -652,7 +782,7 @@ fn a_body_is_parsed_or_refused_with_its_reason() {
     );
     let applied = Asked::parse(
         concat!(
-            r#"{"host":"h","since":"2026-12-01T00:00:00Z","#,
+            r#"{"hosts":["h"],"since":"2026-12-01T00:00:00Z","#,
             r#""until":"2026-12-01T02:00:00+01:00","apply":true}"#
         )
         .as_bytes(),
@@ -661,178 +791,48 @@ fn a_body_is_parsed_or_refused_with_its_reason() {
         applied.map(|a| (a.apply, a.range.until_ms)),
         Ok((true, DECEMBER_MS + 3_600_000))
     );
-    let shape = "the body is {\"host\", \"since\", \"until\"} and may have \"apply\": ";
+    let shape = "the body is {\"hosts\", \"since\", \"until\"} and may have \"apply\": ";
     for (body, starts) in [
         (&b"not json"[..], shape),
-        (br#"{"host":"h","since":"x","until":"y","extra":1}"#, shape),
-        (br#"{"host":"h","since":"2026-12-01T00:00:00Z"}"#, shape),
+        (
+            br#"{"hosts":["h"],"since":"x","until":"y","extra":1}"#,
+            shape,
+        ),
+        (br#"{"hosts":["h"],"since":"2026-12-01T00:00:00Z"}"#, shape),
+        (br#"{"host":"h","since":"x","until":"y"}"#, shape),
     ] {
         let refused = Asked::parse(body).expect_err("refused");
         assert!(refused.starts_with(starts), "{refused}");
     }
     let since = "2026-12-01T00:00:00Z";
-    for (host, from, to, why) in [
-        ("", since, since, "the host is empty".to_owned()),
+    for (named, from, to, why) in [
+        (&[][..], since, since, "the body names no host".to_owned()),
+        (&["h", ""][..], since, since, "a host is empty".to_owned()),
         (
-            "h",
+            &["h"][..],
             "yesterday",
             since,
             "since is not an RFC 3339 time, such as 2026-12-01T00:00:00Z: \"yesterday\"".to_owned(),
         ),
         (
-            "h",
+            &["h"][..],
             since,
             "2026-12-02",
             "until is not an RFC 3339 time, such as 2026-12-01T00:00:00Z: \"2026-12-02\""
                 .to_owned(),
         ),
         (
-            "h",
+            &["h"][..],
             since,
             since,
             format!("since ({since}) is not before until ({since})"),
         ),
     ] {
-        let body = serde_json::json!({ "host": host, "since": from, "until": to });
+        let body = serde_json::json!({ "hosts": named, "since": from, "until": to });
         let body = serde_json::to_vec(&body).expect("json");
         assert_eq!(Asked::parse(&body), Err(why));
     }
 }
 
-/// The headers of an operator's call.
-fn operator() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    let bearer = HeaderValue::from_str(&format!("Bearer {BEARER}")).expect("a header");
-    headers.insert(AUTHORIZATION, bearer);
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers
-}
-
-/// The route's answer to `body` with `headers`, over `purger`: its status and its JSON.
-async fn call(
-    purger: Option<Purger>,
-    headers: HeaderMap,
-    body: serde_json::Value,
-) -> (StatusCode, serde_json::Value) {
-    let state = Arc::new(PurgeState {
-        token: Some(ApiToken::for_tests(BEARER)),
-        purger: purger.map(Arc::new),
-    });
-    let peer = Caller::direct(std::net::SocketAddr::from(([127, 0, 0, 1], 9)));
-    let body = Bytes::from(serde_json::to_vec(&body).expect("json"));
-    let answer = purge(State(state), peer, headers, body).await;
-    let status = answer.status();
-    let bytes = to_bytes(answer.into_body(), 1 << 20).await.expect("a body");
-    (status, serde_json::from_slice(&bytes).expect("JSON"))
-}
-
-/// The body of a purge of [`BAD`] over `range`.
-fn body(range: Range, apply: bool) -> serde_json::Value {
-    let rfc = |ms: u64| {
-        let at = OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000);
-        at.expect("a time").format(&Rfc3339).expect("formats")
-    };
-    serde_json::json!({
-        "host": BAD,
-        "since": rfc(range.since_ms),
-        "until": rfc(range.until_ms),
-        "apply": apply,
-    })
-}
-
-/// Asserts that the route answers an operator's apply with the report as JSON and removes the
-/// rows; that a call without the token is 401 and removes nothing; that a body it cannot read
-/// is 400 with its reason; and that a server that cannot purge answers 409, behind the gate.
-#[tokio::test]
-async fn the_route_answers_the_report_behind_the_gate() {
-    let fake = service().await;
-    let range = farm(&fake);
-    let index = cache(&CACHED);
-    let make = || Some(purger(vec![fake.client().expect("client")], index.clone()));
-
-    let (status, _) = call(make(), HeaderMap::new(), body(range, true)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(rows(&index, &CACHED), CACHED);
-
-    let (status, answer) = call(make(), operator(), serde_json::json!({ "host": BAD })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-        answer["error"]
-            .as_str()
-            .is_some_and(|e| e.starts_with("the body is"))
-    );
-
-    let (status, answer) = call(None, operator(), body(range, false)).await;
-    assert_eq!(
-        (status, answer),
-        (
-            StatusCode::CONFLICT,
-            serde_json::json!({ "error": NOT_HERE })
-        )
-    );
-
-    let (status, answer) = call(make(), operator(), body(range, true)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        (&answer["host"], &answer["applied"], &answer["removed"]),
-        (
-            &serde_json::json!(BAD),
-            &serde_json::json!(true),
-            &serde_json::json!(4)
-        )
-    );
-    assert_eq!(
-        answer["entries"][0]["action"],
-        serde_json::json!(text(&digest(2)))
-    );
-    assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
-}
-
-/// Asserts that the route answers a failed listing 502 and a failed action cache 500, each
-/// with the purge's reason.
-#[tokio::test]
-async fn the_route_answers_a_failure_with_its_reason() {
-    let fake = service().await;
-    let range = farm(&fake);
-    let index = cache(&CACHED);
-    let client = || vec![fake.client().expect("client")];
-
-    fake.inject_on(
-        "ListJobs",
-        Fault::Status {
-            code: Code::Unavailable,
-            message: "busy".to_owned(),
-        },
-    );
-    let (status, answer) = call(
-        Some(purger(client(), index.clone())),
-        operator(),
-        body(range, true),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert!(
-        answer["error"]
-            .as_str()
-            .is_some_and(|e| e.starts_with("the job service: ListJobs: ")),
-        "{answer}"
-    );
-
-    let broken = Breaks::over(&index, 0, usize::MAX);
-    let (status, answer) = call(
-        Some(purger(client(), broken)),
-        operator(),
-        body(range, true),
-    )
-    .await;
-    let why = PackIndexError::NotMigrated.to_string();
-    assert_eq!(
-        (status, answer),
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            serde_json::json!({
-                "error": format!("the action cache failed after 0 rows were removed: {why}")
-            })
-        )
-    );
-}
+#[path = "purge_route_tests.rs"]
+mod route;

@@ -611,9 +611,9 @@ answers both routes `409` (`this server is not a frontend over a state store`).
 
 ## `POST /v1/actions/purge-host`
 
-Removing the action-cache rows of the actions the jobs on one host ran in a time range, so the
-next build that needs one of those actions runs it again. It is for a host that served its
-jobs wrong bytes (an input file read as zeros): an action that read them and still exited 0
+Removing the action-cache rows of the actions the jobs on one or more hosts ran in a time range,
+so the next build that needs one of those actions runs it again. It is for a host that served
+its jobs wrong bytes (an input file read as zeros): an action that read them and still exited 0
 has its result in the cache under the action's own digest, every later build of that action on
 any host is served it, and nothing expires the row.
 
@@ -622,20 +622,23 @@ kbf submits names its action in its arguments (`--action <hash>/<size>`), and th
 record of the job names its host (`host_id`) and when it started and ended. The frontend lists
 the jobs labelled with its frontends' name (`kbf-frontend`) with the client of each class that
 has its own (each client lists only its own jobs), queued from a day before `since` to `until`.
-A job counts when its host is `host` and it ran at some time in `[since, until)`: it started
-before `until`, and ended at or after `since` or has not ended. A job that never started is not
-counted. A job that has not ended writes its row when it ends, after the purge: purge again once
-the host's jobs have ended (a cordoned host starts no new ones). The job service keeps a job for its retention window after it ends (seven days unless
-configured otherwise); a job past it is not found.
+A job counts when its host is one of `hosts` and it ran at some time in `[since, until)`: it
+started before `until`, and ended at or after `since` or has not ended. A job that never
+started is not counted. A job that has not ended writes its row when it ends, after the purge:
+purge again once the hosts' jobs have ended (a cordoned host starts no new ones). The job
+service keeps a job for its retention window after it ends (seven days unless configured
+otherwise); a job past it is not found.
 
 A write: it passes every gate of [Who may write](#who-may-write), a dry run included, as it
 reads with the frontend's job service credentials. The body:
 
 ```json
-{ "host": "node-a", "since": "2026-12-01T00:00:00Z", "until": "2026-12-09T00:00:00Z", "apply": false }
+{ "hosts": ["node-a", "node-b"], "since": "2026-12-01T00:00:00Z", "until": "2026-12-09T00:00:00Z",
+  "apply": false }
 ```
 
-- `host`: the host as the job service names it. Not empty.
+- `hosts`: the hosts as the job service names them, at least one, none empty; a host named
+  twice counts once.
 - `since`, `until`: RFC 3339 times, `since` before `until`.
 - `apply`: remove the rows. Optional, default `false`: a dry run removes nothing and answers
   what would be removed.
@@ -643,23 +646,37 @@ reads with the frontend's job service credentials. The body:
 The answer, once every row has been read (and removed):
 
 ```json
-{ "host": "node-a", "since_ms": 1796083200000, "until_ms": 1796774400000, "applied": false,
+{ "hosts": ["node-a", "node-b"], "since_ms": 1796083200000, "until_ms": 1796774400000,
+  "applied": false,
   "jobs": 812, "jobs_without_action": 0, "actions": 790, "cached": 640, "removed": 0,
   "oldest_queued_ms": 1795996800000,
-  "entries": [ { "action": "3f1c…/142", "job": "k1a2b3c4d-4411-1", "started_ms": 1796090000000,
-                 "written_us": 1796090021000000 } ],
+  "by_host": [
+    { "host": "node-a", "jobs": 700, "jobs_without_action": 0, "actions": 690, "cached": 560,
+      "days": [ { "day": "2026-12-07", "jobs": 300, "jobs_without_action": 0, "actions": 298,
+                  "cached": 240 } ] },
+    { "host": "node-b", "jobs": 112, "jobs_without_action": 0, "actions": 110, "cached": 90,
+      "days": [] } ],
+  "entries": [ { "action": "3f1c…/142", "host": "node-a", "job": "k1a2b3c4d-4411-1",
+                 "started_ms": 1796090000000, "written_us": 1796090021000000 } ],
   "entries_truncated": false }
 ```
 
-- `jobs`: the jobs that ran on the host in the range; `jobs_without_action` of them name no
+(`days` is cut short in this example.)
+
+- `jobs`: the jobs that ran on the hosts in the range; `jobs_without_action` of them name no
   action in their arguments.
 - `actions`: the actions they ran, each once; `cached`: of those, the ones with a row when
   read; `removed`: the rows removed (0 on a dry run).
 - `oldest_queued_ms`: the earliest queued time of any job the listing returned, how far back
   the job service still held jobs; `null` when it returned none.
-- `entries`: the rows, by action digest, each with the latest of the host's jobs in the range
-  to run it and the time its row was written; at most 1000, `entries_truncated` true when
-  there were more. The counts cover every row.
+- `by_host`: the same counts for each host asked for, in the order of `hosts` (a host with no
+  job is answered with zeros), and for each UTC day it ran a job, oldest first. A job's day is
+  the day it started, or the range's first day for a job that started before the range. An
+  action two hosts, or two days, ran counts for each, so these counts do not add up to the
+  totals.
+- `entries`: the rows, by action digest, each with the latest of the hosts' jobs in the range to
+  run it, that job's host, and the time its row was written; at most 1000, `entries_truncated`
+  true when there were more. The counts cover every row.
 
 Every row of such an action is removed, whoever wrote it last: a row a later run on another
 host wrote goes too, and costs that action one more run. An action with no row (it exited
@@ -672,8 +689,8 @@ listing the job service fails or does not answer is `502`, and nothing has been 
 failure of the action cache is `500`, naming how many rows were removed before it. Either way
 the call can be repeated.
 
-`kbf cluster purge-host --host H --since T --until T [--apply] --token-file F` calls it, and
-waits up to an hour for the answer.
+`kbf cluster purge-host --host H [--host H ...] --since T --until T [--apply] --token-file F`
+calls it, and waits up to an hour for the answer.
 
 ## `/v1/enroll/tokens` and `/v1/enroll/nodes`
 

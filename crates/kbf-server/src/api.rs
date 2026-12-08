@@ -42,8 +42,8 @@
 //! - `/v1/enroll/...`: the enrollment tokens and the node registry ([`crate::enroll::api`]).
 //!   Every one of these routes, a GET included, passes the gates below.
 //!
-//! - `POST /v1/actions/purge-host` with `{"host", "since", "until", "apply"}`: the
-//!   action-cache rows of the actions the jobs on one host ran in a time range, removed with
+//! - `POST /v1/actions/purge-host` with `{"hosts", "since", "until", "apply"}`: the
+//!   action-cache rows of the actions the jobs on one or more hosts ran in a time range, removed with
 //!   `"apply": true` and only listed without ([`crate::purge`]); merged in by the frontend.
 //!
 //! Reads answer anyone who reaches the listener, except the enrollment routes. A write
@@ -104,7 +104,7 @@ pub const MEMBERS: &str = "/v1/members";
 /// The path of `POST /v1/denied` (add an entry) and `DELETE /v1/denied?entry=...`.
 pub const DENIED: &str = "/v1/denied";
 
-/// The path of `POST /v1/actions/purge-host`: the action-cache rows of a host's jobs. It is
+/// The path of `POST /v1/actions/purge-host`: the action-cache rows of hosts' jobs. It is
 /// defined beside its route, where the route-docs check reads it.
 pub use crate::purge::PURGE_HOST;
 

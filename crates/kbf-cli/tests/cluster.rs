@@ -76,11 +76,13 @@ fn each_verb_sends_its_call_and_prints_the_answer() {
                 &token,
             ],
             "POST /v1/actions/purge-host HTTP/1.1",
-            r#"{"apply":false,"host":"h1","since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}"#,
+            r#"{"apply":false,"hosts":["h1"],"since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}"#,
         ),
         (
             &[
                 "purge-host",
+                "--host",
+                "h2",
                 "--host",
                 "h1",
                 "--since",
@@ -92,7 +94,7 @@ fn each_verb_sends_its_call_and_prints_the_answer() {
                 &token,
             ],
             "POST /v1/actions/purge-host HTTP/1.1",
-            r#"{"apply":true,"host":"h1","since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}"#,
+            r#"{"apply":true,"hosts":["h2","h1"],"since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}"#,
         ),
     ];
     for (args, line, body) in cases {

@@ -185,7 +185,7 @@ mod tests {
             (Some(&parts), row.clone(), StatusCode::OK),
         ] {
             let body = concat!(
-                r#"{"host":"h1","since":"2026-12-01T00:00:00Z","#,
+                r#"{"hosts":["h1"],"since":"2026-12-01T00:00:00Z","#,
                 r#""until":"2100-01-01T00:00:00Z","apply":true}"#
             );
             let request = Request::builder()

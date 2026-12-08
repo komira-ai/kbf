@@ -19,11 +19,12 @@
 //! - `kbf cluster object-store ...`: the object-store registration routes
 //!   ([`object_store`]). `denied` and `object-store` pass the whole write gate with a
 //!   `GET`, so they need `--token-file` too.
-//! - `kbf cluster purge-host --host H --since T --until T [--apply]`:
-//!   `POST /v1/actions/purge-host`, the action-cache rows of the actions the jobs on host `H`
-//!   ran between the RFC 3339 times `T`, listed, and removed with `--apply`, so the next build
-//!   runs those actions again. Without `--apply` it is a dry run that removes nothing. It
-//!   waits up to [`PURGE_WAIT`] for the answer, as the server answers when it is done.
+//! - `kbf cluster purge-host --host H [--host H ...] --since T --until T [--apply]`:
+//!   `POST /v1/actions/purge-host`, the action-cache rows of the actions the jobs on the
+//!   hosts `H` ran between the RFC 3339 times `T`, listed and counted for each host and day,
+//!   and removed with `--apply`, so the next build runs those actions again. Without
+//!   `--apply` it is a dry run that removes nothing. It waits up to [`PURGE_WAIT`] for the
+//!   answer, as the server answers when it is done.
 //!
 //! Writes need `--token-file`, the token file the server was started with. The API
 //! answers writes from loopback only, so this runs on the frontend's own host. Exit 0
@@ -50,13 +51,13 @@ use zeroize::Zeroizing;
 /// `--api-listen`.
 pub const DEFAULT_API: &str = "127.0.0.1:8982";
 
-/// How long `purge-host` waits for its answer: the server lists the host's jobs and reads (and
+/// How long `purge-host` waits for its answer: the server lists the hosts' jobs and reads (and
 /// with `--apply` removes) each of their actions' rows before it answers.
 pub const PURGE_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// Show and drain the frontend, set a member's state, ask whether a member's host may be
-/// stopped, list the denied hosts, manage the object store and purge the action-cache rows a
-/// host's jobs made, through the frontend's operator API.
+/// stopped, list the denied hosts, manage the object store and purge the action-cache rows
+/// hosts' jobs made, through the frontend's operator API.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 pub struct Cluster {
     /// The operator API (the server's `--api-listen`).
@@ -135,13 +136,13 @@ pub enum Verb {
         #[command(subcommand)]
         verb: object_store::ObjectStore,
     },
-    /// List the action-cache rows of the actions the jobs on one host ran in a time range,
-    /// and with --apply remove them, so the next build runs those actions again. A dry run
-    /// without --apply.
+    /// List the action-cache rows of the actions the jobs on one or more hosts ran in a time
+    /// range, counted for each host and each UTC day, and with --apply remove them, so the
+    /// next build runs those actions again. A dry run without --apply.
     PurgeHost {
-        /// The host, as the job service names it.
-        #[arg(long)]
-        host: String,
+        /// A host, as the job service names it; repeat the flag for more than one.
+        #[arg(long = "host", value_name = "HOST", required = true)]
+        hosts: Vec<String>,
         /// The start of the range, an RFC 3339 time (2026-12-01T00:00:00Z).
         #[arg(long, value_name = "TIME")]
         since: String,
@@ -260,14 +261,14 @@ impl Verb {
             Self::Denied { .. } => Call::GetGated(DENIED.to_owned()),
             Self::ObjectStore { verb } => verb.call(stdin)?,
             Self::PurgeHost {
-                host,
+                hosts,
                 since,
                 until,
                 apply,
                 ..
             } => {
                 let body = serde_json::json!({
-                    "host": host,
+                    "hosts": hosts,
                     "since": since,
                     "until": until,
                     "apply": apply,
