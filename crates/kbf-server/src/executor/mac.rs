@@ -347,7 +347,9 @@ pub(super) fn mac_constraints() -> Constraints {
 /// of the tree at `exec/.kbf-tree` (`--materialize-work`), the object is written as `pack` into
 /// `exec/.kbf-out`, which the task makes, and the action may run for `deadline`. Both paths are
 /// relative to the task's working directory, `exec/`, and both come from the mounts' targets, so
-/// the file the task writes is the one the agent reads below the put mount's target.
+/// the file the task writes is the one the agent reads below the put mount's target. A VM job
+/// runs the task with these flags too, in the guest's `/work`, the same two mounts below it
+/// ([`crate::executor::vm_job`]).
 #[must_use]
 pub(super) fn mac_argv(action: &Digest, run: RunId, deadline: Duration) -> Vec<String> {
     let in_exec = |target: &str| target.trim_start_matches("/work/").to_owned();
@@ -379,7 +381,7 @@ pub(super) fn mount_at(source: mount::Source, target: &str, mode: MountMode) -> 
     }
 }
 
-/// The source of a Mac job's tree: tierstore's mount provider, given `key`, the key of the
+/// The source of a Mac or VM job's tree: tierstore's mount provider, given `key`, the key of the
 /// tree's tree list.
 pub(super) fn tree_source(key: &str) -> mount::Source {
     mount::Source::Provider(ProviderSource {
