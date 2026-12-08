@@ -275,13 +275,20 @@ mod tests {
         assert!(err.to_string().starts_with(&gone.to_string()), "{err}");
     }
 
-    /// Asserts that a client that waits longer for its answer still calls the same server
-    /// with the same token and reads the answer: only the read's wait changes.
+    /// Asserts that a client waits [`TIMEOUT`] for an answer unless told otherwise, that
+    /// `waiting` sets the wait and nothing else, and that such a client calls the same server
+    /// with the same token and reads the answer.
     #[test]
     fn a_client_that_waits_longer_reads_the_same_answer() {
         let server = answering(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
-        let client =
-            OperatorClient::new(server, Some("token".to_owned())).waiting(Duration::from_secs(600));
+        let plain = OperatorClient::new(server, Some("token".to_owned()));
+        assert_eq!(plain.wait, TIMEOUT);
+        let client = plain.waiting(Duration::from_secs(600));
+        assert_eq!(client.wait, Duration::from_secs(600));
+        assert_eq!(
+            (client.addr, client.token.as_deref()),
+            (server, Some("token"))
+        );
         let reply = client
             .post("/v1/actions/purge-host", "{}")
             .expect("an answer");

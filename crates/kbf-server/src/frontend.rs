@@ -927,10 +927,10 @@ impl<'a> Prepared<'a> {
             Some(_) => pack_flags::open(flags.packs.as_ref(), pack_index.as_ref())?,
             None => pack_flags::open_without_node(flags.packs.as_ref(), pack_index.as_ref())?,
         };
-        // With no storage node the packs, the pack index and the action cache are the whole of
-        // the blob plane, and the Postgres state store is the one thing behind it.
         // The action cache a purge removes rows from: the table, when it is the cache.
         let table = actions.clone().filter(|_| channel.is_none());
+        // With no storage node the packs, the pack index and the action cache are the whole of
+        // the blob plane, and the Postgres state store is the one thing behind it.
         let plane = stored::Plane::of(channel, packs.as_ref(), actions)?;
         let routed = match &plane {
             stored::Plane::Node { storage, .. } => routed_of(members.as_ref(), flags, storage)?,

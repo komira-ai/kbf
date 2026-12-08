@@ -166,6 +166,8 @@ mod tests {
             .collect(),
             ..JobSpec::default()
         };
+        // The job runs on 2026-12-01, inside the range of the call.
+        rig.fake.advance(Duration::from_millis(1_796_083_200_000));
         rig.fake.record(spec).expect("recorded");
         assert!(rig.fake.place("purged-job", "h1"));
         assert!(rig.fake.starting("purged-job") && rig.fake.run("purged-job"));
@@ -183,7 +185,7 @@ mod tests {
             (Some(&parts), row.clone(), StatusCode::OK),
         ] {
             let body = concat!(
-                r#"{"host":"h1","since":"1970-01-01T00:00:00Z","#,
+                r#"{"host":"h1","since":"2026-12-01T00:00:00Z","#,
                 r#""until":"2100-01-01T00:00:00Z","apply":true}"#
             );
             let request = Request::builder()

@@ -624,7 +624,8 @@ the jobs labelled with its frontends' name (`kbf-frontend`) with the client of e
 has its own (each client lists only its own jobs), queued from a day before `since` to `until`.
 A job counts when its host is `host` and it ran at some time in `[since, until)`: it started
 before `until`, and ended at or after `since` or has not ended. A job that never started is not
-counted. The job service keeps a job for its retention window after it ends (seven days unless
+counted. A job that has not ended writes its row when it ends, after the purge: purge again once
+the host's jobs have ended (a cordoned host starts no new ones). The job service keeps a job for its retention window after it ends (seven days unless
 configured otherwise); a job past it is not found.
 
 A write: it passes every gate of [Who may write](#who-may-write), a dry run included, as it

@@ -76,12 +76,15 @@ fn machine() -> Machine {
     }
 }
 
-/// A job service with the two hosts, its clock an hour past its start.
+/// 2026-12-01T00:00:00Z, in milliseconds since the epoch.
+const DECEMBER_MS: u64 = 1_796_083_200_000;
+
+/// A job service with the two hosts, its clock at [`DECEMBER_MS`].
 async fn service() -> FakeJobServer {
     let fake = FakeJobServer::start().await.expect("a job service");
     fake.add_host(BAD, machine());
     fake.add_host(GOOD, machine());
-    fake.advance(Duration::from_secs(3600));
+    fake.advance(Duration::from_millis(DECEMBER_MS));
     fake
 }
 
@@ -131,6 +134,7 @@ fn rows(index: &MemoryPackIndex, among: &[u8]) -> Vec<u8> {
 /// | `shared-bad`, `shared-good` | both | in the range | 9 | yes |
 /// | `no-action` | bad | in the range, no `--action` | none | |
 /// | `running` | bad | started in the range, not ended | 10 | yes |
+/// | `inside-later` | bad | in the range, after `inside` | 3 | yes |
 fn farm(fake: &FakeJobServer) -> Range {
     run(fake, spec("before", FARM, Some(1)), BAD);
     fake.advance(Duration::from_secs(10));
@@ -155,11 +159,13 @@ fn farm(fake: &FakeJobServer) -> Range {
     fake.record(spec("placed", FARM, Some(7)))
         .expect("recorded");
     assert!(fake.place("placed", BAD));
-    fake.advance(Duration::from_secs(10));
-    for id in ["across", "inside", "good", "uncached", "other-farm"] {
+    fake.advance(Duration::from_secs(5));
+    run(fake, spec("inside-later", FARM, Some(3)), BAD);
+    fake.advance(Duration::from_secs(5));
+    for id in ["across", "inside", "inside-later", "good", "uncached"] {
         assert!(fake.finish(id, 0), "{id} finished");
     }
-    for id in ["shared-bad", "shared-good", "no-action"] {
+    for id in ["other-farm", "shared-bad", "shared-good", "no-action"] {
         assert!(fake.finish(id, 0), "{id} finished");
     }
     fake.advance(Duration::from_secs(10));
@@ -181,10 +187,11 @@ fn asked(range: Range, apply: bool) -> Asked {
 
 /// Asserts that a dry run counts the jobs the host ran in the range (one that crossed its
 /// start and one still running among them), the actions they ran, and the ones with a row,
-/// lists those rows with the latest job of each and the time the row was written, and removes
-/// nothing. A job of the good host, of another farm, one that ended before the range, one
-/// that started at its end and one that never started are not counted; a job whose
-/// arguments name no action is counted as such.
+/// lists those rows with the latest job of each (of two jobs of one action, the one that
+/// started later) and the time the row was written, and removes nothing. A job of the good
+/// host, of another farm, one that ended before the range, one that started at its end and
+/// one that never started are not counted; a job whose arguments name no action is counted
+/// as such.
 #[tokio::test]
 async fn a_dry_run_lists_the_rows_of_the_hosts_actions_and_removes_nothing() {
     let fake = service().await;
@@ -217,15 +224,15 @@ async fn a_dry_run_lists_the_rows_of_the_hosts_actions_and_removes_nothing() {
             since_ms: range.since_ms,
             until_ms: range.until_ms,
             applied: false,
-            jobs: 6,
+            jobs: 7,
             jobs_without_action: 1,
             actions: 5,
             cached: 4,
             removed: 0,
-            oldest_queued_ms: Some(3_600_000),
+            oldest_queued_ms: Some(DECEMBER_MS),
             entries: vec![
                 entry(2, "across"),
-                entry(3, "inside"),
+                entry(3, "inside-later"),
                 entry(9, "shared-bad"),
                 entry(10, "running"),
             ],
@@ -256,15 +263,15 @@ async fn an_apply_removes_only_the_rows_of_the_hosts_actions_and_repeats_as_a_no
     let again = purge.purge(&asked(range, true)).await.expect("purged");
     assert_eq!(
         (again.jobs, again.actions, again.cached, again.removed),
-        (6, 5, 0, 0)
+        (7, 5, 0, 0)
     );
     assert!(again.entries.is_empty());
     assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
 }
 
 /// Asserts that the host's jobs are found with the client of each class: a job another
-/// client submitted is listed only by that client, and the purge with both clients removes
-/// the rows of both clients' jobs.
+/// client submitted is listed only by that client, a job two listings return is counted
+/// once, and the purge with both clients removes the rows of both clients' jobs.
 #[tokio::test]
 async fn the_jobs_of_every_class_client_are_listed() {
     let fake = service().await;
@@ -286,6 +293,20 @@ async fn the_jobs_of_every_class_client_are_listed() {
     let alone = purger(vec![fake.client().expect("client")], index.clone());
     let report = alone.purge(&asked(range, false)).await.expect("purged");
     assert_eq!((report.jobs, report.cached), (1, 1));
+
+    let twice = vec![
+        fake.client().expect("client"),
+        fake.client().expect("client"),
+    ];
+    let report = purger(twice, index.clone())
+        .purge(&asked(range, false))
+        .await
+        .expect("purged");
+    assert_eq!(
+        (report.jobs, report.actions),
+        (1, 1),
+        "a job two listings returned was counted twice"
+    );
 
     let both = purger(vec![fake.client().expect("client"), release], index.clone());
     let report = both.purge(&asked(range, true)).await.expect("purged");
@@ -505,7 +526,7 @@ async fn an_action_cache_that_fails_says_how_many_rows_were_removed() {
 }
 
 /// Asserts that an answer lists at most [`ENTRIES_LISTED`] rows, says it was cut, and counts
-/// every row.
+/// every row; a list of exactly the limit does not say it was cut.
 #[test]
 fn an_answer_lists_at_most_its_limit_of_rows() {
     let index = MemoryPackIndex::new(Arc::new(ManualClock::default()));
@@ -521,6 +542,14 @@ fn an_answer_lists_at_most_its_limit_of_rows() {
     let swept = sweep(&index, &ran, false).expect("swept");
     assert_eq!(swept.cached, count(ENTRIES_LISTED) + 1);
     assert_eq!(swept.entries.len(), ENTRIES_LISTED);
+    assert!(swept.truncated, "a list cut at its limit did not say so");
+    ran.pop_last();
+    let swept = sweep(&index, &ran, false).expect("swept");
+    assert_eq!(swept.entries.len(), ENTRIES_LISTED);
+    assert!(
+        !swept.truncated,
+        "a list of exactly its limit said it was cut"
+    );
 }
 
 /// A job of `host` with `times`.
@@ -581,77 +610,79 @@ fn the_action_of_a_job_is_the_digest_after_its_action_flag() {
         ..Job::default()
     };
     let named = text(&digest(4));
+    let lettered = text(&BlobDigest {
+        hash: [0xab; 32],
+        size: 100,
+    });
     assert_eq!(
         action_of(&job(&["--tree", "--action", &named, "--lease", "1-0"])),
         Some(digest(4))
     );
+    assert!(action_of(&job(&["--action", &lettered])).is_some());
     for args in [
         &["--tree"][..],
         &["--action"][..],
         &["--action", "not-a-digest"][..],
-        &["--action", &named.to_uppercase()][..],
+        &["--action", &lettered.to_uppercase()][..],
     ] {
         assert_eq!(action_of(&job(args)), None, "{args:?}");
     }
     assert_eq!(action_of(&Job::default()), None);
 }
 
-/// Asserts that a body is read with its defaults, and that each wrong body is refused with
-/// its reason: not JSON, an unknown field, a missing field, an empty host, a time that is not
-/// RFC 3339 or before the epoch, and a range that is empty or backwards.
+/// Asserts that a body is read with its defaults and with an offset, and that each wrong body
+/// is refused with its reason: not JSON, an unknown field, a missing field, an empty host, a
+/// time that is not RFC 3339 (a date with no time among them), and a range that is empty.
 #[test]
 fn a_body_is_parsed_or_refused_with_its_reason() {
     let parsed = Asked::parse(
-        br#"{"host":"h","since":"1970-01-01T00:00:01Z","until":"1970-01-01T00:00:02.5Z"}"#,
+        br#"{"host":"h","since":"2026-12-01T00:00:00Z","until":"2026-12-01T00:00:02.5Z"}"#,
     );
     assert_eq!(
         parsed,
         Ok(Asked {
             host: "h".to_owned(),
             range: Range {
-                since_ms: 1000,
-                until_ms: 2500,
+                since_ms: DECEMBER_MS,
+                until_ms: DECEMBER_MS + 2500,
             },
             apply: false,
         })
     );
     let applied = Asked::parse(
         concat!(
-            r#"{"host":"h","since":"1970-01-01T00:00:01Z","#,
-            r#""until":"1970-01-01T02:00:00+01:00","apply":true}"#
+            r#"{"host":"h","since":"2026-12-01T00:00:00Z","#,
+            r#""until":"2026-12-01T02:00:00+01:00","apply":true}"#
         )
         .as_bytes(),
     );
     assert_eq!(
         applied.map(|a| (a.apply, a.range.until_ms)),
-        Ok((true, 3_600_000))
+        Ok((true, DECEMBER_MS + 3_600_000))
     );
     let shape = "the body is {\"host\", \"since\", \"until\"} and may have \"apply\": ";
     for (body, starts) in [
         (&b"not json"[..], shape),
         (br#"{"host":"h","since":"x","until":"y","extra":1}"#, shape),
-        (br#"{"host":"h","since":"1970-01-01T00:00:01Z"}"#, shape),
+        (br#"{"host":"h","since":"2026-12-01T00:00:00Z"}"#, shape),
     ] {
         let refused = Asked::parse(body).expect_err("refused");
         assert!(refused.starts_with(starts), "{refused}");
     }
-    let since = "1970-01-01T00:00:01Z";
+    let since = "2026-12-01T00:00:00Z";
     for (host, from, to, why) in [
         ("", since, since, "the host is empty".to_owned()),
         (
             "h",
             "yesterday",
             since,
-            "since is not an RFC 3339 time since the epoch, such as 2026-12-01T00:00:00Z: \
-             \"yesterday\""
-                .to_owned(),
+            "since is not an RFC 3339 time, such as 2026-12-01T00:00:00Z: \"yesterday\"".to_owned(),
         ),
         (
             "h",
             since,
-            "1969-12-31T23:59:59Z",
-            "until is not an RFC 3339 time since the epoch, such as 2026-12-01T00:00:00Z: \
-             \"1969-12-31T23:59:59Z\""
+            "2026-12-02",
+            "until is not an RFC 3339 time, such as 2026-12-01T00:00:00Z: \"2026-12-02\""
                 .to_owned(),
         ),
         (

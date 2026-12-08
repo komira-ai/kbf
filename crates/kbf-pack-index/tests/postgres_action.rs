@@ -225,8 +225,8 @@ fn a_commit_the_server_refuses_leaves_neither_the_row_nor_the_packs() {
 
 /// Asserts that a statement the action table refuses for a reason other than a missing table
 /// is the store failing, not `NotMigrated` (which tells an operator to run the installer, and
-/// would be the wrong advice here), for a read and for a put, and that the put records none of
-/// its packs.
+/// would be the wrong advice here), for a read, a delete and a put, and that the put records
+/// none of its packs.
 #[test]
 fn a_table_that_fails_a_statement_is_a_store_failure_not_a_missing_migration() {
     let backend = backend();

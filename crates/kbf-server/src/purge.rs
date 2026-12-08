@@ -21,7 +21,9 @@
 //!
 //! A job is the host's in the range when its `host_id` is the host and it ran at some time in
 //! `[since, until)`: it started before `until`, and it ended at or after `since` or has not
-//! ended. A job that never started ran nothing and is not counted. The service keeps a job
+//! ended. A job that never started ran nothing and is not counted. A job that has not ended
+//! writes its row when it ends, after the purge: purge again once the host's jobs have ended
+//! (a cordoned host starts none). The service keeps a job
 //! for its retention window after the job ends (seven days unless it is configured
 //! otherwise), so the answer says how far back the listing reached (`oldest_queued_ms`, the
 //! earliest queued time of any job listed).
@@ -152,8 +154,8 @@ impl Purger {
             cached: swept.cached,
             removed: swept.removed,
             oldest_queued_ms: ran.oldest_queued_ms,
-            entries_truncated: swept.cached > count(swept.entries.len()),
             entries: swept.entries,
+            entries_truncated: swept.truncated,
         })
     }
 
@@ -228,8 +230,8 @@ impl Asked {
     /// The purge `body` asks for.
     ///
     /// # Errors
-    /// The body is not the JSON object of [`Body`], the host is empty, a time is not RFC 3339
-    /// or before the epoch, or `since` is not before `until`: the reason, for a `400`.
+    /// The body is not the JSON object of [`Body`], the host is empty, a time is not RFC 3339,
+    /// or `since` is not before `until`: the reason, for a `400`.
     pub(crate) fn parse(body: &[u8]) -> Result<Self, String> {
         let body: Body = serde_json::from_slice(body).map_err(|e| {
             format!("the body is {{\"host\", \"since\", \"until\"}} and may have \"apply\": {e}")
@@ -255,15 +257,11 @@ impl Asked {
 
 /// `text`, the field `name`, as milliseconds since the epoch.
 fn time_ms(name: &str, text: &str) -> Result<u64, String> {
-    OffsetDateTime::parse(text, &Rfc3339)
-        .ok()
-        .and_then(|t| u64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok())
-        .ok_or_else(|| {
-            format!(
-                "{name} is not an RFC 3339 time since the epoch, such as \
-                 2026-12-01T00:00:00Z: {text:?}"
-            )
-        })
+    let at = OffsetDateTime::parse(text, &Rfc3339).map_err(|_| {
+        format!("{name} is not an RFC 3339 time, such as 2026-12-01T00:00:00Z: {text:?}")
+    })?;
+    // A time before the epoch is the epoch: no job ran before it.
+    Ok(u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0))
 }
 
 /// What the purge came to: the answer's body.
@@ -326,6 +324,8 @@ pub(crate) enum PurgeError {
 /// The jobs of one host in one range, as the listing found them.
 #[derive(Debug, Default)]
 struct Ran {
+    /// The ids of the jobs counted, so a job two listings return is counted once.
+    counted: BTreeSet<String>,
     jobs: u64,
     without_action: u64,
     /// Each action, with the latest job to run it and when that job started.
@@ -343,6 +343,9 @@ impl Ran {
         let Some(started) = ran_in(job, host, range) else {
             return;
         };
+        if !self.counted.insert(job.id.clone()) {
+            return;
+        }
         self.jobs += 1;
         let Some(action) = action_of(job) else {
             self.without_action += 1;
@@ -386,6 +389,8 @@ struct Swept {
     cached: u64,
     removed: u64,
     entries: Vec<Entry>,
+    /// Whether there were more rows than `entries` holds.
+    truncated: bool,
 }
 
 /// Reads the row of each of `ran`'s actions and, when `apply`, removes it. Blocks.
@@ -420,6 +425,8 @@ fn sweep(
                 started_ms: *started_ms,
                 written_us: row.written_us,
             });
+        } else {
+            swept.truncated = true;
         }
     }
     Ok(swept)
