@@ -147,10 +147,7 @@ pub use crate::execution::{
     missing_status, progress,
 };
 pub use crate::input_tree::{ENTRY_OVERHEAD, InputTreeConfig};
-pub use crate::lease::{
-    BOOK_CPUS_KEY, BOOK_MEM_GIB_KEY, LEASE_KIND_KEY, LEASE_KINDS, Lease, LeaseError, VM_IMAGE_KEY,
-    VmLease,
-};
+pub use crate::lease::{LEASE_KIND_KEY, LEASE_KINDS, Lease, LeaseError, VmLease};
 pub use crate::meta_log::{Leadership, MemoryMetaLog, MetaLog, MetaLogError};
 pub use crate::operations::OperationsService;
 pub use crate::proxy::{

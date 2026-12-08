@@ -47,8 +47,9 @@ async fn the_facts_of_a_vm_action_carry_its_vm() {
     }
 }
 
-/// Asserts that a lease the front's rule refuses is the caller's here too, with the same words:
-/// an operation taken up from the state store reads its action's facts again, from the CAS.
+/// Asserts that a `vm` lease that lacks a property the front's rule needs is the caller's here
+/// too, with the rule's words: an operation taken up from the state store reads its action's
+/// facts again, from the CAS.
 /// Catches a VM with no image run as a container action, or a refused lease answered as the
 /// farm's, which would run it again.
 #[tokio::test]

@@ -32,7 +32,9 @@
 //! memory its `kbf-book-cpus` and `kbf-book-mem-gib` name as its needs: the VM is booked in
 //! full, so the job has no size class and no history key, as a whole-host job has none. It names
 //! no output for the VM to copy out (`vm.outputs` is empty). A Mac action cannot book a VM: it
-//! is refused as the caller's.
+//! is refused as the caller's. The job service at the pinned revision refuses a VM job that has
+//! a layer or a mount, until a guest's inputs disk carries them, so it refuses this job today
+//! (`field: spec.layers`) and the action ends INVALID_ARGUMENT.
 //!
 //! An action whose platform asks for a Mac is a Mac job ([`crate::executor::mac`]): the
 //! release's `kbf-task` bundle, the tree (always its tree list, from tierstore's mount provider)

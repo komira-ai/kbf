@@ -24,13 +24,13 @@ pub const LEASE_KIND_KEY: &str = "kbf-lease";
 pub const LEASE_KINDS: [&str; 3] = ["action", "whole_machine", "vm"];
 
 /// The platform key of a `vm` lease's guest image.
-pub const VM_IMAGE_KEY: &str = "vm.image";
+const VM_IMAGE_KEY: &str = "vm.image";
 
 /// The platform key of the whole CPUs a `vm` lease books.
-pub const BOOK_CPUS_KEY: &str = "kbf-book-cpus";
+const BOOK_CPUS_KEY: &str = "kbf-book-cpus";
 
 /// The platform key of the whole GiB of memory a `vm` lease books.
-pub const BOOK_MEM_GIB_KEY: &str = "kbf-book-mem-gib";
+const BOOK_MEM_GIB_KEY: &str = "kbf-book-mem-gib";
 
 /// Bytes in a GiB.
 const GIB: u64 = 1 << 30;

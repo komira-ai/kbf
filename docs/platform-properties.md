@@ -21,11 +21,11 @@ are the ones kbf reads when it makes that job:
 | `kbf-network` | `allow`, `loopback` | absent: no network | `allow` lets the action's Command use the network; `loopback` keeps it to loopback and Unix sockets, and asks a Mac job for Unix sockets (see [`kbf-network`](#kbf-network)). |
 | `kbf-mount` | `local` | absent: no mount | Lets a Mac action mount a file system below its job's directory (see [macOS](#macos)); not read for a Linux action. |
 
-Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. Every other property
-(`gpu`, `ISA`, `Arch`, `Pool`, ...) is accepted and does nothing: kbf does not match an action
-to a worker, books no cores, GPUs or memory for it, and, but for a `kbf-lease=vm` action, reads
-neither `kbf-book-cpus` nor `kbf-book-mem-gib` (the job asks for no CPU and no memory; the job
-service sizes it from the
+Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. `kbf-book-cpus` and
+`kbf-book-mem-gib` are read only for a `kbf-lease=vm` action, whose VM they size. Every other
+property (`gpu`, `ISA`, `Arch`, `Pool`, ...) is accepted and does nothing: kbf does not match an
+action to a worker and books no cores, GPUs or memory for it (any job but a VM's asks for no CPU
+and no memory; the job service sizes it from the
 history of the action's build target and kind, which kbf gives it as the job's `history_key` and its `size-class` label, and of
 its kind, the job's `size-fallback` label). Like
 every platform property they are part of the action digest, so changing one reruns the action
@@ -80,9 +80,9 @@ ends.
 `kbf-lease=action` (the default) is an ordinary job. `kbf-lease=whole_machine` makes the job
 need a whole host of the executor's architecture and nothing beside it, for the action's timeout
 and the run margin. It cannot be a put-directory job (`--task-out-mode put-dir`), and a Mac
-action cannot ask for it: both are refused as the caller's. This is the only property kbf still
-reads to size a share or a whole host; the others about a booking or a GPU (`gpu`,
-`kbf-book-cpus`, `kbf-book-mem-gib`) are not read for them.
+action cannot ask for it: both are refused as the caller's. For a share or a whole host this is
+the only property kbf reads to size the job: `gpu`, `kbf-book-cpus` and `kbf-book-mem-gib` are
+not read for them.
 
 ### `kbf-lease=vm`
 

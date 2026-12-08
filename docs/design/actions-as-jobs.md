@@ -285,7 +285,8 @@ paths'. One hash a target's name can hold is dropped from the target of both the
 Rust unit after its cargo unit id (`kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint`), whose 10 hex digits change
 with every change to the unit or what it depends on, so the target is read as `kbf//crates/kbf-front:kbf-front-0.1.0_lint`,
 the step after the hex kept, and one crate's compiles share a history across commits. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
-none. A `whole_machine` job books a whole host and carries no class and no key. A Mac job names the farm's booking (the
+none. A `whole_machine` job books a whole host and carries no class and no key. A `vm` job books the CPUs and memory
+its platform names (`kbf-book-cpus`, `kbf-book-mem-gib`) and carries no class and no key either. A Mac job names the farm's booking (the
 hard cap a daemon would set) beside its class: the cold size of a class is taken from the largest host the job service
 knows. `disk_bytes` is dropped (D4): O4, and while kbf books
 it js-sched places a kbf job only on a host reporting `disk-gib` (kbf#2287 item 3). A tree's bytes are in tierstore's
