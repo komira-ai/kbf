@@ -27,14 +27,18 @@
 //! no layer and no mount, so it is refused as the caller's. An executor given no roots refuses
 //! every run as the caller's, naming `--task-out-root`.
 //!
-//! An action whose platform books a VM (`kbf-lease=vm`, [`kbf_front::VmLease`]) is the same
-//! put-directory job, with `runtime` vm and its guest image as `vm.image`, and the CPUs and
+//! An action whose platform books a VM (`kbf-lease=vm`, [`kbf_front::VmLease`]) is a
+//! put-directory job with `runtime` vm and its guest image as `vm.image`, and the CPUs and
 //! memory its `kbf-book-cpus` and `kbf-book-mem-gib` name as its needs: the VM is booked in
-//! full, so the job has no size class and no history key, as a whole-host job has none. It names
-//! no output for the VM to copy out (`vm.outputs` is empty). A Mac action cannot book a VM: it
-//! is refused as the caller's. The job service at the pinned revision refuses a VM job that has
-//! a layer or a mount, until a guest's inputs disk carries them, so it refuses this job today
-//! (`field: spec.layers`) and the action ends INVALID_ARGUMENT.
+//! full, so the job has no size class and no history key, as a whole-host job has none. Its tree
+//! and put directory are mounts, as a Mac job's are, not a layer: no layer and no image, the tree
+//! (always its tree list) read-only and the put directory read-write under `/work`, the tree's
+//! task tool as its program, and the task's `pack` as its one output (`vm.outputs`), which the
+//! job service copies back into the put directory before it answers the job's end
+//! ([`crate::executor::vm_job`]). Its constraints, network, wall limit and retry policy are a
+//! container job's. A Mac action cannot book a VM: it is refused as the caller's. The job service
+//! at the pinned revision refuses a VM job that has a mount (`field: spec.mounts`) until it builds
+//! the guest's inputs disks, so until then the action ends INVALID_ARGUMENT.
 //!
 //! An action whose platform asks for a Mac is a Mac job ([`crate::executor::mac`]): the
 //! release's `kbf-task` bundle, the tree (always its tree list, from tierstore's mount provider)
@@ -73,6 +77,7 @@ use crate::executor::outcome::Settled;
 use crate::executor::size_class::{SIZE_CLASS_LABEL, SIZE_FALLBACK_LABEL, SizeClass};
 use crate::executor::task::{PackKey, RunId, build_id, put_dir_argv};
 use crate::executor::traits::{InputsError, MintError};
+use crate::executor::vm_job::{vm_command, vm_mounts, vm_outputs};
 use crate::executor::{Ingest, Inputs};
 
 /// The label every job of this executor carries, valued with the frontends' name.
@@ -250,8 +255,11 @@ pub(super) async fn prepare(
             .to_owned()
     })?;
     // Asked once: the frontend's miss path may have taken the action to manifests, and the mint
-    // and the layer must agree on the form.
-    let form = ctx.ingest.input_tree(action, ctx.cfg.input_tree);
+    // and the layer must agree on the form. A VM's tree is a mount of its tree list, always.
+    let form = match facts.vm {
+        Some(_) => InputTree::Provider,
+        None => ctx.ingest.input_tree(action, ctx.cfg.input_tree),
+    };
     let key = minted(ctx, run, (action, decoded), wall, form).await?;
     let tree = ctx.inputs.tree(run).await?;
     let job = PutDirJob {
@@ -402,8 +410,9 @@ struct PutDirJob<'a> {
 }
 
 /// What a put-directory job needs, the class it is labelled with, and what it runs in: with a VM,
-/// the VM's CPUs and memory, no class, and `runtime` vm with its guest image; else `booking`'s
-/// needs and class and the host's own runtime, named by no field, as before VMs.
+/// the VM's CPUs and memory, no class, and `runtime` vm with its guest image and its pack as its
+/// output; else `booking`'s needs and class and the host's own runtime, named by no field, as
+/// before VMs.
 fn runs_in<'c>(
     vm: Option<&VmLease>,
     booking: Booking,
@@ -424,13 +433,15 @@ fn runs_in<'c>(
     };
     let spec = VmSpec {
         image: vm.image.to_string(),
-        outputs: Vec::new(),
+        outputs: vm_outputs(),
     };
     (needs, None, Runtime::Vm, Some(spec))
 }
 
-/// The job of `run` of `job`, with its booking and size class: the tree is the root,
-/// the tool of the base tree runs, the directory is at `/out`, and nothing else is given.
+/// The job of `run` of `job`, with its booking and size class: the tree is the root, the tool of
+/// the base tree runs, the directory is at `/out`, and nothing else is given; or, for a VM, the
+/// tree and the directory are mounted under `/work`, and the tool of the tree runs
+/// ([`crate::executor::vm_job`]).
 fn put_dir_spec(
     ctx: &Preparer<'_>,
     job: &PutDirJob<'_>,
@@ -440,12 +451,30 @@ fn put_dir_spec(
     (booking, class, sent): (Booking, &SizeClass, &ActionLabel),
 ) -> JobSpec {
     let (needs, class, runtime, vm) = runs_in(job.vm, booking, class);
+    let (command, args, layers, mounts) = match job.vm {
+        None => (
+            TASK_IN_TREE.to_owned(),
+            put_dir_argv(action, run, timeout),
+            vec![match job.form {
+                InputTree::Manifests => job.roots.layer(job.tree),
+                InputTree::Provider => provider_layer(job.tree),
+            }],
+            vec![job.roots.mount(job.dir.as_str())],
+        ),
+        // No layer: the guest image is the root, and the tree a mount.
+        Some(_) => (
+            vm_command(),
+            mac_argv(action, run, timeout),
+            Vec::new(),
+            vm_mounts(job.roots, job.dir.as_str(), job.tree),
+        ),
+    };
     JobSpec {
         job_id: job_id(&ctx.cfg.frontend, run),
-        // No image: the action tree is the whole root, the base tree in it.
+        // No image: the action tree is the whole root, the base tree in it; or the guest image is.
         image: String::new(),
-        command: TASK_IN_TREE.to_owned(),
-        args: put_dir_argv(action, run, timeout),
+        command,
+        args,
         env: BTreeMap::new(),
         needs: Some(needs),
         constraints: Some(ctx.cfg.constraints()),
@@ -456,11 +485,8 @@ fn put_dir_spec(
         host_ports: Vec::new(),
         // The native options are a Mac job's only.
         native: None,
-        layers: vec![match job.form {
-            InputTree::Manifests => job.roots.layer(job.tree),
-            InputTree::Provider => provider_layer(job.tree),
-        }],
-        mounts: vec![job.roots.mount(job.dir.as_str())],
+        layers,
+        mounts,
         files: Vec::new(),
         priority: 0,
         labels: labels(ctx, class),

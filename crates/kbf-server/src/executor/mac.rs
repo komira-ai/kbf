@@ -368,7 +368,7 @@ pub(super) fn mac_argv(action: &Digest, run: RunId, deadline: Duration) -> Vec<S
 }
 
 /// The mount of `source` at `target`, `no_exec`, private; read-write or read-only.
-fn mount_at(source: mount::Source, target: &str, mode: MountMode) -> Mount {
+pub(super) fn mount_at(source: mount::Source, target: &str, mode: MountMode) -> Mount {
     Mount {
         source: Some(source),
         target: target.to_owned(),
@@ -381,7 +381,7 @@ fn mount_at(source: mount::Source, target: &str, mode: MountMode) -> Mount {
 
 /// The source of a Mac job's tree: tierstore's mount provider, given `key`, the key of the
 /// tree's tree list.
-fn tree_source(key: &str) -> mount::Source {
+pub(super) fn tree_source(key: &str) -> mount::Source {
     mount::Source::Provider(ProviderSource {
         provider: PROVIDER.to_owned(),
         r#ref: key.to_owned(),

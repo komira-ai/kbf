@@ -97,16 +97,26 @@ action names three more properties, each required:
   the VM's own overhead together.
 
 One that is missing, malformed or given twice (in any two spellings of its name) is refused with
-`INVALID_ARGUMENT` at the Execute, naming it, before any input is read. The job is the action's
+`INVALID_ARGUMENT` at the Execute, naming it, before any input is read. The job is a
 put-directory job with `runtime` vm, the guest image as its `vm.image`, and the booked CPUs and
 memory as its needs; it has no size class and no history key, since the VM is booked in full. A
 Mac action cannot ask for a VM: it is refused as the caller's. For `action` and `whole_machine`
 none of the three is read.
 
-The job service does not yet give a VM job's guest the action's inputs or take its outputs back:
-it refuses a VM job with a layer or a mount. So today it refuses this job (`field:
-spec.layers`), and the action fails with `INVALID_ARGUMENT` ("the job service refused the job as
-written").
+The job makes the request a Mac job makes for its inputs: it has no layer and no image (the
+guest image is the whole root), and two mounts under the guest's `/work`, the action tree
+read-only at `/work/.kbf-tree` from tierstore's mount provider (always its tree list, whatever
+`--executor-input-tree` says), and the run's put directory read-write at `/work/.kbf-out`. The
+guest runs `kbf-task` from the tree, which copies the inputs out of the tree into
+`/work/kbf-work` and writes the action's one object to `/work/.kbf-out/pack`; the job names that
+file as its one output (`vm.outputs`). The job service copies it into the put directory before it
+answers the job's end, and kbf reads it from there as it reads a container job's. A job that ended
+well with no pack there is the farm's failure, and the action runs again.
+
+The job service at the pinned revision does not yet give a VM guest its mounts (jobscheduler's
+`docs/design/vm-leases-linux.md`, section 9): it refuses a VM job that has one. Until it does, it
+refuses this job (`field: spec.mounts`), and the action fails with `INVALID_ARGUMENT` ("the job
+service refused the job as written").
 
 A job that ends because it passed its memory limit is run again by the job service itself, with a
 larger booking; once the job service gives up, kbf answers `FAILED_PRECONDITION` (out of memory,
