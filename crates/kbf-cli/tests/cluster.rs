@@ -15,7 +15,7 @@ use cluster_support::{cluster, kbf, token_file};
 fn each_verb_sends_its_call_and_prints_the_answer() {
     let token = token_file("each", "kbf-test-token-0123456789abcdef0123456789");
     let bearer = "authorization: bearer kbf-test-token-0123456789abcdef0123456789";
-    let cases: [(&[&str], &str, &str); 7] = [
+    let cases: [(&[&str], &str, &str); 9] = [
         (&["status"], "GET /v1/frontend/drain HTTP/1.1", ""),
         (
             &["status", "--frontend"],
@@ -62,6 +62,37 @@ fn each_verb_sends_its_call_and_prints_the_answer() {
             ],
             "POST /v1/members/7 HTTP/1.1",
             r#"{"for_secs":600,"state":"planned_down"}"#,
+        ),
+        (
+            &[
+                "purge-host",
+                "--host",
+                "h1",
+                "--since",
+                "2026-12-01T00:00:00Z",
+                "--until",
+                "2026-12-02T00:00:00Z",
+                "--token-file",
+                &token,
+            ],
+            "POST /v1/actions/purge-host HTTP/1.1",
+            r#"{"apply":false,"host":"h1","since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}"#,
+        ),
+        (
+            &[
+                "purge-host",
+                "--host",
+                "h1",
+                "--since",
+                "2026-12-01T00:00:00Z",
+                "--until",
+                "2026-12-02T00:00:00Z",
+                "--apply",
+                "--token-file",
+                &token,
+            ],
+            "POST /v1/actions/purge-host HTTP/1.1",
+            r#"{"apply":true,"host":"h1","since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}"#,
         ),
     ];
     for (args, line, body) in cases {
@@ -222,7 +253,7 @@ fn a_command_line_that_names_no_single_call_exits_2() {
 fn help_names_cluster_after_the_modes() {
     let (code, out, err) = kbf(&["--help"]);
     assert_eq!(code, Some(0), "{err}");
-    let verbs = "kbf cluster status|drain|member|safe-to-stop|denied|object-store";
+    let verbs = "kbf cluster status|drain|member|safe-to-stop|denied|object-store|purge-host";
     assert!(out.contains(verbs), "{out}");
 }
 
@@ -233,14 +264,20 @@ fn the_cluster_help_and_the_hint_name_every_verb_group() {
     let (code, out, err) = kbf(&["cluster", "--help"]);
     assert_eq!(code, Some(0), "{err}");
     let about = out.lines().next().unwrap_or_default();
-    for word in ["member", "be stopped", "denied", "object store"] {
+    for word in ["member", "be stopped", "denied", "object store", "purge"] {
         assert!(
             about.contains(word),
             "{word} missing from the about line: {out}"
         );
     }
     let (_, top, _) = kbf(&["--help"]);
-    for word in ["member", "safe-to-stop", "denied", "object-store"] {
+    for word in [
+        "member",
+        "safe-to-stop",
+        "denied",
+        "object-store",
+        "purge-host",
+    ] {
         assert!(top.contains(word), "{word} missing from the hint: {top}");
     }
 }

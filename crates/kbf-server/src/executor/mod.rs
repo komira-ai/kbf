@@ -120,6 +120,7 @@ pub use metrics::Metrics;
 pub use out::{MAX_ROOT_BYTES, OUT_TARGET, PutDirRoots, RootError, TASK_IN_TREE};
 pub use outcome::OUT_OF_MEMORY_REASON;
 pub use size_class::SizeClass;
+pub(crate) use submit::FRONTEND_LABEL;
 pub use submit::job_id;
 pub use task::{PackKey, RunId, build_id};
 pub use traits::{

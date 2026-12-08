@@ -104,6 +104,7 @@ pub mod node_self;
 mod notify;
 pub mod object_store;
 pub mod proxy_auth;
+mod purge;
 pub mod raft_log;
 mod ram_drain;
 pub mod read_limit;

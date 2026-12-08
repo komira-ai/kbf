@@ -81,7 +81,7 @@ use crate::executor::vm_job::{vm_command, vm_mounts, vm_outputs};
 use crate::executor::{Ingest, Inputs};
 
 /// The label every job of this executor carries, valued with the frontends' name.
-pub(super) const FRONTEND_LABEL: &str = "kbf-frontend";
+pub(crate) const FRONTEND_LABEL: &str = "kbf-frontend";
 
 /// The label every job carries beside the frontends': valued with the id of the process that
 /// submitted it.

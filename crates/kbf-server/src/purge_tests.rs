@@ -1,0 +1,806 @@
+//! The purge of a host's action-cache rows over a job service in the process
+//! ([`FakeJobServer`]) and the in-memory action cache ([`MemoryPackIndex`]): which jobs are the
+//! host's in the range, what a dry run lists and an apply removes, and how the route answers.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::body::{Bytes, to_bytes};
+use axum::extract::State;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use js_proto::v1::{ExecMode, Job, JobSpec, JobTimes, ListJobsResponse, Shape};
+use kbf_job_client::fake::{FakeJobServer, Fault, Machine};
+use kbf_pack_index::action::{ActionEntry, ActionPut, ActionStore};
+use kbf_pack_index::memory::MemoryPackIndex;
+use kbf_pack_index::{
+    BlobDigest, Location, NewPack, PackIndex, PackIndexError, PackInfo, Recorded,
+};
+use kbf_state::ManualClock;
+use prost::Message as _;
+use tonic::Code;
+
+use super::*;
+
+/// The frontends' name the tests' jobs carry.
+const FARM: &str = "farm";
+
+/// The host that read wrong bytes, and one that did not.
+const BAD: &str = "host-bad";
+const GOOD: &str = "host-good";
+
+/// The bearer of the route's tests.
+const BEARER: &str = "purge-token-0123456789abcdef0123456789";
+
+/// The action numbered `n`.
+fn digest(n: u8) -> BlobDigest {
+    BlobDigest {
+        hash: [n; 32],
+        size: 100,
+    }
+}
+
+/// A job of the frontends `frontend` that runs `action` (none: arguments that name none).
+fn spec(id: &str, frontend: &str, action: Option<u8>) -> JobSpec {
+    let mut args = vec!["--tree".to_owned()];
+    if let Some(n) = action {
+        args.extend(["--action".to_owned(), text(&digest(n))]);
+    }
+    args.extend(["--lease".to_owned(), "7-1".to_owned()]);
+    JobSpec {
+        job_id: id.to_owned(),
+        image: format!("task@sha256:{}", "a".repeat(64)),
+        command: "/task".to_owned(),
+        args,
+        wall_limit_seconds: Some(600),
+        labels: std::iter::once((FRONTEND_LABEL.to_owned(), frontend.to_owned())).collect(),
+        ..JobSpec::default()
+    }
+}
+
+/// A Linux host that fits every job of these tests.
+fn machine() -> Machine {
+    Machine {
+        shape: Shape {
+            cpu_millis: 16_000,
+            memory_bytes: 64 << 30,
+            gpus: 0,
+            gpu_class: String::new(),
+            disk_bytes: Some(1 << 40),
+        },
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        exec: ExecMode::Container,
+        xcodes: Vec::new(),
+    }
+}
+
+/// A job service with the two hosts, its clock an hour past its start.
+async fn service() -> FakeJobServer {
+    let fake = FakeJobServer::start().await.expect("a job service");
+    fake.add_host(BAD, machine());
+    fake.add_host(GOOD, machine());
+    fake.advance(Duration::from_secs(3600));
+    fake
+}
+
+/// Records `spec` and runs it on `host`: started now.
+fn run(fake: &FakeJobServer, spec: JobSpec, host: &str) {
+    let id = spec.job_id.clone();
+    fake.record(spec).expect("recorded");
+    assert!(fake.place(&id, host), "{id} placed");
+    assert!(fake.starting(&id), "{id} starting");
+    assert!(fake.run(&id), "{id} running");
+}
+
+/// The in-memory action cache with a row for each action of `rows`.
+fn cache(rows: &[u8]) -> Arc<MemoryPackIndex> {
+    let index = Arc::new(MemoryPackIndex::new(Arc::new(ManualClock::default())));
+    for n in rows {
+        let put = index.put_action(&digest(*n), b"result", &[]);
+        assert!(!put.expect("put").replaced);
+    }
+    index
+}
+
+/// The purge of the jobs of `clients` of the frontends [`FARM`] over `actions`.
+fn purger(clients: Vec<Client>, actions: Arc<dyn ActionStore>) -> Purger {
+    Purger::new(clients, FARM.to_owned(), Duration::from_secs(30), actions)
+}
+
+/// The actions of `index` that have a row, of `among`.
+fn rows(index: &MemoryPackIndex, among: &[u8]) -> Vec<u8> {
+    let held = |n: &&u8| index.get_action(&digest(**n)).expect("read").is_some();
+    among.iter().filter(held).copied().collect()
+}
+
+/// The farm of the main tests: jobs on the bad host and the good one around a range of the
+/// fake's clock, and the rows of their actions. Answers the range.
+///
+/// | job | host | ran | action | row |
+/// |---|---|---|---|---|
+/// | `before` | bad | ended before `since` | 1 | yes |
+/// | `across` | bad | started before `since`, ended in the range | 2 | yes |
+/// | `inside` | bad | in the range | 3 | yes |
+/// | `good` | good | in the range | 4 | yes |
+/// | `uncached` | bad | in the range | 5 | no |
+/// | `other-farm` | bad | in the range, another farm's job | 6 | yes |
+/// | `placed` | bad | placed in the range, never started | 7 | yes |
+/// | `after` | bad | started at `until` | 8 | yes |
+/// | `shared-bad`, `shared-good` | both | in the range | 9 | yes |
+/// | `no-action` | bad | in the range, no `--action` | none | |
+/// | `running` | bad | started in the range, not ended | 10 | yes |
+fn farm(fake: &FakeJobServer) -> Range {
+    run(fake, spec("before", FARM, Some(1)), BAD);
+    fake.advance(Duration::from_secs(10));
+    assert!(fake.finish("before", 0));
+    fake.advance(Duration::from_secs(5));
+    run(fake, spec("across", FARM, Some(2)), BAD);
+    fake.advance(Duration::from_secs(5));
+    let since_ms = fake.now_ms();
+    fake.advance(Duration::from_secs(10));
+    for (id, frontend, action, host) in [
+        ("inside", FARM, Some(3), BAD),
+        ("good", FARM, Some(4), GOOD),
+        ("uncached", FARM, Some(5), BAD),
+        ("other-farm", "another-farm", Some(6), BAD),
+        ("shared-bad", FARM, Some(9), BAD),
+        ("shared-good", FARM, Some(9), GOOD),
+        ("no-action", FARM, None, BAD),
+        ("running", FARM, Some(10), BAD),
+    ] {
+        run(fake, spec(id, frontend, action), host);
+    }
+    fake.record(spec("placed", FARM, Some(7)))
+        .expect("recorded");
+    assert!(fake.place("placed", BAD));
+    fake.advance(Duration::from_secs(10));
+    for id in ["across", "inside", "good", "uncached", "other-farm"] {
+        assert!(fake.finish(id, 0), "{id} finished");
+    }
+    for id in ["shared-bad", "shared-good", "no-action"] {
+        assert!(fake.finish(id, 0), "{id} finished");
+    }
+    fake.advance(Duration::from_secs(10));
+    let until_ms = fake.now_ms();
+    run(fake, spec("after", FARM, Some(8)), BAD);
+    Range { since_ms, until_ms }
+}
+
+/// Every action of [`farm`] that is cached.
+const CACHED: [u8; 9] = [1, 2, 3, 4, 6, 7, 8, 9, 10];
+
+fn asked(range: Range, apply: bool) -> Asked {
+    Asked {
+        host: BAD.to_owned(),
+        range,
+        apply,
+    }
+}
+
+/// Asserts that a dry run counts the jobs the host ran in the range (one that crossed its
+/// start and one still running among them), the actions they ran, and the ones with a row,
+/// lists those rows with the latest job of each and the time the row was written, and removes
+/// nothing. A job of the good host, of another farm, one that ended before the range, one
+/// that started at its end and one that never started are not counted; a job whose
+/// arguments name no action is counted as such.
+#[tokio::test]
+async fn a_dry_run_lists_the_rows_of_the_hosts_actions_and_removes_nothing() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let purge = purger(vec![fake.client().expect("client")], index.clone());
+
+    let report = purge.purge(&asked(range, false)).await.expect("purged");
+
+    let entry = |n: u8, job: &str| Entry {
+        action: text(&digest(n)),
+        job: job.to_owned(),
+        started_ms: fake
+            .jobs()
+            .iter()
+            .find(|j| j.id == job)
+            .and_then(|j| j.times.as_ref())
+            .and_then(|t| t.started_at_ms)
+            .expect("started"),
+        written_us: index
+            .get_action(&digest(n))
+            .expect("read")
+            .expect("a row")
+            .written_us,
+    };
+    assert_eq!(
+        report,
+        Report {
+            host: BAD.to_owned(),
+            since_ms: range.since_ms,
+            until_ms: range.until_ms,
+            applied: false,
+            jobs: 6,
+            jobs_without_action: 1,
+            actions: 5,
+            cached: 4,
+            removed: 0,
+            oldest_queued_ms: Some(3_600_000),
+            entries: vec![
+                entry(2, "across"),
+                entry(3, "inside"),
+                entry(9, "shared-bad"),
+                entry(10, "running"),
+            ],
+            entries_truncated: false,
+        }
+    );
+    assert_eq!(rows(&index, &CACHED), CACHED, "a dry run removed a row");
+}
+
+/// Asserts that an apply removes the rows of the actions the host ran in the range, the one
+/// the good host also ran among them, and only those: the rows of the good host's, another
+/// farm's, and the jobs outside the range stay. A second apply finds none of them cached and
+/// removes nothing more.
+#[tokio::test]
+async fn an_apply_removes_only_the_rows_of_the_hosts_actions_and_repeats_as_a_no_op() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let purge = purger(vec![fake.client().expect("client")], index.clone());
+
+    let report = purge.purge(&asked(range, true)).await.expect("purged");
+    assert_eq!(
+        (report.applied, report.cached, report.removed),
+        (true, 4, 4)
+    );
+    assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
+
+    let again = purge.purge(&asked(range, true)).await.expect("purged");
+    assert_eq!(
+        (again.jobs, again.actions, again.cached, again.removed),
+        (6, 5, 0, 0)
+    );
+    assert!(again.entries.is_empty());
+    assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
+}
+
+/// Asserts that the host's jobs are found with the client of each class: a job another
+/// client submitted is listed only by that client, and the purge with both clients removes
+/// the rows of both clients' jobs.
+#[tokio::test]
+async fn the_jobs_of_every_class_client_are_listed() {
+    let fake = service().await;
+    let token = "release-client-token-0123456789abcdef";
+    fake.add_client("release", token);
+    let release = fake.client_with(token).expect("client");
+    run(&fake, spec("default-job", FARM, Some(1)), BAD);
+    let other = release
+        .submit_job(spec("release-job", FARM, Some(2)))
+        .await
+        .expect("submitted");
+    assert!(fake.place(&other.id, BAD) && fake.starting(&other.id) && fake.run(&other.id));
+    let range = Range {
+        since_ms: fake.now_ms(),
+        until_ms: fake.now_ms() + 1,
+    };
+    let index = cache(&[1, 2]);
+
+    let alone = purger(vec![fake.client().expect("client")], index.clone());
+    let report = alone.purge(&asked(range, false)).await.expect("purged");
+    assert_eq!((report.jobs, report.cached), (1, 1));
+
+    let both = purger(vec![fake.client().expect("client"), release], index.clone());
+    let report = both.purge(&asked(range, true)).await.expect("purged");
+    assert_eq!((report.jobs, report.removed), (2, 2));
+    assert_eq!(rows(&index, &[1, 2]), Vec::<u8>::new());
+}
+
+/// Asserts that a listing longer than one page is read to its end: every job of the host on
+/// every page is counted and every row removed.
+#[tokio::test]
+async fn every_page_of_the_listing_is_read() {
+    let fake = service().await;
+    let jobs = u8::try_from(PAGE + 5).unwrap_or(u8::MAX);
+    for n in 0..jobs {
+        run(&fake, spec(&format!("job-{n}"), FARM, Some(n)), BAD);
+    }
+    let range = Range {
+        since_ms: fake.now_ms(),
+        until_ms: fake.now_ms() + 1,
+    };
+    let all: Vec<u8> = (0..jobs).collect();
+    let index = cache(&all);
+    let purge = purger(vec![fake.client().expect("client")], index.clone());
+
+    let report = purge.purge(&asked(range, true)).await.expect("purged");
+
+    assert_eq!(
+        (report.jobs, report.removed),
+        (u64::from(jobs), u64::from(jobs))
+    );
+    assert_eq!(rows(&index, &all), Vec::<u8>::new());
+}
+
+/// Asserts that a listing the service refuses ends the purge as the job service's failure,
+/// naming it, before any row is read or removed.
+#[tokio::test]
+async fn a_refused_listing_removes_nothing() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let purge = purger(vec![fake.client().expect("client")], index.clone());
+    fake.inject_on(
+        "ListJobs",
+        Fault::Status {
+            code: Code::Unavailable,
+            message: "the service is busy".to_owned(),
+        },
+    );
+
+    let failed = purge.purge(&asked(range, true)).await;
+
+    assert!(
+        matches!(&failed, Err(PurgeError::JobService(why)) if why.starts_with("ListJobs: ")),
+        "{failed:?}"
+    );
+    assert_eq!(rows(&index, &CACHED), CACHED);
+}
+
+/// Asserts that a page that does not come within the limit ends the purge as the job
+/// service's failure, with the limit in its words.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_does_not_come_ends_the_purge() {
+    let fake = service().await;
+    let index = cache(&[1]);
+    let purge = Purger::new(
+        vec![fake.client().expect("client")],
+        FARM.to_owned(),
+        Duration::from_millis(250),
+        index,
+    );
+    fake.inject_on("ListJobs", Fault::Hang);
+    let range = Range {
+        since_ms: 1,
+        until_ms: 2,
+    };
+
+    let failed = purge.purge(&asked(range, true)).await;
+
+    assert_eq!(
+        failed,
+        Err(PurgeError::JobService(
+            "a page of ListJobs took longer than 250 ms".to_owned()
+        ))
+    );
+}
+
+/// Asserts that a listing that gives the same page token twice is refused rather than read
+/// for ever.
+#[tokio::test]
+async fn a_page_token_given_twice_ends_the_purge() {
+    let fake = service().await;
+    let page = ListJobsResponse {
+        jobs: Vec::new(),
+        next_page_token: "again".to_owned(),
+    };
+    for _ in 0..2 {
+        fake.inject_on("ListJobs", Fault::Answer(Bytes::from(page.encode_to_vec())));
+    }
+    let purge = purger(vec![fake.client().expect("client")], cache(&[]));
+    let range = Range {
+        since_ms: 1,
+        until_ms: 2,
+    };
+
+    let failed = purge.purge(&asked(range, false)).await;
+
+    assert_eq!(
+        failed,
+        Err(PurgeError::JobService(
+            "ListJobs gave the same page token twice".to_owned()
+        ))
+    );
+}
+
+/// An action cache that fails its `n`th delete and every read after `reads` reads.
+struct Breaks {
+    inner: MemoryPackIndex,
+    deletes_before: AtomicUsize,
+    reads_before: AtomicUsize,
+}
+
+impl Breaks {
+    fn over(inner: &MemoryPackIndex, deletes: usize, reads: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner: inner.handle(),
+            deletes_before: AtomicUsize::new(deletes),
+            reads_before: AtomicUsize::new(reads),
+        })
+    }
+}
+
+/// Whether the counter has run out, counting this call.
+fn spent(left: &AtomicUsize) -> bool {
+    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_err()
+}
+
+impl PackIndex for Breaks {
+    fn record_pack(&self, pack: &NewPack) -> Result<Recorded, PackIndexError> {
+        self.inner.record_pack(pack)
+    }
+    fn pack(&self, key: &str) -> Result<Option<PackInfo>, PackIndexError> {
+        self.inner.pack(key)
+    }
+    fn locate(&self, digests: &[BlobDigest]) -> Result<Vec<Option<Location>>, PackIndexError> {
+        self.inner.locate(digests)
+    }
+    fn find_missing(&self, digests: &[BlobDigest]) -> Result<Vec<BlobDigest>, PackIndexError> {
+        self.inner.find_missing(digests)
+    }
+    fn touch(&self, digests: &[BlobDigest]) -> Result<usize, PackIndexError> {
+        self.inner.touch(digests)
+    }
+    fn dead_packs(&self, grace: Duration, limit: usize) -> Result<Vec<PackInfo>, PackIndexError> {
+        self.inner.dead_packs(grace, limit)
+    }
+    fn unreferenced_keys(&self, keys: &[String]) -> Result<Vec<String>, PackIndexError> {
+        self.inner.unreferenced_keys(keys)
+    }
+}
+
+impl ActionStore for Breaks {
+    fn get_action(&self, action: &BlobDigest) -> Result<Option<ActionEntry>, PackIndexError> {
+        if spent(&self.reads_before) {
+            return Err(PackIndexError::NotMigrated);
+        }
+        self.inner.get_action(action)
+    }
+    fn put_action(
+        &self,
+        action: &BlobDigest,
+        result: &[u8],
+        packs: &[NewPack],
+    ) -> Result<ActionPut, PackIndexError> {
+        self.inner.put_action(action, result, packs)
+    }
+    fn delete_action(&self, action: &BlobDigest) -> Result<bool, PackIndexError> {
+        if spent(&self.deletes_before) {
+            return Err(PackIndexError::NotMigrated);
+        }
+        self.inner.delete_action(action)
+    }
+}
+
+/// Asserts that an action cache that fails part way through an apply ends the purge with the
+/// count of the rows it had removed, and that a read that fails ends it with none removed;
+/// repeating the purge over a working cache then removes the rest.
+#[tokio::test]
+async fn an_action_cache_that_fails_says_how_many_rows_were_removed() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let client = || vec![fake.client().expect("client")];
+    let why = PackIndexError::NotMigrated.to_string();
+
+    let deletes = purger(client(), Breaks::over(&index, 1, usize::MAX));
+    let failed = deletes.purge(&asked(range, true)).await;
+    assert_eq!(
+        failed,
+        Err(PurgeError::Store {
+            removed: 1,
+            why: why.clone()
+        })
+    );
+    assert_eq!(rows(&index, &CACHED), [1, 3, 4, 6, 7, 8, 9, 10]);
+
+    let reads = purger(client(), Breaks::over(&index, usize::MAX, 0));
+    let failed = reads.purge(&asked(range, true)).await;
+    assert_eq!(failed, Err(PurgeError::Store { removed: 0, why }));
+
+    let report = purger(client(), index.clone())
+        .purge(&asked(range, true))
+        .await
+        .expect("purged");
+    assert_eq!(report.removed, 3);
+    assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
+}
+
+/// Asserts that an answer lists at most [`ENTRIES_LISTED`] rows, says it was cut, and counts
+/// every row.
+#[test]
+fn an_answer_lists_at_most_its_limit_of_rows() {
+    let index = MemoryPackIndex::new(Arc::new(ManualClock::default()));
+    let mut ran = BTreeMap::new();
+    for n in 0..=ENTRIES_LISTED {
+        let action = BlobDigest {
+            hash: [7; 32],
+            size: count(n),
+        };
+        index.put_action(&action, b"r", &[]).expect("put");
+        ran.insert(action, (format!("job-{n}"), 1));
+    }
+    let swept = sweep(&index, &ran, false).expect("swept");
+    assert_eq!(swept.cached, count(ENTRIES_LISTED) + 1);
+    assert_eq!(swept.entries.len(), ENTRIES_LISTED);
+}
+
+/// A job of `host` with `times`.
+fn timed(host: &str, started: Option<u64>, ended: Option<u64>) -> Job {
+    Job {
+        host_id: host.to_owned(),
+        times: Some(JobTimes {
+            queued_at_ms: 1,
+            placed_at_ms: Some(1),
+            started_at_ms: started,
+            ended_at_ms: ended,
+        }),
+        ..Job::default()
+    }
+}
+
+/// Asserts which runs are in `[since, until)`: one that ends at `since` or starts just
+/// before `until` is, one that ends just before `since` or starts at `until` is not, one not
+/// ended is from its start on, and a job that never started, has no times, or is another
+/// host's is not.
+#[test]
+fn a_run_is_in_the_range_when_it_overlaps_it() {
+    let range = Range {
+        since_ms: 100,
+        until_ms: 200,
+    };
+    let cases = [
+        (timed(BAD, Some(50), Some(100)), Some(50)),
+        (timed(BAD, Some(199), Some(300)), Some(199)),
+        (timed(BAD, Some(50), Some(99)), None),
+        (timed(BAD, Some(200), Some(300)), None),
+        (timed(BAD, Some(10), None), Some(10)),
+        (timed(BAD, Some(200), None), None),
+        (timed(BAD, None, None), None),
+        (timed(GOOD, Some(150), Some(160)), None),
+        (
+            Job {
+                host_id: BAD.to_owned(),
+                ..Job::default()
+            },
+            None,
+        ),
+    ];
+    for (job, want) in cases {
+        assert_eq!(ran_in(&job, BAD, range), want, "{:?}", job.times);
+    }
+}
+
+/// Asserts that a job's action is the digest after `--action`, and that a job with no spec,
+/// no `--action`, nothing after it, or a digest that does not parse names none.
+#[test]
+fn the_action_of_a_job_is_the_digest_after_its_action_flag() {
+    let job = |args: &[&str]| Job {
+        spec: Some(JobSpec {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            ..JobSpec::default()
+        }),
+        ..Job::default()
+    };
+    let named = text(&digest(4));
+    assert_eq!(
+        action_of(&job(&["--tree", "--action", &named, "--lease", "1-0"])),
+        Some(digest(4))
+    );
+    for args in [
+        &["--tree"][..],
+        &["--action"][..],
+        &["--action", "not-a-digest"][..],
+        &["--action", &named.to_uppercase()][..],
+    ] {
+        assert_eq!(action_of(&job(args)), None, "{args:?}");
+    }
+    assert_eq!(action_of(&Job::default()), None);
+}
+
+/// Asserts that a body is read with its defaults, and that each wrong body is refused with
+/// its reason: not JSON, an unknown field, a missing field, an empty host, a time that is not
+/// RFC 3339 or before the epoch, and a range that is empty or backwards.
+#[test]
+fn a_body_is_parsed_or_refused_with_its_reason() {
+    let parsed = Asked::parse(
+        br#"{"host":"h","since":"1970-01-01T00:00:01Z","until":"1970-01-01T00:00:02.5Z"}"#,
+    );
+    assert_eq!(
+        parsed,
+        Ok(Asked {
+            host: "h".to_owned(),
+            range: Range {
+                since_ms: 1000,
+                until_ms: 2500,
+            },
+            apply: false,
+        })
+    );
+    let applied = Asked::parse(
+        concat!(
+            r#"{"host":"h","since":"1970-01-01T00:00:01Z","#,
+            r#""until":"1970-01-01T02:00:00+01:00","apply":true}"#
+        )
+        .as_bytes(),
+    );
+    assert_eq!(
+        applied.map(|a| (a.apply, a.range.until_ms)),
+        Ok((true, 3_600_000))
+    );
+    let shape = "the body is {\"host\", \"since\", \"until\"} and may have \"apply\": ";
+    for (body, starts) in [
+        (&b"not json"[..], shape),
+        (br#"{"host":"h","since":"x","until":"y","extra":1}"#, shape),
+        (br#"{"host":"h","since":"1970-01-01T00:00:01Z"}"#, shape),
+    ] {
+        let refused = Asked::parse(body).expect_err("refused");
+        assert!(refused.starts_with(starts), "{refused}");
+    }
+    let since = "1970-01-01T00:00:01Z";
+    for (host, from, to, why) in [
+        ("", since, since, "the host is empty".to_owned()),
+        (
+            "h",
+            "yesterday",
+            since,
+            "since is not an RFC 3339 time since the epoch, such as 2026-12-01T00:00:00Z: \
+             \"yesterday\""
+                .to_owned(),
+        ),
+        (
+            "h",
+            since,
+            "1969-12-31T23:59:59Z",
+            "until is not an RFC 3339 time since the epoch, such as 2026-12-01T00:00:00Z: \
+             \"1969-12-31T23:59:59Z\""
+                .to_owned(),
+        ),
+        (
+            "h",
+            since,
+            since,
+            format!("since ({since}) is not before until ({since})"),
+        ),
+    ] {
+        let body = serde_json::json!({ "host": host, "since": from, "until": to });
+        let body = serde_json::to_vec(&body).expect("json");
+        assert_eq!(Asked::parse(&body), Err(why));
+    }
+}
+
+/// The headers of an operator's call.
+fn operator() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let bearer = HeaderValue::from_str(&format!("Bearer {BEARER}")).expect("a header");
+    headers.insert(AUTHORIZATION, bearer);
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers
+}
+
+/// The route's answer to `body` with `headers`, over `purger`: its status and its JSON.
+async fn call(
+    purger: Option<Purger>,
+    headers: HeaderMap,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let state = Arc::new(PurgeState {
+        token: Some(ApiToken::for_tests(BEARER)),
+        purger: purger.map(Arc::new),
+    });
+    let peer = Caller::direct(std::net::SocketAddr::from(([127, 0, 0, 1], 9)));
+    let body = Bytes::from(serde_json::to_vec(&body).expect("json"));
+    let answer = purge(State(state), peer, headers, body).await;
+    let status = answer.status();
+    let bytes = to_bytes(answer.into_body(), 1 << 20).await.expect("a body");
+    (status, serde_json::from_slice(&bytes).expect("JSON"))
+}
+
+/// The body of a purge of [`BAD`] over `range`.
+fn body(range: Range, apply: bool) -> serde_json::Value {
+    let rfc = |ms: u64| {
+        let at = OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000);
+        at.expect("a time").format(&Rfc3339).expect("formats")
+    };
+    serde_json::json!({
+        "host": BAD,
+        "since": rfc(range.since_ms),
+        "until": rfc(range.until_ms),
+        "apply": apply,
+    })
+}
+
+/// Asserts that the route answers an operator's apply with the report as JSON and removes the
+/// rows; that a call without the token is 401 and removes nothing; that a body it cannot read
+/// is 400 with its reason; and that a server that cannot purge answers 409, behind the gate.
+#[tokio::test]
+async fn the_route_answers_the_report_behind_the_gate() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let make = || Some(purger(vec![fake.client().expect("client")], index.clone()));
+
+    let (status, _) = call(make(), HeaderMap::new(), body(range, true)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(rows(&index, &CACHED), CACHED);
+
+    let (status, answer) = call(make(), operator(), serde_json::json!({ "host": BAD })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("the body is"))
+    );
+
+    let (status, answer) = call(None, operator(), body(range, false)).await;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::CONFLICT,
+            serde_json::json!({ "error": NOT_HERE })
+        )
+    );
+
+    let (status, answer) = call(make(), operator(), body(range, true)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&answer["host"], &answer["applied"], &answer["removed"]),
+        (
+            &serde_json::json!(BAD),
+            &serde_json::json!(true),
+            &serde_json::json!(4)
+        )
+    );
+    assert_eq!(
+        answer["entries"][0]["action"],
+        serde_json::json!(text(&digest(2)))
+    );
+    assert_eq!(rows(&index, &CACHED), [1, 4, 6, 7, 8]);
+}
+
+/// Asserts that the route answers a failed listing 502 and a failed action cache 500, each
+/// with the purge's reason.
+#[tokio::test]
+async fn the_route_answers_a_failure_with_its_reason() {
+    let fake = service().await;
+    let range = farm(&fake);
+    let index = cache(&CACHED);
+    let client = || vec![fake.client().expect("client")];
+
+    fake.inject_on(
+        "ListJobs",
+        Fault::Status {
+            code: Code::Unavailable,
+            message: "busy".to_owned(),
+        },
+    );
+    let (status, answer) = call(
+        Some(purger(client(), index.clone())),
+        operator(),
+        body(range, true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("the job service: ListJobs: ")),
+        "{answer}"
+    );
+
+    let broken = Breaks::over(&index, 0, usize::MAX);
+    let (status, answer) = call(
+        Some(purger(client(), broken)),
+        operator(),
+        body(range, true),
+    )
+    .await;
+    let why = PackIndexError::NotMigrated.to_string();
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({
+                "error": format!("the action cache failed after 0 rows were removed: {why}")
+            })
+        )
+    );
+}

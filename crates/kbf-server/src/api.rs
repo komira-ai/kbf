@@ -42,6 +42,10 @@
 //! - `/v1/enroll/...`: the enrollment tokens and the node registry ([`crate::enroll::api`]).
 //!   Every one of these routes, a GET included, passes the gates below.
 //!
+//! - `POST /v1/actions/purge-host` with `{"host", "since", "until", "apply"}`: the
+//!   action-cache rows of the actions the jobs on one host ran in a time range, removed with
+//!   `"apply": true` and only listed without ([`crate::purge`]); merged in by the frontend.
+//!
 //! Reads answer anyone who reaches the listener, except the enrollment routes. A write
 //! must pass every gate of [`gate`], because a loopback peer is not an operator: a reverse
 //! proxy on the host
@@ -99,6 +103,9 @@ pub const MEMBERS: &str = "/v1/members";
 
 /// The path of `POST /v1/denied` (add an entry) and `DELETE /v1/denied?entry=...`.
 pub const DENIED: &str = "/v1/denied";
+
+/// The path of `POST /v1/actions/purge-host`: the action-cache rows of a host's jobs.
+pub const PURGE_HOST: &str = "/v1/actions/purge-host";
 
 /// `text` percent-encoded to stand as one path segment: every byte but an ASCII letter,
 /// digit, `-`, `.`, `_` or `~` becomes `%XX`.

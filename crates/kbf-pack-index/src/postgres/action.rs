@@ -7,6 +7,9 @@
 //! that name the same packs take their rows in the same order, and every put takes its action
 //! row after its pack rows, so they never wait on each other in a cycle.
 //!
+//! **A delete is one statement**, on the action table alone: the packs a deleted result names
+//! stay recorded.
+//!
 //! **Outside the head lock**, like the pack index: the statements touch `pack`, `blob` and
 //! `action_result` only.
 //!
@@ -34,6 +37,9 @@ const PUT_ACTION: &str = concat!(
     "SET result = EXCLUDED.result, written_us = EXCLUDED.written_us ",
     "RETURNING (xmax <> 0)"
 );
+
+/// `$1` hash, `$2` size: removes the row, if there is one.
+const DELETE_ACTION: &str = "DELETE FROM action_result WHERE hash = $1 AND size = $2";
 
 /// A failed statement on the action table: a table that is not there is a schema that is not
 /// migrated, anything else is the store failing.
@@ -115,5 +121,12 @@ impl ActionStore for PostgresPackIndex {
         let put = put?;
         ended.map_err(failed)?;
         Ok(put)
+    }
+
+    fn delete_action(&self, action: &BlobDigest) -> Result<bool, PackIndexError> {
+        let (hash, size) = (action.hash.to_vec(), big(action.size));
+        let mut session = self.session()?;
+        let removed = session.conn().execute(DELETE_ACTION, &[&hash, &size]);
+        Ok(removed.map_err(failed_on_table)? > 0)
     }
 }

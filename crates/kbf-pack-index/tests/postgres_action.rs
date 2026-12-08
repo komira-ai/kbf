@@ -1,4 +1,4 @@
-//! The action cache on a real Postgres server: the conformance clauses A1 to A9 (the clauses
+//! The action cache on a real Postgres server: the conformance clauses A1 to A10 (the clauses
 //! `tests/action_memory.rs` runs against the in-memory index), and what is Postgres's alone: a
 //! put takes none of the locks a state transaction holds and is one transaction with its
 //! packs even when the commit is refused, a schema without the action table says so and
@@ -17,6 +17,7 @@ use kbf_pack_index::action_conformance::{
     a1_a_result_is_found_by_its_action, a2_a_put_replaces, a3_an_empty_result_is_a_result,
     a4_a_long_result_is_refused, a5_a_put_records_its_packs, a6_a_refused_pack_writes_nothing,
     a7_a_put_repeats, a8_concurrent_puts_agree, a9_a_second_handle_sees_the_row,
+    a10_a_delete_removes_the_row_alone,
 };
 use kbf_pack_index::postgres::{PostgresPackBackend, PostgresPackIndex};
 use kbf_pack_index::schema::{self as pack_schema, test_database};
@@ -130,6 +131,13 @@ fn a9_a_row_is_committed_and_read_through_another_connection() {
     a9_a_second_handle_sees_the_row(&backend());
 }
 
+/// Asserts that a delete removes the row and says so, that a delete of no row says there was
+/// none, and that other rows and the deleted put's packs stay.
+#[test]
+fn a10_a_delete_removes_the_row_and_nothing_else() {
+    a10_a_delete_removes_the_row_alone(&backend());
+}
+
 // ---- Postgres's own parts ----------------------------------------------------------------
 
 /// Asserts that an action put takes no part in the commit head. While a state transaction
@@ -233,6 +241,16 @@ fn a_table_that_fails_a_statement_is_a_store_failure_not_a_missing_migration() {
         .expect("a table that lacks the column the statements name");
     let read = index.get_action(&action(1));
     assert!(matches!(read, Err(PackIndexError::Store(_))), "{read:?}");
+    admin
+        .batch_execute(&format!(
+            "ALTER TABLE {schema}.action_result RENAME COLUMN hash TO renamed_hash"
+        ))
+        .expect("a table that lacks the column the delete names");
+    let deleted = index.delete_action(&action(1));
+    assert!(
+        matches!(deleted, Err(PackIndexError::Store(_))),
+        "{deleted:?}"
+    );
     let pack = one_blob("cas/d/n1/1/1", 1);
     let put = index.put_action(&action(1), b"r", std::slice::from_ref(&pack));
     assert!(matches!(put, Err(PackIndexError::Store(_))), "{put:?}");
@@ -265,6 +283,10 @@ fn a_schema_without_the_action_table_is_refused_until_the_installer_has_run() {
     let refused = index.put_action(&action(1), b"r", std::slice::from_ref(&pack));
     let refused = refused.expect_err("no table");
     assert_eq!(refused, PackIndexError::NotMigrated);
+    assert_eq!(
+        index.delete_action(&action(1)),
+        Err(PackIndexError::NotMigrated)
+    );
     assert!(refused.to_string().contains("kbf-installer setup"));
     assert_eq!(
         index.pack(&pack.key),
