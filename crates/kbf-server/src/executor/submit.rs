@@ -50,7 +50,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use js_proto::v1::{JobSpec, Needs, NetworkLevel, RetryPolicy};
+use js_proto::v1::{JobSpec, Needs, NetworkLevel, RetryPolicy, Runtime};
 use kbf_front::{ActionLabel, DecodedAction};
 use kbf_proto::reapi::Digest;
 use ring::digest::{SHA256, digest};
@@ -422,6 +422,9 @@ fn put_dir_spec(
         history_key: history_key(booking.class(class), sent),
         retry: Some(ONE_ATTEMPT),
         callback: None,
+        // The host's own runtime, named by no field: the bytes an older job service reads.
+        runtime: Runtime::Unspecified.into(),
+        vm: None,
     }
 }
 
