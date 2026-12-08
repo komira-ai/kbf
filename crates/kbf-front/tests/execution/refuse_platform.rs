@@ -7,7 +7,7 @@ use super::*;
 type Refused = (&'static str, Vec<(&'static str, &'static str)>, Code);
 
 /// Platforms kbf refuses.
-fn bad_platforms() -> [Refused; 2] {
+fn bad_platforms() -> [Refused; 4] {
     [
         (
             "one requirement twice",
@@ -16,7 +16,26 @@ fn bad_platforms() -> [Refused; 2] {
         ),
         (
             "an unknown lease kind",
-            vec![("kbf-lease", "vm")],
+            vec![("kbf-lease", "pool")],
+            Code::InvalidArgument,
+        ),
+        (
+            "a vm lease with no guest image",
+            vec![
+                ("kbf-lease", "vm"),
+                ("kbf-book-cpus", "4"),
+                ("kbf-book-mem-gib", "8"),
+            ],
+            Code::InvalidArgument,
+        ),
+        (
+            "a vm lease whose guest image is not pinned by digest",
+            vec![
+                ("kbf-lease", "vm"),
+                ("vm.image", "blackbox:latest"),
+                ("kbf-book-cpus", "4"),
+                ("kbf-book-mem-gib", "8"),
+            ],
             Code::InvalidArgument,
         ),
     ]

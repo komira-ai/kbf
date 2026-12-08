@@ -19,6 +19,9 @@ bytes.workspace = true
 futures.workspace = true
 hmac.workspace = true
 http-body.workspace = true
+# `VmImage`: the guest image of a `kbf-lease=vm` action, in the grammar the job service checks
+# (`lease`).
+js-types.workspace = true
 kbf-auth.workspace = true
 kbf-invocation.workspace = true
 kbf-map.workspace = true

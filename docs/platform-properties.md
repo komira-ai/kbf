@@ -11,7 +11,9 @@ are the ones kbf reads when it makes that job:
 
 | Property | Values | Default | Effect |
 |---|---|---|---|
-| `kbf-lease` | `action`, `whole_machine` | `action` | `whole_machine` makes the job ask for a whole host, with nothing beside it (see [`kbf-lease`](#kbf-lease)). |
+| `kbf-lease` | `action`, `whole_machine`, `vm` | `action` | `whole_machine` makes the job ask for a whole host, with nothing beside it; `vm` makes it run in a VM of its own (see [`kbf-lease`](#kbf-lease)). |
+| `vm.image` | a guest image, `<name>@sha256:<64 lower-case hex digits>` | none | The guest image a `kbf-lease=vm` action's VM boots; required with `vm`, not read otherwise (see [`kbf-lease=vm`](#kbf-leasevm)). |
+| `kbf-book-cpus`, `kbf-book-mem-gib` | a whole number above 0 | none | The whole CPUs and GiB of memory a `kbf-lease=vm` action's VM books; required with `vm`, not read otherwise. |
 | `OSFamily`, `os` | `linux`; `darwin`, `macos`, `macosx`, `osx` (any case) | `linux` | A macOS value makes the job a Mac job (see [macOS](#macos)). |
 | `os_version` | a version such as `26` or `26.1` | any | The least macOS a Mac action takes; read only for a Mac action (a value that is no version is refused for any action). |
 | `xcode` | any | none | Not read and not sent: part of the action digest only, so actions that differ by it are cached apart (see [macOS](#macos)). |
@@ -19,10 +21,11 @@ are the ones kbf reads when it makes that job:
 | `kbf-network` | `allow`, `loopback` | absent: no network | `allow` lets the action's Command use the network; `loopback` keeps it to loopback and Unix sockets, and asks a Mac job for Unix sockets (see [`kbf-network`](#kbf-network)). |
 | `kbf-mount` | `local` | absent: no mount | Lets a Mac action mount a file system below its job's directory (see [macOS](#macos)); not read for a Linux action. |
 
-Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. Every other property
-(`gpu`, `ISA`, `Arch`, `Pool`, ...) is accepted and does nothing: kbf does not match an action
-to a worker, books no cores, GPUs or memory for it, and reads neither `kbf-book-cpus` nor
-`kbf-book-mem-gib` (the job asks for no CPU and no memory; the job service sizes it from the
+Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. `kbf-book-cpus` and
+`kbf-book-mem-gib` are read only for a `kbf-lease=vm` action, whose VM they size. Every other
+property (`gpu`, `ISA`, `Arch`, `Pool`, ...) is accepted and does nothing: kbf does not match an
+action to a worker and books no cores, GPUs or memory for it (any job but a VM's asks for no CPU
+and no memory; the job service sizes it from the
 history of the action's build target and kind, which kbf gives it as the job's `history_key` and its `size-class` label, and of
 its kind, the job's `size-fallback` label). Like
 every platform property they are part of the action digest, so changing one reruns the action
@@ -67,7 +70,7 @@ platform(
 ```
 
 An action that asks for something the executor cannot run (a Mac when no Macs are configured, a
-whole machine on a Mac, a `container-image` other than the base) is refused at once as the
+whole machine or a VM on a Mac, a `container-image` other than the base) is refused at once as the
 caller's, `INVALID_ARGUMENT`. kbf never waits for a worker that satisfies a platform: an action
 the job service cannot place is the job service's to hold, and kbf reads its job back until it
 ends.
@@ -77,9 +80,33 @@ ends.
 `kbf-lease=action` (the default) is an ordinary job. `kbf-lease=whole_machine` makes the job
 need a whole host of the executor's architecture and nothing beside it, for the action's timeout
 and the run margin. It cannot be a put-directory job (`--task-out-mode put-dir`), and a Mac
-action cannot ask for it: both are refused as the caller's. This is the only property kbf still
-reads to size the job; the others about a lease, a booking or a GPU (`gpu`, `kbf-book-cpus`,
-`kbf-book-mem-gib`) are not read.
+action cannot ask for it: both are refused as the caller's. For a share or a whole host this is
+the only property kbf reads to size the job: `gpu`, `kbf-book-cpus` and `kbf-book-mem-gib` are
+not read for them.
+
+### `kbf-lease=vm`
+
+`kbf-lease=vm` makes the job run in a VM of its own, which the job service boots for it from a
+guest image and destroys when it ends (jobscheduler's `docs/design/vm-leases-linux.md`). The
+action names three more properties, each required:
+
+- `vm.image`: the guest image, `<name>@sha256:<64 lower-case hex digits>`, the digest of the
+  image's manifest. The job is placed only on a host that holds an image of that digest.
+- `kbf-book-cpus`: the whole CPUs the VM books, a whole number above 0.
+- `kbf-book-mem-gib`: the whole GiB the VM books, a whole number above 0: the guest's memory and
+  the VM's own overhead together.
+
+One that is missing, malformed or given twice (in any two spellings of its name) is refused with
+`INVALID_ARGUMENT` at the Execute, naming it, before any input is read. The job is the action's
+put-directory job with `runtime` vm, the guest image as its `vm.image`, and the booked CPUs and
+memory as its needs; it has no size class and no history key, since the VM is booked in full. A
+Mac action cannot ask for a VM: it is refused as the caller's. For `action` and `whole_machine`
+none of the three is read.
+
+The job service does not yet give a VM job's guest the action's inputs or take its outputs back:
+it refuses a VM job with a layer or a mount. So today it refuses this job (`field:
+spec.layers`), and the action fails with `INVALID_ARGUMENT` ("the job service refused the job as
+written").
 
 A job that ends because it passed its memory limit is run again by the job service itself, with a
 larger booking; once the job service gives up, kbf answers `FAILED_PRECONDITION` (out of memory,
@@ -93,7 +120,7 @@ An action whose platform names `OSFamily` (or `os`) `macos`, `darwin`, `macosx` 
 js-agent job on a Mac of the job service ([actions-as-jobs.md](design/actions-as-jobs.md)
 section 14), when the executor is given the release's macOS `kbf-task` bundle
 (`--executor-mac-task-bundle`); without it the action is refused. `os_version=26` means macOS 26
-or newer, held against `--executor-mac-os-version`. kbf reads no `vm.image`, `ios.device` or
+or newer, held against `--executor-mac-os-version`. kbf reads no `vm.image` (a Mac action cannot ask for `kbf-lease=vm`), `ios.device` or
 simulator property: they are accepted and do nothing.
 
 A Mac job asks the job service for `os=macos` and `arch=arm64` and nothing else: no Xcode, no

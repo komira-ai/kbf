@@ -37,6 +37,7 @@ impl Inputs for Idle {
             image: IMAGE.to_owned(),
             timeout: Some(Duration::from_secs(60)),
             system: System::Linux,
+            vm: None,
             size_class: SizeClass::of_action(&shape),
         })
     }

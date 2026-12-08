@@ -51,11 +51,14 @@
 //! after its first operation. A WaitExecution on an operation kept finished is answered even
 //! then: its first operation is the done one, and the stream ends there.
 //!
-//! What the front reads of the platform: the `kbf-lease` value, `action` when absent, in the
-//! [`Submission`] as `whole_machine` (the job needs a whole host) when it is `whole_machine`;
-//! any other value than `action` or `whole_machine` is INVALID_ARGUMENT. The name is read
-//! without regard to case (`Kbf-Lease` is `kbf-lease`), and one given twice, also in two
-//! spellings, is INVALID_ARGUMENT. No other platform property is read or refused here.
+//! What the front reads of the platform: the lease ([`Lease::of`]), the `kbf-lease` value,
+//! `action` when absent, in the [`Submission`] as `whole_machine` (the job needs a whole host)
+//! when it is `whole_machine`; `vm` is checked (its `vm.image`, `kbf-book-cpus` and
+//! `kbf-book-mem-gib` present and well formed) and submitted as an action that is not a whole
+//! machine, its VM read by the dispatcher from the same platform; any other value is
+//! INVALID_ARGUMENT. A name is read without regard to case (`Kbf-Lease` is `kbf-lease`), and
+//! one given twice, also in two spellings, is INVALID_ARGUMENT. No other platform property is
+//! read or refused here.
 //!
 //! **When the platform is refused.** Before anything about the inputs is answered: an Action
 //! that carries a platform is checked right after it is decoded, before its Command or any
@@ -98,18 +101,12 @@ pub use self::presubmit::PresubmitSplit;
 use crate::backend::Backend;
 use crate::described::Described;
 use crate::early_tree::HeldFinding;
+use crate::lease::Lease;
 use crate::metrics::OpenExecute;
 use crate::recorder::{ActionLabel, ExecuteCall, Recorder, listing};
 use crate::request_metadata::CallMetadata;
 use crate::run_token::RunToken;
 use crate::wire;
-
-/// The reserved platform key that names the lease kind
-/// (`docs/platform-properties.md#kbf-lease`).
-pub const LEASE_KIND_KEY: &str = "kbf-lease";
-
-/// The lease kinds a request may name. The default is the first.
-pub const LEASE_KINDS: [&str; 2] = ["action", "whole_machine"];
 
 /// The `ErrorInfo.domain` of kbf's errors.
 pub const ERROR_DOMAIN: &str = "kbf";
@@ -659,32 +656,16 @@ fn required(d: Option<&reapi::Digest>, field: &str) -> Result<Digest, Status> {
 }
 
 /// Whether the platform of an action (the Action's, else the Command's) asks for a whole
-/// machine: its `kbf-lease` value is `whole_machine` (`action` or none is not). The name is
-/// read without regard to case. INVALID_ARGUMENT for a value not in [`LEASE_KINDS`], and for
-/// the name given twice, also in two spellings. Reads nothing else of the platform, and no
-/// input of the action: it runs before anything about the inputs is answered, and for a
+/// machine: its lease ([`Lease::of`]) is `whole_machine` (`action`, `vm` or none is not).
+/// INVALID_ARGUMENT for a lease [`Lease::of`] refuses. Reads nothing else of the platform, and
+/// no input of the action: it runs before anything about the inputs is answered, and for a
 /// cached result too (`ExecutionService::refuse_platform_of`).
 fn wants_whole_machine(action: &Action, command: Option<&Command>) -> Result<bool, Status> {
     let properties = platform(action, command).map_or(&[][..], |p| p.properties.as_slice());
-    let mut named = properties
-        .iter()
-        .filter(|p| p.name.eq_ignore_ascii_case(LEASE_KIND_KEY));
-    let Some(lease) = named.next() else {
-        return Ok(false);
-    };
-    if let Some(again) = named.next() {
-        return Err(Status::invalid_argument(format!(
-            "platform property {LEASE_KIND_KEY:?} is given twice (as {:?} and as {:?})",
-            lease.name, again.name
-        )));
+    match Lease::of(properties) {
+        Ok(lease) => Ok(lease == Lease::WholeMachine),
+        Err(refused) => Err(Status::invalid_argument(refused.to_string())),
     }
-    if !LEASE_KINDS.contains(&lease.value.as_str()) {
-        return Err(Status::invalid_argument(format!(
-            "platform property {LEASE_KIND_KEY}={:?} is not one of {LEASE_KINDS:?}",
-            lease.value
-        )));
-    }
-    Ok(lease.value == "whole_machine")
 }
 
 /// How many of the digests an Execute refused for missing inputs a log line names.

@@ -20,4 +20,5 @@ mod record;
 mod recovery;
 mod rig;
 mod spec;
+mod vm;
 mod wiring;

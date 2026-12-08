@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use kbf_front::{DecodedAction, Described};
+use kbf_front::{DecodedAction, Described, Lease};
 use kbf_proto::reapi::{self, Action, Command, Digest};
 use kbf_types::ImageRef;
 
@@ -70,6 +70,7 @@ impl Front {
         check_base(platform, &self.base_image, &self.kbf_image)?;
         let timeout = timeout_of(action)?;
         let system = System::of(platform).map_err(InputsError::Invalid)?;
+        let vm = vm_of(platform)?;
         // The target and kind of the action, read from its argv and output paths.
         let described = Described::of(command.clone());
         let shape = Shape::of(&described.arguments, &described.outputs);
@@ -77,6 +78,7 @@ impl Front {
             image: self.kbf_image.to_string(),
             timeout,
             system,
+            vm,
             size_class: SizeClass::of_action(&shape),
         })
     }
@@ -105,6 +107,17 @@ fn check_base(
              serves, {base} (runs are launched from the kbf image {kbf}, which is built from \
              it): name the served base, or none"
         ))),
+    }
+}
+
+/// The VM `platform` books when its lease is `vm` ([`Lease::of`], the rule the front checked
+/// the Execute by), else `None`. A lease the rule refuses is the caller's.
+fn vm_of(platform: Option<&reapi::Platform>) -> Result<Option<kbf_front::VmLease>, InputsError> {
+    let properties = platform.map_or(&[][..], |p| p.properties.as_slice());
+    match Lease::of(properties) {
+        Ok(Lease::Vm(vm)) => Ok(Some(vm)),
+        Ok(Lease::Action | Lease::WholeMachine) => Ok(None),
+        Err(refused) => Err(InputsError::Invalid(refused.to_string())),
     }
 }
 

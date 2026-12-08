@@ -84,7 +84,7 @@ use std::time::Duration;
 
 use js_proto::v1::{
     Constraints, ExecMode, Isolation, JobSpec, Mount, MountMode, MountPropagation, NativeOptions,
-    Needs, NetworkLevel, ProviderSource, mount,
+    Needs, NetworkLevel, ProviderSource, Runtime, mount,
 };
 use kbf_proto::reapi::{Digest, Platform, platform::Property};
 
@@ -339,6 +339,7 @@ pub(super) fn mac_constraints() -> Constraints {
         // The least version is held by the executor (`check_version`), not asked for.
         os_version: String::new(),
         xcode: String::new(),
+        fuse_device: false,
     }
 }
 
@@ -456,6 +457,9 @@ pub(super) fn mac_spec(job: MacJob<'_>) -> JobSpec {
         history_key: job.history_key,
         retry: Some(ONE_ATTEMPT),
         callback: None,
+        // The host's own runtime: a Mac runs the bundle natively.
+        runtime: Runtime::Unspecified.into(),
+        vm: None,
     }
 }
 

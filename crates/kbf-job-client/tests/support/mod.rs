@@ -133,6 +133,8 @@ pub fn full_spec(contents: &str) -> JobSpec {
         retry: None,
         callback: None,
         native: None,
+        runtime: 0,
+        vm: None,
     }
 }
 

@@ -77,6 +77,7 @@ impl Inputs for FakeInputs {
             image: IMAGE.to_owned(),
             timeout: Some(TIMEOUT),
             system: System::Linux,
+            vm: None,
             size_class: class(),
         })
     }

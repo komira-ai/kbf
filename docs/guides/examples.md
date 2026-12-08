@@ -220,9 +220,10 @@ Rules for the names and values:
   twice, in any two spellings, is refused with `INVALID_ARGUMENT`.
 - `container-image` is the exception: it is read only in exactly that spelling.
   `Container-Image` is ignored, and the action gets the frontend's base image.
-- kbf does not match an action to a worker: `ISA`, `Arch`, `gpu`, `kbf-book-cpus` and
-  `kbf-book-mem-gib` are accepted and do nothing. The job asks for no CPU and no memory, and the job
-  service sizes it from the history of the action's build target.
+- kbf does not match an action to a worker: `ISA`, `Arch` and `gpu` are accepted and do
+  nothing. `kbf-book-cpus` and `kbf-book-mem-gib` are read only for a `kbf-lease=vm` action,
+  whose VM they size; every other action's job asks for no CPU and no memory, and the job service
+  sizes it from the history of the action's build target.
 
 ### The container image
 

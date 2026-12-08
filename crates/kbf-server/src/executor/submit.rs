@@ -27,6 +27,15 @@
 //! no layer and no mount, so it is refused as the caller's. An executor given no roots refuses
 //! every run as the caller's, naming `--task-out-root`.
 //!
+//! An action whose platform books a VM (`kbf-lease=vm`, [`kbf_front::VmLease`]) is the same
+//! put-directory job, with `runtime` vm and its guest image as `vm.image`, and the CPUs and
+//! memory its `kbf-book-cpus` and `kbf-book-mem-gib` name as its needs: the VM is booked in
+//! full, so the job has no size class and no history key, as a whole-host job has none. It names
+//! no output for the VM to copy out (`vm.outputs` is empty). A Mac action cannot book a VM: it
+//! is refused as the caller's. The job service at the pinned revision refuses a VM job that has
+//! a layer or a mount, until a guest's inputs disk carries them, so it refuses this job today
+//! (`field: spec.layers`) and the action ends INVALID_ARGUMENT.
+//!
 //! An action whose platform asks for a Mac is a Mac job ([`crate::executor::mac`]): the
 //! release's `kbf-task` bundle, the tree (always its tree list, from tierstore's mount provider)
 //! and the put target mounted under `/work`, no layer, of any Mac (`os=macos`, `arch=arm64`, no
@@ -50,8 +59,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use js_proto::v1::{JobSpec, Needs, NetworkLevel, RetryPolicy};
-use kbf_front::{ActionLabel, DecodedAction};
+use js_proto::v1::{JobSpec, Needs, NetworkLevel, RetryPolicy, Runtime, VmSpec};
+use kbf_front::{ActionLabel, DecodedAction, VmLease};
 use kbf_proto::reapi::Digest;
 use ring::digest::{SHA256, digest};
 use tokio::time::Instant;
@@ -223,6 +232,10 @@ pub(super) async fn prepare(
         options,
     } = facts.system
     {
+        require(facts.vm.is_none(), || {
+            "a kbf-lease=vm action runs in a Linux VM of the job service: it cannot ask for a Mac"
+                .to_owned()
+        })?;
         let times = (timeout, wall);
         let action = (action, decoded);
         let asked = (os_version, options);
@@ -246,6 +259,7 @@ pub(super) async fn prepare(
         dir: &key,
         tree: &tree,
         form,
+        vm: facts.vm.as_ref(),
     };
     let spec = put_dir_spec(
         ctx,
@@ -383,6 +397,36 @@ struct PutDirJob<'a> {
     tree: &'a str,
     /// The form `tree` was written in, which the layer names it by.
     form: InputTree,
+    /// The VM the action books, or `None` for a job of the host's own runtime.
+    vm: Option<&'a VmLease>,
+}
+
+/// What a put-directory job needs, the class it is labelled with, and what it runs in: with a VM,
+/// the VM's CPUs and memory, no class, and `runtime` vm with its guest image; else `booking`'s
+/// needs and class and the host's own runtime, named by no field, as before VMs.
+fn runs_in<'c>(
+    vm: Option<&VmLease>,
+    booking: Booking,
+    class: &'c SizeClass,
+) -> (Needs, Option<&'c SizeClass>, Runtime, Option<VmSpec>) {
+    let Some(vm) = vm else {
+        return (
+            booking.needs(),
+            booking.class(class),
+            Runtime::Unspecified,
+            None,
+        );
+    };
+    let needs = Needs {
+        cpu_millis: vm.cpu_millis(),
+        memory_bytes: vm.memory_bytes(),
+        ..Needs::default()
+    };
+    let spec = VmSpec {
+        image: vm.image.to_string(),
+        outputs: Vec::new(),
+    };
+    (needs, None, Runtime::Vm, Some(spec))
 }
 
 /// The job of `run` of `job`, with its booking and size class: the tree is the root,
@@ -395,6 +439,7 @@ fn put_dir_spec(
     (timeout, wall): (Duration, Duration),
     (booking, class, sent): (Booking, &SizeClass, &ActionLabel),
 ) -> JobSpec {
+    let (needs, class, runtime, vm) = runs_in(job.vm, booking, class);
     JobSpec {
         job_id: job_id(&ctx.cfg.frontend, run),
         // No image: the action tree is the whole root, the base tree in it.
@@ -402,7 +447,7 @@ fn put_dir_spec(
         command: TASK_IN_TREE.to_owned(),
         args: put_dir_argv(action, run, timeout),
         env: BTreeMap::new(),
-        needs: Some(booking.needs()),
+        needs: Some(needs),
         constraints: Some(ctx.cfg.constraints()),
         wall_limit_seconds: Some(wall_seconds(wall)),
         // The inputs are the tree and the outputs the mount: the job reaches nothing.
@@ -418,10 +463,12 @@ fn put_dir_spec(
         mounts: vec![job.roots.mount(job.dir.as_str())],
         files: Vec::new(),
         priority: 0,
-        labels: labels(ctx, booking.class(class)),
-        history_key: history_key(booking.class(class), sent),
+        labels: labels(ctx, class),
+        history_key: history_key(class, sent),
         retry: Some(ONE_ATTEMPT),
         callback: None,
+        runtime: runtime.into(),
+        vm,
     }
 }
 
@@ -436,3 +483,7 @@ mod put_dir_tests;
 #[cfg(test)]
 #[path = "submit_mac_tests.rs"]
 mod mac_tests;
+
+#[cfg(test)]
+#[path = "submit_vm_tests.rs"]
+mod vm_tests;

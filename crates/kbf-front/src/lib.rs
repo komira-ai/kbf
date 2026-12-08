@@ -83,6 +83,7 @@ mod input_walk;
 pub mod job_read;
 mod known_dirs;
 pub mod large_backfill;
+mod lease;
 mod meta_log;
 pub mod metrics;
 mod operations;
@@ -142,10 +143,11 @@ pub use crate::described::Described;
 pub use crate::early_tree::{HeldFinding, InputsHeld, inputs_held};
 pub use crate::execution::{
     Arrival, Closer, Closing, DecodedAction, Dispatch, ERROR_DOMAIN, ExecutionService, Finished,
-    LEASE_KIND_KEY, LEASE_KINDS, OperationStream, PresubmitSplit, Progress, ProgressTicker, Stage,
-    Submission, Ticket, closing, missing_status, progress,
+    OperationStream, PresubmitSplit, Progress, ProgressTicker, Stage, Submission, Ticket, closing,
+    missing_status, progress,
 };
 pub use crate::input_tree::{ENTRY_OVERHEAD, InputTreeConfig};
+pub use crate::lease::{LEASE_KIND_KEY, LEASE_KINDS, Lease, LeaseError, VmLease};
 pub use crate::meta_log::{Leadership, MemoryMetaLog, MetaLog, MetaLogError};
 pub use crate::operations::OperationsService;
 pub use crate::proxy::{

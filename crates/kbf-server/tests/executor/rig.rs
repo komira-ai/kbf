@@ -81,6 +81,7 @@ impl FakeInputs {
                 image: IMAGE.to_owned(),
                 timeout: Some(Duration::from_secs(60)),
                 system: System::Linux,
+                vm: None,
                 size_class: built_class(),
             })),
             tree: Mutex::new(Ok(TREE.to_owned())),
