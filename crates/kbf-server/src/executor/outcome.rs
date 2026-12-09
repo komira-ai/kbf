@@ -779,5 +779,9 @@ mod input_tests;
 mod refused_tests;
 
 #[cfg(test)]
+#[path = "outcome_detail_tests.rs"]
+mod detail_tests;
+
+#[cfg(test)]
 #[path = "outcome_host_memory_tests.rs"]
 mod host_memory_tests;
