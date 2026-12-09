@@ -111,6 +111,17 @@ impl Client {
         })
     }
 
+    /// This client on the same channel, each of its calls ending within `deadline` in all
+    /// in place of its config's connect and request timeouts together. Connecting still
+    /// fails within the connect timeout, nothing sent. For a caller whose calls are not the
+    /// hot path, such as an operator's listing of a busy service, that may wait longer than
+    /// the other calls of the same service should.
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
     /// Submits a job (`SubmitJob`) and answers the job as recorded: queued for a new one, or
     /// the job already made, in whatever state it is now, for a repeated one.
     ///

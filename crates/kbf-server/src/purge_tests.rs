@@ -921,3 +921,6 @@ fn a_body_is_parsed_or_refused_with_its_reason() {
 
 #[path = "purge_route_tests.rs"]
 mod route;
+
+#[path = "purge_page_tests.rs"]
+mod page;

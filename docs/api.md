@@ -685,8 +685,11 @@ nothing more. Only the row goes: the packs and blobs its result named stay.
 
 The route is served by a frontend with an executor whose action cache is the Postgres table (no
 `--storage`). Any other server answers `409`. A body it cannot read is `400` with the reason. A
-listing the job service fails or does not answer is `502`, and nothing has been removed. A
-failure of the action cache is `500`, naming how many rows were removed before it. Either way
+listing the job service fails is `502`, and nothing has been removed; so is a page of the
+listing that has not come within ten minutes. A busy job service is slow to answer a page (it
+reads its whole job table to filter it), so a page is not held to the few seconds the executor
+gives its own calls. The frontend logs the pages it read, the jobs on them and the longest any
+page took. A failure of the action cache is `500`, naming how many rows were removed before it. Either way
 the call can be repeated.
 
 `kbf cluster purge-host --host H [--host H ...] --since T --until T [--apply] --token-file F`
