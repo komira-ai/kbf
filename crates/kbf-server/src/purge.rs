@@ -89,11 +89,11 @@ const PAGE: u32 = 250;
 
 /// The most one page of the listing may take. A purge is an operator's call, not the
 /// executor's hot path (whose call limit, `--executor-call-timeout-secs`, is seconds), and a
-/// busy job service is slow to answer one. The service filters by label and time only after
-/// it has read the rows, so a page reads one or more windows of 1000 rows of its whole job
-/// table, and each read may wait for a place among the service's store calls (10 s at most)
-/// and then for its database (a 30 s statement limit by default): a page the service is
-/// still working on can take minutes. A page later than this is not coming, and ends the
+/// busy job service is slow to answer one. The job service of this writing filters by label
+/// and time only after it has read the rows (komira-ai/jobscheduler#1437): a page reads one
+/// or more windows of its whole job table, and each read may wait for a place among the
+/// service's store calls and then for its database, so a page the service is still working
+/// on can take minutes. A page later than this is not coming, and ends the
 /// purge as the job service's failure with nothing removed. `kbf cluster purge-host` waits
 /// an hour for the whole answer.
 pub(crate) const PAGE_LIMIT: Duration = Duration::from_secs(10 * 60);

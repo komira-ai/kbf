@@ -70,3 +70,18 @@ async fn a_page_that_does_not_come_within_the_page_limit_ends_the_purge() {
         assert_eq!(rows(&index, &CACHED), CACHED, "{fault:?}");
     }
 }
+
+/// Asserts that the purge a frontend serves (`Purger::of`, over its executor) holds each page
+/// to [`PAGE_LIMIT`], not to the executor's own call limit, over the executor's one client.
+/// Catches the purge built over the executor's call limit, which ended every page of
+/// a busy job service at 5 s.
+#[tokio::test]
+async fn the_purge_a_frontend_serves_holds_a_page_to_the_page_limit() {
+    let rig = crate::executor::tests::Rig::start().await;
+    assert_ne!(rig.cfg.call_timeout, PAGE_LIMIT);
+
+    let purge = Purger::of(&rig.exec, cache(&[]));
+
+    assert_eq!(purge.limit, PAGE_LIMIT);
+    assert_eq!(purge.clients.len(), 1);
+}
