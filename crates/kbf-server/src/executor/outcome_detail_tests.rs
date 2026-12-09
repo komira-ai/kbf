@@ -1,50 +1,13 @@
 //! The reason a host gave for an input it could not have (`input-unavailable`), as the callers
-//! are answered and the log says it: the reason the agent carried, on one line, with nothing in
-//! it that could name a secret or a host path, and bounded; every other start failure keeps its
-//! fixed phrase.
-
-use std::sync::{Arc, Mutex, PoisonError};
+//! are answered and the log says it: the reason the agent carried, on one line, plain words
+//! only (a host path, a URL, a flag, an address, a token-like word or any other word withheld or
+//! named), and bounded; every other start failure keeps its fixed phrase.
 
 use js_proto::v1::{Job, JobResult, JobState, StartFailureCode};
 use tonic::Code;
 
+use super::tests::Log;
 use super::{Settled, Verdict, judge};
-
-/// What a test's log holds, as text.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-struct LogWriter(Log);
-
-impl std::io::Write for LogWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        (self.0)
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
-    type Writer = LogWriter;
-
-    fn make_writer(&'a self) -> LogWriter {
-        LogWriter(self.clone())
-    }
-}
-
-impl Log {
-    fn text(&self) -> String {
-        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-}
 
 /// The status the callers are answered, and the log, for a job that failed to start with
 /// `code` and `detail`.
@@ -101,6 +64,35 @@ fn a_reason_without_the_leading_code_is_given_whole() {
     );
 }
 
+/// Catches a word that only starts with the code being cut down to its tail: the code is
+/// dropped only as a word of its own.
+#[test]
+fn a_word_that_starts_with_the_code_is_kept_whole() {
+    let (status, _) = input_unavailable("input-unavailable-ish: slow");
+    assert_eq!(
+        status,
+        (
+            Code::Unavailable,
+            "the job failed to start: input-unavailable: input-unavailable-ish: slow".to_owned()
+        )
+    );
+}
+
+/// Catches a word that ends right where a long reason is cut being dropped with the next: it
+/// is kept, and `…` follows it.
+#[test]
+fn a_word_that_ends_at_the_cut_is_kept() {
+    let first = "a".repeat(253);
+    let (status, _) = input_unavailable(&format!("input-unavailable: {first} {}", "b".repeat(10)));
+    assert_eq!(
+        status,
+        (
+            Code::Unavailable,
+            format!("the job failed to start: input-unavailable: {first}\u{2026}")
+        )
+    );
+}
+
 /// Catches an empty detail, the code alone, or a detail of nothing but spaces and separators
 /// giving a dangling `: `: each is answered with the fixed phrase alone.
 #[test]
@@ -124,13 +116,13 @@ fn no_reason_is_answered_with_the_fixed_phrase_alone() {
 #[test]
 fn a_reason_never_gives_a_url_a_flag_a_setting_an_address_or_a_host_path() {
     let detail = "input-unavailable: provider-wait: fetch https://store/key?sig=MARKER-SECRET \
-                  --pack-url token=MARKER-SECRET user@MARKER-SECRET /Users/build/.kbf/run failed";
+                  --pack-url token=MARKER-SECRET user@MARKER-SECRET /srv/kbf/run failed";
     let (status, log) = input_unavailable(detail);
     let message = "the job failed to start: input-unavailable: provider-wait: fetch <withheld> \
                    <withheld> <withheld> <withheld> <path> failed";
     assert_eq!(status, (Code::Unavailable, message.to_owned()));
     assert!(log.contains(message), "{log}");
-    for secret in ["MARKER-SECRET", "--pack-url", "/Users", "https:"] {
+    for secret in ["MARKER-SECRET", "--pack-url", "/srv", "https:"] {
         assert!(!log.contains(secret), "{secret}: {log}");
     }
 }
@@ -174,14 +166,13 @@ fn a_long_reason_is_cut_at_a_words_end() {
     );
 }
 
-/// Catches one word longer than the bound given whole: it is cut at a character's end, `…`
-/// included in the bound.
+/// Catches one word longer than the bound given whole: it is cut, `…` included in the bound.
 #[test]
-fn a_reason_of_one_long_word_is_cut_at_a_characters_end() {
-    let long = "é".repeat(200);
+fn a_reason_of_one_long_word_is_cut() {
+    let long = "x".repeat(300);
     let (status, _) = input_unavailable(&format!("input-unavailable: {long}"));
-    // 126 two-byte characters (252 bytes) and `…` (3) are 255 bytes; a 127th would be 257.
-    let kept = format!("{}\u{2026}", "é".repeat(126));
+    // 253 bytes and the 3 of `…` are 256.
+    let kept = format!("{}\u{2026}", "x".repeat(253));
     assert_eq!(
         status,
         (
@@ -189,6 +180,56 @@ fn a_reason_of_one_long_word_is_cut_at_a_characters_end() {
             format!("the job failed to start: input-unavailable: {kept}")
         )
     );
+}
+
+/// Catches a host path reaching the callers or the log behind a quote, a bracket or a `:`:
+/// the quotes and brackets around it are kept, and the path is named `<path>`.
+#[test]
+fn a_path_in_quotes_in_brackets_or_after_a_colon_is_named_a_path() {
+    let detail = "input-unavailable: provider-wait: open '/srv/kbf/run': EIO (/opt/cc) at:/srv/x";
+    let (status, log) = input_unavailable(detail);
+    let message = "the job failed to start: input-unavailable: provider-wait: open '<path>': EIO \
+                   (<path>) <path>";
+    assert_eq!(status, (Code::Unavailable, message.to_owned()));
+    assert!(log.contains(message), "{log}");
+    assert!(!log.contains("/srv"), "{log}");
+    assert!(!log.contains("/opt"), "{log}");
+}
+
+/// Catches a token, an access key or a network address reaching the callers or the log: a word
+/// of 12 bytes or more with an upper-case letter and a digit is withheld, an IPv4 address (with
+/// its port) or an IPv6 one is named `<address>`; a lower-case digest and a long word with no
+/// digit are given.
+#[test]
+fn a_token_or_an_address_is_never_given() {
+    let digest = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+    let detail = format!(
+        "input-unavailable: provider-wait: bearer eyJhbGciOiJIUzI1NiJ9.e30.c2ln key \
+         AKIA0123456789 dial 192.0.2.7:8080 2001:db8::1 ProviderTimeout sha {digest}"
+    );
+    let (status, log) = input_unavailable(&detail);
+    let message = format!(
+        "the job failed to start: input-unavailable: provider-wait: bearer <withheld> key \
+         <withheld> dial <address> <address> ProviderTimeout sha {digest}"
+    );
+    assert_eq!(status, (Code::Unavailable, message.clone()));
+    assert!(log.contains(&message), "{log}");
+    for secret in ["eyJ", "AKIA", "192.0.2.7", "2001:db8"] {
+        assert!(!log.contains(secret), "{secret}: {log}");
+    }
+}
+
+/// Catches a word that is not plain ASCII (a bidirectional override that reorders what the
+/// reader sees, any other non-ASCII text) reaching the callers or the log: it is withheld.
+#[test]
+fn a_word_that_is_not_plain_ascii_is_withheld() {
+    let (status, log) =
+        input_unavailable("input-unavailable: provider-wait: slow\u{202E}gnp.exe café");
+    let message =
+        "the job failed to start: input-unavailable: provider-wait: <withheld> <withheld>";
+    assert_eq!(status, (Code::Unavailable, message.to_owned()));
+    assert!(!log.contains('\u{202E}'), "{log}");
+    assert!(!log.contains("caf"), "{log}");
 }
 
 /// Catches the reason being carried for a start failure other than input-unavailable, whose
