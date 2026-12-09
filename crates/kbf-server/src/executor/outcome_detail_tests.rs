@@ -122,8 +122,14 @@ fn a_reason_never_gives_a_url_a_flag_a_setting_an_address_or_a_host_path() {
                    <withheld> <withheld> <withheld> <path> failed";
     assert_eq!(status, (Code::Unavailable, message.to_owned()));
     assert!(log.contains(message), "{log}");
-    for secret in ["MARKER-SECRET", "--pack-url", "/srv", "https:"] {
-        assert!(!log.contains(secret), "{secret}: {log}");
+    for (i, withheld) in ["MARKER-SECRET", "--pack-url", "/srv", "https:"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            !log.contains(withheld),
+            "withheld word {i} reached the log: {log}"
+        );
     }
 }
 
@@ -214,8 +220,14 @@ fn a_token_or_an_address_is_never_given() {
     );
     assert_eq!(status, (Code::Unavailable, message.clone()));
     assert!(log.contains(&message), "{log}");
-    for secret in ["eyJ", "AKIA", "192.0.2.7", "2001:db8"] {
-        assert!(!log.contains(secret), "{secret}: {log}");
+    for (i, withheld) in ["eyJ", "AKIA", "192.0.2.7", "2001:db8"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            !log.contains(withheld),
+            "withheld word {i} reached the log: {log}"
+        );
     }
 }
 
