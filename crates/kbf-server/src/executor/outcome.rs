@@ -44,7 +44,7 @@
 //! | failed to start platform-mismatch | `invalid` | `INVALID_ARGUMENT`: the job's image is not built for the platform the job names, so no host can ever run it |
 //! | failed to start start-timeout | `infra` | `UNAVAILABLE`: rerun |
 //! | failed to start exclusive-not-ready | `infra` | `UNAVAILABLE`: rerun |
-//! | failed to start input-unavailable | `infra` | `UNAVAILABLE`: a host path the job named could not be read on its host, rerun |
+//! | failed to start input-unavailable | `infra` | `UNAVAILABLE`: a host path the job named could not be read on its host, or a provider did not mount a source in time (`provider-wait`), rerun; the message goes on with the host's reason, on one line, what may name a secret, a host path or an address withheld, at most 256 bytes |
 //! | failed to start host-unsafe | `infra` | `UNAVAILABLE`: rerun |
 //! | failed to start, any code, its detail naming a manifest of its tree the store answered 404 for (an older manifest an operator deleted, or one the store lost) | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the manifest, and the next attempt's tree is written checked against the store, so every manifest of it is stored again; the run is rerun without spending an attempt, up to [`LIST_REFUSALS`] times in an operation, counted with the refused lists |
 //! | failed to start, any code, its detail naming a span of its tree the store has no object for | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the pack and tells its packs of the absence, and the next attempt's tree is checked against the store, rerun |
@@ -83,7 +83,10 @@
 //! `INVALID_ARGUMENT` at once, naming it. A status names the code, never the job: a job
 //! carries the arguments and the mounts. The agent's detail of a start it refused is a
 //! code (`quota-unavailable`, ...) or text that can quote those: only the code is
-//! read, from the start of the detail, and only the detail's length is logged.
+//! read, from the start of the detail, and only the detail's length is logged. The one start
+//! failure whose reason is carried is `input-unavailable`, whose detail the agent writes itself
+//! (`input-unavailable: <reason>`): the callers and the log get the reason with every word that
+//! may name a secret, a host path or an address withheld (`reason_of`).
 //!
 //! **A code this server does not name.** A start that failed on a code of the agent's this table
 //! does not name, or on a start-failure code of the job service's this server does not know, is
@@ -433,7 +436,8 @@ pub(super) fn hex(sha: &[u8; 32]) -> String {
     sha.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// An infrastructure ending, logged with the job id and the detail's length only.
+/// An infrastructure ending, `what` logged with the job id and the detail's length: `what` holds
+/// no word of the detail, but for an input-unavailable start's reason ([`reason_of`]).
 fn infra(job: &Job, what: &str) -> Verdict {
     let detail_bytes = job.start_failure_detail.len();
     tracing::warn!(job = %job.id, detail_bytes, "{what}");
@@ -553,9 +557,7 @@ fn failed_to_start(job: &Job, result: &JobResult) -> Verdict {
         StartFailureCode::ExclusiveNotReady => {
             infra(job, "the job failed to start: exclusive-not-ready")
         }
-        StartFailureCode::InputUnavailable => {
-            infra(job, "the job failed to start: input-unavailable")
-        }
+        StartFailureCode::InputUnavailable => input_unavailable(job),
         StartFailureCode::AgentRefused => match agent_code(&job.start_failure_detail) {
             QUOTA_UNAVAILABLE => {
                 tracing::warn!(job = %job.id, "the host refused the start: its scratch quota is out of order");
@@ -592,6 +594,126 @@ fn failed_to_start(job: &Job, result: &JobResult) -> Verdict {
             infra(job, &unnamed(&number, "the job failed to start"))
         }
     }
+}
+
+/// The fixed phrase of a start whose host could not have one of its inputs.
+const INPUT_UNAVAILABLE: &str = "input-unavailable";
+
+/// The verdict on `job`, which failed to start because its host could not have one of its
+/// inputs: the farm's, answered and logged as the fixed phrase followed by the host's reason
+/// ([`reason_of`]), such as `provider-wait: <the provider's message>` for a provider that did
+/// not mount a source in time, or the fixed phrase alone when the host gave none.
+fn input_unavailable(job: &Job) -> Verdict {
+    let what = format!("the job failed to start: {INPUT_UNAVAILABLE}");
+    match reason_of(&job.start_failure_detail) {
+        Some(reason) => infra(job, &format!("{what}: {reason}")),
+        None => infra(job, &what),
+    }
+}
+
+/// The most bytes of a host's reason a message carries ([`reason_of`]), its `…` included.
+const REASON_BYTES: usize = 256;
+
+/// What ends a reason that was cut.
+const CUT: char = '\u{2026}';
+
+/// The reason in an input-unavailable start's `detail`, as the callers are told it and the log
+/// says it, or `None` when nothing of it is left:
+///
+/// - **One line.** Each run of white space and control characters becomes one space, and the
+///   leading code (`input-unavailable`) and the `:` and spaces after it are dropped.
+/// - **Plain words only** ([`shown`]). A word is given only when, less the quotes, brackets
+///   and punctuation around it, it is ASCII letters, digits and `._-/`; and even then not a
+///   host path, a URL, a flag, an address or a word that looks like a token. The agent strips
+///   host paths too; this server holds its own rule rather than trust every agent's revision,
+///   and holds it by what it lets through, not by what it knows to keep out.
+/// - **At most [`REASON_BYTES`] bytes** ([`bounded`]). A longer reason is cut at the end of
+///   the last word that fits and ends in `…`; a first word too long to fit is itself cut
+///   inside it.
+fn reason_of(detail: &str) -> Option<String> {
+    let line = detail
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .map(shown)
+        .collect::<Vec<_>>()
+        .join(" ");
+    // The code is dropped only as a word of its own: `input-unavailable-ish` is not it.
+    let rest = match line.strip_prefix(INPUT_UNAVAILABLE) {
+        Some(after) if after.is_empty() || after.starts_with([':', ' ']) => after,
+        _ => line.as_str(),
+    };
+    let rest = rest.trim_start_matches([':', ' ']);
+    (!rest.is_empty()).then(|| bounded(rest))
+}
+
+/// What may stand around a word and is kept as it is: quotes, brackets and punctuation.
+const AROUND: [char; 13] = [
+    '\'', '"', '`', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.',
+];
+
+/// `word` as a reason may give it ([`reason_of`]): what is around it ([`AROUND`]) kept, and
+/// what is within it given when it is a plain word, else named for what it is: `<path>` for a
+/// path on the host (it starts with `/`, or a `:` leads into one), `<address>` for a network
+/// address ([`address`]), `<withheld>` for anything else that is not plain ([`plain`]).
+fn shown(word: &str) -> String {
+    let within = word.trim_matches(AROUND);
+    if within.is_empty() {
+        return word.to_owned();
+    }
+    let before = &word[..word.len() - word.trim_start_matches(AROUND).len()];
+    let after = &word[word.trim_end_matches(AROUND).len()..];
+    let named = if within.contains("://") {
+        "<withheld>"
+    } else if within.starts_with('/') || within.contains(":/") {
+        "<path>"
+    } else if address(within) {
+        "<address>"
+    } else if plain(within) {
+        within
+    } else {
+        "<withheld>"
+    };
+    format!("{before}{named}{after}")
+}
+
+/// Whether `word` is a network address, a `/prefix` after it or not: an IP address, an IPv4
+/// address with a `:port`, or anything holding two `:` or more (an IPv6 address in any form).
+fn address(word: &str) -> bool {
+    let host = word.split('/').next().unwrap_or_default();
+    let v4 = host.split(':').next().unwrap_or_default();
+    host.parse::<std::net::IpAddr>().is_ok()
+        || v4.parse::<std::net::Ipv4Addr>().is_ok()
+        || host.matches(':').count() >= 2
+}
+
+/// Whether `word` may be given: ASCII letters, digits and `._-/` only (so no `user:password`),
+/// not a flag (it starts with `-`), and not like a token: 12 bytes or more holding both an upper-case letter and a
+/// digit (a JWT, an access key; a lower-case digest or key is given).
+fn plain(word: &str) -> bool {
+    let token = word.len() >= 12
+        && word.bytes().any(|b| b.is_ascii_uppercase())
+        && word.bytes().any(|b| b.is_ascii_digit());
+    !token
+        && !word.starts_with('-')
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+}
+
+/// `reason` whole when it is at most [`REASON_BYTES`] bytes, else cut as [`reason_of`] says.
+/// Every word of a reason is ASCII ([`shown`]), so each byte ends a character.
+fn bounded(reason: &str) -> String {
+    if reason.len() <= REASON_BYTES {
+        return reason.to_owned();
+    }
+    let end = REASON_BYTES - CUT.len_utf8();
+    let part = reason.get(..end).unwrap_or(reason);
+    // A space right after the part ends a word there; else the part's last space does.
+    let kept = match reason.get(end..).is_some_and(|rest| rest.starts_with(' ')) {
+        true => part,
+        false => part.rfind(' ').map_or(part, |space| &part[..space]),
+    };
+    format!("{}{CUT}", kept.trim_end())
 }
 
 /// The most bytes of a code this server does not name that lead a message ([`unnamed`]).
@@ -777,6 +899,10 @@ mod input_tests;
 #[cfg(test)]
 #[path = "outcome_refused_tests.rs"]
 mod refused_tests;
+
+#[cfg(test)]
+#[path = "outcome_detail_tests.rs"]
+mod detail_tests;
 
 #[cfg(test)]
 #[path = "outcome_host_memory_tests.rs"]

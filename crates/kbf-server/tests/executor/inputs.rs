@@ -7,8 +7,11 @@
 //! (`FakeJobServer::fail_inputs`, as the agent reports it), or the job succeeded with the
 //! action's nonzero exit and the frontend's ingest says the action could not read a declared
 //! input (`FakeIngest::unreadable`, scripted here; the frontend's reading of the action's
-//! standard error has its own unit tests).
+//! standard error has its own unit tests). An input the host could not have at all fails the
+//! job's start `input-unavailable` (`FakeJobServer::fail_to_start_with`, with the agent's
+//! detail), and the caller's answer carries the host's reason.
 
+use js_proto::v1::StartFailureCode;
 use kbf_front::Finished;
 use tonic::Code;
 
@@ -141,6 +144,45 @@ async fn an_unreadable_input_at_every_attempt_is_the_farms_naming_input_and_host
     );
     assert_eq!(rig.jobs_of(1).len(), 3, "a fourth job was made");
     assert_eq!(*locked(&rig.ingest.asked_unreadable), vec![1, 1, 1]);
+}
+
+/// What a host's agent writes for a job whose tree its mount provider did not mount in time:
+/// the code, then the provider's reason, here with a URL the answer must not give.
+const PROVIDER_WAIT: &str = "input-unavailable: provider-wait: the provider tierstore did not \
+                             mount cas/l/0a1b2c within 120s; fetch https://store.example/k?sig=SIG";
+
+/// Catches the host's reason for an input it could not have being lost on the way to the
+/// caller, or given unfiltered: every one of three jobs fails to start `input-unavailable` with
+/// the agent's detail, and only then is the caller answered `UNAVAILABLE` with the fixed phrase
+/// and the reason, its URL withheld; no fourth job is made and no pack is read.
+#[tokio::test]
+async fn an_input_unavailable_start_at_every_attempt_is_answered_with_the_hosts_reason() {
+    let rig = Rig::start(&[HOST], |_| {}).await;
+    let mut caller = rig.submit(1);
+    for attempt in 0..3 {
+        let job = rig.until_jobs(1, attempt + 1).await.remove(attempt);
+        assert!(
+            caller.finished().is_none(),
+            "answered before attempt {attempt}"
+        );
+        assert!(rig.fake.fail_to_start_with(
+            job.id(),
+            StartFailureCode::InputUnavailable,
+            PROVIDER_WAIT
+        ));
+    }
+    let (code, message) = failed(&caller.done().await);
+    assert_eq!(code, Code::Unavailable);
+    assert_eq!(
+        message,
+        "the job failed to start: input-unavailable: provider-wait: the provider tierstore did \
+         not mount cas/l/0a1b2c within 120s; fetch <withheld>"
+    );
+    assert_eq!(rig.jobs_of(1).len(), 3, "a fourth job was made");
+    assert!(
+        rig.ingest.keys_read().is_empty(),
+        "a failed start's pack was read"
+    );
 }
 
 /// Catches a compile that really failed being run again: the ingest names no unreadable input,

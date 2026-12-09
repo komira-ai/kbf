@@ -21,6 +21,7 @@
 //! - **States are the test's to move**, one step at a time: [`place`](FakeJobServer::place),
 //!   [`starting`](FakeJobServer::starting), [`run`](FakeJobServer::run),
 //!   [`finish`](FakeJobServer::finish), [`fail_to_start`](FakeJobServer::fail_to_start),
+//!   [`fail_to_start_with`](FakeJobServer::fail_to_start_with) (a code and its detail),
 //!   [`refuse_start`](FakeJobServer::refuse_start) (with the agent's detail),
 //!   [`lose`](FakeJobServer::lose), [`host_stopped`](FakeJobServer::host_stopped). Cancel of a
 //!   queued job cancels it at once, and the job, having ended, answers without
@@ -405,6 +406,13 @@ impl FakeJobServer {
     /// A queued, placed or starting job fails to start with `code`.
     pub fn fail_to_start(&self, job: &str, code: StartFailureCode) -> bool {
         self.shared.state().fail_to_start(job, code)
+    }
+
+    /// A queued, placed or starting job fails to start with `code`, and every read of it shows
+    /// `detail` as its start-failure detail, as the service's agent writes it (such as
+    /// `input-unavailable: provider-wait: <the provider's reason>`).
+    pub fn fail_to_start_with(&self, job: &str, code: StartFailureCode, detail: &str) -> bool {
+        self.shared.state().fail_to_start_with(job, code, detail)
     }
 
     /// A queued, placed or starting job is refused by its host's agent
