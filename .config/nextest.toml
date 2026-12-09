@@ -53,6 +53,14 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = 'binary_id(=kbf-server::history_read)'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# The storage node's TLS reload tests take each look at the files by hand and hold no deadline of
+# their own (no wait in them is a clock's): a call or a connection that never ends leaves the test
+# waiting for ever, and it is killed after 120 seconds (30 s x 4) and fails. Above the general
+# budget: the first match wins.
+[[profile.default.overrides]]
+filter = 'binary_id(=kbf-server::storage_tls_reload)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # The general budget: every other test, of every package, is ended after eight minutes
 # (120 seconds x 4). The slowest of them in the full run on main takes about 240 seconds
 # (kbf-server::frontend, a_frontend_dialing_a_node_with_another_nodes_certificate_is_refused),

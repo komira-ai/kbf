@@ -1,11 +1,15 @@
-//! A client attempt on a TLS listener that ends: one connection, each wait bounded. For the
-//! tests that replace a listener's TLS files and try clients against it (tests/tls_reload.rs,
+//! A client attempt on a TLS listener that ends: one connection. For the tests that replace a
+//! listener's TLS files and try clients against it (tests/tls_reload.rs,
 //! tests/storage_tls_reload.rs).
 //!
-//! A wait with no end hangs the test, and the CI job that runs it, instead of failing it:
-//! [`within`] bounds a wait and fails naming what it waited for. A client attempt dials once
-//! ([`DialOnce`], through [`connect`]), so one that is refused is one connection that ended,
-//! not a channel that dials again for as long as the server refuses it.
+//! A client attempt dials once ([`DialOnce`], through [`dial_once`]), so one that is refused
+//! is one connection that ended, not a channel that dials again for as long as the server
+//! refuses it. tests/tls_reload.rs bounds its waits with [`within`] and [`connect`], which
+//! fail naming what they waited for; tests/storage_tls_reload.rs holds no deadline of its
+//! own, and nextest's slow-timeout ends a test of it that waits for ever
+//! (`.config/nextest.toml`).
+
+#![allow(dead_code, reason = "each test binary uses some of the helpers")]
 
 use std::future::Future;
 use std::io;
@@ -21,6 +25,7 @@ use hyper_util::rt::TokioIo;
 use kbf_tls::{Incoming, TlsSource};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tonic::codegen::Service;
 use tonic::codegen::http::Uri;
 use tonic::transport::server::TcpIncoming;
@@ -78,14 +83,23 @@ impl Service<Uri> for DialOnce {
     }
 }
 
-/// The channel over one connection to `endpoint`, once its TLS handshake is done within
-/// `limit`; `None` if the connection or the handshake fails (a refused server
-/// certificate, say).
-pub async fn connect(limit: Duration, endpoint: Endpoint) -> Option<Channel> {
-    let connecting = endpoint.connect_with_connector(DialOnce::default());
-    within(limit, "the connection and TLS handshake", connecting)
+/// The channel over one connection to `endpoint`, once its TLS handshake is done; `None`
+/// if the connection or the handshake fails (a refused server certificate, say).
+pub async fn dial_once(endpoint: Endpoint) -> Option<Channel> {
+    endpoint
+        .connect_with_connector(DialOnce::default())
         .await
         .ok()
+}
+
+/// [`dial_once`], failing the test naming the step if it has not ended within `limit`.
+pub async fn connect(limit: Duration, endpoint: Endpoint) -> Option<Channel> {
+    within(
+        limit,
+        "the connection and TLS handshake",
+        dial_once(endpoint),
+    )
+    .await
 }
 
 /// A TLS listener that completes each handshake and then ends the session: every
@@ -99,11 +113,12 @@ pub async fn connect(limit: Duration, endpoint: Endpoint) -> Option<Channel> {
 /// the end (its connection task finishes, which drops the socket and, in the same poll,
 /// the channel to it), so a call made after [`Closing::let_go`] finds a closed
 /// connection, on a current-thread runtime, without a sleep. The connection is counted
-/// before it is closed, so the count is exact when the attempt ends.
+/// before it is closed, so the count is exact when the attempt ends. A wait for the
+/// client to let go ([`Closing::let_go`]) is woken by the count, not by a clock.
 pub struct Closing {
     pub addr: SocketAddr,
     accepted: Arc<AtomicUsize>,
-    let_go: Arc<AtomicUsize>,
+    let_go: Arc<watch::Sender<usize>>,
 }
 
 impl Closing {
@@ -115,7 +130,7 @@ impl Closing {
         let tcp = TcpIncoming::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind");
         let addr = tcp.local_addr().expect("address");
         let accepted = Arc::new(AtomicUsize::new(0));
-        let let_go = Arc::new(AtomicUsize::new(0));
+        let let_go = Arc::new(watch::Sender::new(0));
         let (counted, counted_let_go) = (Arc::clone(&accepted), Arc::clone(&let_go));
         tokio::spawn(async move {
             let mut incoming = Incoming::new(tcp, Some(source));
@@ -126,7 +141,7 @@ impl Closing {
                     let _ = conn.shutdown().await;
                     // Ends when the client closes its end, cleanly or not.
                     let _ = conn.read_to_end(&mut Vec::new()).await;
-                    counted_let_go.fetch_add(1, Ordering::SeqCst);
+                    counted_let_go.send_modify(|n| *n += 1);
                 });
             }
         });
@@ -137,19 +152,12 @@ impl Closing {
         }
     }
 
-    /// Waits, for at most `limit`, until the client has let go of `n` connections.
-    pub async fn let_go(&self, limit: Duration, n: usize) {
-        let letting_go = async {
-            while self.let_go.load(Ordering::SeqCst) < n {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        within(
-            limit,
-            "the client to let go of a closed connection",
-            letting_go,
-        )
-        .await;
+    /// Waits until the client has let go of `n` connections: woken each time the server
+    /// counts one, with no deadline of its own.
+    pub async fn let_go(&self, n: usize) {
+        let mut counted = self.let_go.subscribe();
+        // The sender lives in `self`, so the wait ends only when the count reaches `n`.
+        let _ = counted.wait_for(|let_go| *let_go >= n).await;
     }
 
     /// The connections accepted so far.
