@@ -8,9 +8,9 @@ use std::time::Duration;
 use kbf_job_client::Config as ClientConfig;
 use kbf_job_client::fake::Fault;
 
-use super::{CACHED, FARM, asked, cache, farm, rows, service};
+use super::{BAD, CACHED, FARM, asked, cache, farm, rows, run, service, spec};
 use crate::executor::Config as ExecutorConfig;
-use crate::purge::{PAGE_LIMIT, PurgeError, Purger};
+use crate::purge::{PAGE, PAGE_LIMIT, PurgeError, Purger, Range};
 
 /// The error a page that has not come within [`PAGE_LIMIT`] ends the purge with.
 fn not_come() -> PurgeError {
@@ -84,4 +84,39 @@ async fn the_purge_a_frontend_serves_holds_a_page_to_the_page_limit() {
 
     assert_eq!(purge.limit, PAGE_LIMIT);
     assert_eq!(purge.clients.len(), 1);
+}
+
+/// Asserts the log line of a purge's listing: over two pages, the first answered 7 s late and
+/// the second 3 s late on the paused clock, it says two pages, the jobs on both, the slower
+/// page's 7000 ms and the 10000 ms of the two together. Catches a count of the pages or
+/// jobs that is off, a slowest page that is the last page's or the first's whatever their
+/// times, and a total that is not the sum of the pages.
+#[tokio::test(start_paused = true)]
+async fn a_purge_logs_the_pages_of_its_listing_and_how_long_they_took() {
+    let fake = service().await;
+    let jobs = u8::try_from(PAGE + 5).unwrap_or(u8::MAX);
+    for n in 0..jobs {
+        run(&fake, spec(&format!("job-{n}"), FARM, Some(n)), BAD);
+    }
+    let range = Range {
+        since_ms: fake.now_ms(),
+        until_ms: fake.now_ms() + 1,
+    };
+    let client = fake.client().expect("client");
+    let purge = Purger::new(vec![client], FARM.to_owned(), PAGE_LIMIT, cache(&[]));
+    fake.inject_on("ListJobs", Fault::Late(Duration::from_secs(7)));
+    fake.inject_on("ListJobs", Fault::Late(Duration::from_secs(3)));
+    let log = crate::test_log::capture();
+
+    let report = purge.purge(&asked(range, false)).await.expect("purged");
+
+    assert_eq!(report.jobs, u64::from(jobs));
+    let text = log.text();
+    let listed: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("the jobs of a purge listed from the job service"))
+        .collect();
+    assert_eq!(listed.len(), 1, "{text}");
+    let fields = format!("pages=2 jobs={jobs} slowest_page_ms=7000 listing_ms=10000");
+    assert!(listed[0].ends_with(&fields), "{text}");
 }
