@@ -49,4 +49,8 @@ impl ActionStore for MemoryPackIndex {
             packs: recorded.into_iter().flatten().collect(),
         })
     }
+
+    fn delete_action(&self, action: &BlobDigest) -> Result<bool, PackIndexError> {
+        Ok(self.lock().actions.remove(action).is_some())
+    }
 }

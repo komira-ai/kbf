@@ -1,4 +1,5 @@
-//! `kbf cluster status|drain|member|safe-to-stop|denied|object-store`: a thin client of the operator API
+//! `kbf cluster status|drain|member|safe-to-stop|denied|object-store|purge-host`: a thin client of
+//! the operator API
 //! (`docs/api.md`) on the frontend's host. It holds no cluster logic: each verb is one
 //! call, and the answer is the API's JSON, printed as it came.
 //!
@@ -18,6 +19,12 @@
 //! - `kbf cluster object-store ...`: the object-store registration routes
 //!   ([`object_store`]). `denied` and `object-store` pass the whole write gate with a
 //!   `GET`, so they need `--token-file` too.
+//! - `kbf cluster purge-host --host H [--host H ...] --since T --until T [--apply]`:
+//!   `POST /v1/actions/purge-host`, the action-cache rows of the actions the jobs on the
+//!   hosts `H` ran between the RFC 3339 times `T`, listed and counted for each host and day,
+//!   and removed with `--apply`, so the next build runs those actions again. Without
+//!   `--apply` it is a dry run that removes nothing. It waits up to [`PURGE_WAIT`] for the
+//!   answer, as the server answers when it is done.
 //!
 //! Writes need `--token-file`, the token file the server was started with. The API
 //! answers writes from loopback only, so this runs on the frontend's own host. Exit 0
@@ -32,9 +39,10 @@ use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
-use kbf_server::api::{DENIED, FRONTEND_DRAIN, safe_to_stop_path};
+use kbf_server::api::{DENIED, FRONTEND_DRAIN, PURGE_HOST, safe_to_stop_path};
 use kbf_server::api_client::{ClientError, OperatorClient, Reply};
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -43,9 +51,13 @@ use zeroize::Zeroizing;
 /// `--api-listen`.
 pub const DEFAULT_API: &str = "127.0.0.1:8982";
 
+/// How long `purge-host` waits for its answer: the server lists the hosts' jobs and reads (and
+/// with `--apply` removes) each of their actions' rows before it answers.
+pub const PURGE_WAIT: Duration = Duration::from_secs(60 * 60);
+
 /// Show and drain the frontend, set a member's state, ask whether a member's host may be
-/// stopped, list the denied hosts and manage the object store, through the frontend's
-/// operator API.
+/// stopped, list the denied hosts, manage the object store and purge the action-cache rows
+/// hosts' jobs made, through the frontend's operator API.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 pub struct Cluster {
     /// The operator API (the server's `--api-listen`).
@@ -123,6 +135,26 @@ pub enum Verb {
     ObjectStore {
         #[command(subcommand)]
         verb: object_store::ObjectStore,
+    },
+    /// List the action-cache rows of the actions the jobs on one or more hosts ran in a time
+    /// range, counted for each host and each UTC day, and with --apply remove them, so the
+    /// next build runs those actions again. A dry run without --apply.
+    PurgeHost {
+        /// A host, as the job service names it; repeat the flag for more than one.
+        #[arg(long = "host", value_name = "HOST", required = true)]
+        hosts: Vec<String>,
+        /// The start of the range, an RFC 3339 time (2026-12-01T00:00:00Z).
+        #[arg(long, value_name = "TIME")]
+        since: String,
+        /// The end of the range, not included, an RFC 3339 time.
+        #[arg(long, value_name = "TIME")]
+        until: String,
+        /// Remove the rows. Without it nothing is removed: the answer lists what would be.
+        #[arg(long)]
+        apply: bool,
+        /// The file holding the server's operator API token.
+        #[arg(long, value_name = "FILE")]
+        token_file: PathBuf,
     },
 }
 
@@ -228,6 +260,21 @@ impl Verb {
             Self::SafeToStop { id, .. } => Call::GetGated(safe_to_stop_path(id)),
             Self::Denied { .. } => Call::GetGated(DENIED.to_owned()),
             Self::ObjectStore { verb } => verb.call(stdin)?,
+            Self::PurgeHost {
+                hosts,
+                since,
+                until,
+                apply,
+                ..
+            } => {
+                let body = serde_json::json!({
+                    "hosts": hosts,
+                    "since": since,
+                    "until": until,
+                    "apply": apply,
+                });
+                Call::Post(PURGE_HOST.to_owned(), Body::json(&body))
+            }
         })
     }
 
@@ -238,7 +285,8 @@ impl Verb {
             Self::Status { .. } => None,
             Self::Drain { token_file, .. }
             | Self::Member { token_file, .. }
-            | Self::SafeToStop { token_file, .. } => Some(token_file),
+            | Self::SafeToStop { token_file, .. }
+            | Self::PurgeHost { token_file, .. } => Some(token_file),
             Self::Denied { token } => Some(&token.token_file),
             Self::ObjectStore { verb } => Some(verb.token_file()),
         }
@@ -285,7 +333,10 @@ pub fn answer(cluster: &Cluster) -> Result<Reply, CallError> {
         .token_file()
         .map(|path| OperatorClient::read_token(path))
         .transpose()?;
-    let client = OperatorClient::new(cluster.api, token);
+    let client = match cluster.verb {
+        Verb::PurgeHost { .. } => OperatorClient::new(cluster.api, token).waiting(PURGE_WAIT),
+        _ => OperatorClient::new(cluster.api, token),
+    };
     let call = cluster.verb.call(&mut std::io::stdin().lock())?;
     Ok(match call {
         Call::Get(path) => client.get(&path)?,

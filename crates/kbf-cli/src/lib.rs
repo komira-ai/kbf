@@ -32,7 +32,7 @@
 //! enrollment that cannot work. A start that gives mode flags runs on them and does not read
 //! the file. There is no `node` mode and no `enroll` word: the host's config states what it is.
 //!
-//! And words that are not modes: `kbf cluster status|drain|member|safe-to-stop|denied|object-store` ([`cluster`]), a
+//! And words that are not modes: `kbf cluster status|drain|member|safe-to-stop|denied|object-store|purge-host` ([`cluster`]), a
 //! client of the frontend's operator API that starts nothing. It is outside
 //! [`names::MODES`]; `kbf --help` ends with a line naming it.
 //!
@@ -252,7 +252,7 @@ pub fn command() -> Command {
         cmd = cmd.subcommand(mode_command(mode.name, mode.entry));
     }
     cmd.after_help(format!(
-        "Not a mode: `kbf {CLUSTER} status|drain|member|safe-to-stop|denied|object-store` calls a frontend's operator API \
+        "Not a mode: `kbf {CLUSTER} status|drain|member|safe-to-stop|denied|object-store|purge-host` calls a frontend's operator API \
          (`kbf {CLUSTER} --help`). `kbf {BOOT_CHECK} --mode=<mode>` brings the state database to the schema this kbf needs, \
          before a unit starts it (`kbf {BOOT_CHECK} --help`). `kbf {SETUP} --mode=<mode>` sets up a host from the \
          packages (`kbf {SETUP} --help`).",

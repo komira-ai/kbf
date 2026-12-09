@@ -6,9 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kbf_front::{Backend, Packs, Recorder};
+use kbf_pack_index::action::ActionStore;
 
 use super::FrontendFlags;
 use crate::executor::{Executor, Metrics as ExecutorMetrics, RunSource};
+use crate::purge::{Purger, routes};
+use crate::token::ApiToken;
 
 /// A built executor, and the counts it keeps.
 pub(super) struct ExecutorParts {
@@ -25,6 +28,21 @@ pub(super) fn callback_routes(parts: Option<&ExecutorParts>) -> axum::Router {
     parts.map_or_else(axum::Router::new, |parts| {
         crate::executor::callback_routes(parts.executor.callbacks())
     })
+}
+
+/// The route of the purge of a host's action-cache rows ([`crate::purge`]), behind `token`:
+/// over the executor's job service clients and `table`, the action cache when it is the
+/// Postgres table (a frontend with no storage node). Without either it answers `409`.
+pub(super) fn purge_routes(
+    token: Option<ApiToken>,
+    parts: Option<&ExecutorParts>,
+    table: Option<Arc<dyn ActionStore>>,
+) -> axum::Router {
+    let purger = parts.zip(table);
+    routes(
+        token,
+        purger.map(|(parts, table)| Arc::new(Purger::of(&parts.executor, table))),
+    )
 }
 
 /// The executor `--executor js-agent` describes, with the metrics it counts into; none when
@@ -78,12 +96,22 @@ pub(super) fn executor_of(
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::{Request, StatusCode};
+    use js_proto::v1::JobSpec;
+    use kbf_pack_index::BlobDigest;
+    use kbf_pack_index::memory::MemoryPackIndex;
+    use kbf_state::ManualClock;
     use tower_service::Service as _;
 
     use super::*;
+    use crate::api::PURGE_HOST;
     use crate::executor::tests::Rig;
+    use crate::proxy_auth::Trust;
 
     /// Asserts that the operator API serves the completion route only for a frontend with an
     /// executor: a GET of `/js-done/<reference>` is 405 (the route takes POST) with one, and
@@ -109,6 +137,78 @@ mod tests {
                 .await
                 .expect("an answer");
             assert_eq!(answer.status(), status);
+        }
+    }
+
+    /// Asserts that the operator API purges a host's rows over the executor's own job service
+    /// and frontends' label when the frontend has an executor and the action cache table: a
+    /// job the executor's client submitted on the host has its action's row removed. Without
+    /// the executor, or without the table (an action cache on storage nodes), the route
+    /// answers 409 and removes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn the_purge_route_purges_only_with_an_executor_and_the_table() {
+        const BEARER: &str = "purge-route-token-0123456789abcdef0123";
+        let rig = Rig::start().await;
+        let action = BlobDigest {
+            hash: [3; 32],
+            size: 140,
+        };
+        let spec = JobSpec {
+            job_id: "purged-job".to_owned(),
+            image: format!("task@sha256:{}", "b".repeat(64)),
+            command: "/task".to_owned(),
+            args: vec!["--action".to_owned(), format!("{}/140", "03".repeat(32))],
+            wall_limit_seconds: Some(600),
+            labels: std::iter::once((
+                crate::executor::FRONTEND_LABEL.to_owned(),
+                rig.cfg.frontend.clone(),
+            ))
+            .collect(),
+            ..JobSpec::default()
+        };
+        // The job runs on 2026-12-01, inside the range of the call.
+        rig.fake.advance(Duration::from_millis(1_796_083_200_000));
+        rig.fake.record(spec).expect("recorded");
+        assert!(rig.fake.place("purged-job", "h1"));
+        assert!(rig.fake.starting("purged-job"));
+        assert!(rig.fake.run("purged-job"));
+        let table = Arc::new(MemoryPackIndex::new(Arc::new(ManualClock::default())));
+        table.put_action(&action, b"zeroed", &[]).expect("put");
+        let parts = ExecutorParts {
+            executor: rig.exec.clone(),
+            metrics: Arc::clone(&rig.metrics),
+            probe: Arc::new(rig.exec.probe(Duration::from_secs(1))),
+        };
+        let row: Option<Arc<dyn ActionStore>> = Some(table.clone());
+        for (parts, table, status) in [
+            (None, row.clone(), StatusCode::CONFLICT),
+            (Some(&parts), None, StatusCode::CONFLICT),
+            (Some(&parts), row.clone(), StatusCode::OK),
+        ] {
+            let body = concat!(
+                r#"{"hosts":["h1"],"since":"2026-12-01T00:00:00Z","#,
+                r#""until":"2100-01-01T00:00:00Z","apply":true}"#
+            );
+            let request = Request::builder()
+                .method("POST")
+                .uri(PURGE_HOST)
+                .header(AUTHORIZATION, format!("Bearer {BEARER}"))
+                .header(CONTENT_TYPE, "application/json")
+                .extension(Trust::Direct)
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))))
+                .body(Body::from(body))
+                .expect("a request");
+            let answer = purge_routes(Some(ApiToken::for_tests(BEARER)), parts, table)
+                .call(request)
+                .await
+                .expect("an answer");
+            assert_eq!(answer.status(), status);
+            let held = row.as_ref().map(|t| t.get_action(&action).expect("read"));
+            assert_eq!(
+                held.flatten().is_some(),
+                status != StatusCode::OK,
+                "the row is removed only by the purge that answered 200"
+            );
         }
     }
 }

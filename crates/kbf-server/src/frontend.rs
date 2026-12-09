@@ -158,7 +158,7 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity, Server}
 
 pub use self::command::command;
 pub use self::executor_flags::{ExecutorFlags, JsAgentFlags};
-use self::executor_open::{callback_routes, executor_of};
+use self::executor_open::{callback_routes, executor_of, purge_routes};
 pub use self::janitor::{Janitor, JanitorFlagError, JanitorFlags, JanitorMetrics};
 pub use self::job_read::{JobReadError, JobReadFlags, JobTls};
 pub use self::list_sweep::ListSweepFlags;
@@ -927,6 +927,8 @@ impl<'a> Prepared<'a> {
             Some(_) => pack_flags::open(flags.packs.as_ref(), pack_index.as_ref())?,
             None => pack_flags::open_without_node(flags.packs.as_ref(), pack_index.as_ref())?,
         };
+        // The action cache a purge removes rows from: the table, when it is the cache.
+        let table = actions.clone().filter(|_| channel.is_none());
         // With no storage node the packs, the pack index and the action cache are the whole of
         // the blob plane, and the Postgres state store is the one thing behind it.
         let plane = stored::Plane::of(channel, packs.as_ref(), actions)?;
@@ -1138,6 +1140,7 @@ impl<'a> Prepared<'a> {
             members.as_ref(),
         ))
         .merge(callback_routes(executor.as_ref()))
+        .merge(purge_routes(token.clone(), executor.as_ref(), table))
         .merge(metrics_route(
             backend.clone(),
             history.as_ref().map(crate::history::History::stats),

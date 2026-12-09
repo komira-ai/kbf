@@ -61,6 +61,9 @@ impl Reply {
 pub struct OperatorClient {
     addr: SocketAddr,
     token: Option<String>,
+    /// How long a read of the answer may wait: [`TIMEOUT`] unless [`OperatorClient::waiting`]
+    /// says otherwise.
+    wait: Duration,
 }
 
 impl OperatorClient {
@@ -68,7 +71,19 @@ impl OperatorClient {
     /// ignore it).
     #[must_use]
     pub const fn new(addr: SocketAddr, token: Option<String>) -> Self {
-        Self { addr, token }
+        Self {
+            addr,
+            token,
+            wait: TIMEOUT,
+        }
+    }
+
+    /// This client, waiting up to `wait` for an answer, for a call whose work is done before
+    /// the server answers (a purge of a host's action-cache rows). A connect and a write still
+    /// take at most [`TIMEOUT`].
+    #[must_use]
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
     }
 
     /// The token in the file at `path`, without surrounding whitespace.
@@ -138,7 +153,7 @@ impl OperatorClient {
             source,
         };
         let mut stream = TcpStream::connect_timeout(&self.addr, TIMEOUT).map_err(io)?;
-        stream.set_read_timeout(Some(TIMEOUT)).map_err(io)?;
+        stream.set_read_timeout(Some(self.wait)).map_err(io)?;
         stream.set_write_timeout(Some(TIMEOUT)).map_err(io)?;
         let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: {JSON}\r\n",
@@ -258,6 +273,26 @@ mod tests {
             .expect_err("nothing there");
         assert!(matches!(err, ClientError::Io { .. }), "{err:?}");
         assert!(err.to_string().starts_with(&gone.to_string()), "{err}");
+    }
+
+    /// Asserts that a client waits [`TIMEOUT`] for an answer unless told otherwise, that
+    /// `waiting` sets the wait and nothing else, and that such a client calls the same server
+    /// with the same token and reads the answer.
+    #[test]
+    fn a_client_that_waits_longer_reads_the_same_answer() {
+        let server = answering(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let plain = OperatorClient::new(server, Some("token".to_owned()));
+        assert_eq!(plain.wait, TIMEOUT);
+        let client = plain.waiting(Duration::from_secs(600));
+        assert_eq!(client.wait, Duration::from_secs(600));
+        assert_eq!(
+            (client.addr, client.token.as_deref()),
+            (server, Some("token"))
+        );
+        let reply = client
+            .post("/v1/actions/purge-host", "{}")
+            .expect("an answer");
+        assert_eq!((reply.status, reply.body.as_str()), (200, "{}"));
     }
 
     /// Catches a token file read with its newline (the bearer would never match), an

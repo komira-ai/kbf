@@ -20,6 +20,10 @@
 //!   no pack, and an existing row for the action is left as it was. A put repeated with the
 //!   same packs succeeds (each pack is `created: false`).
 //! - **A get is a query.** [`ActionStore::get_action`] writes nothing.
+//! - **A delete removes the row alone.** [`ActionStore::delete_action`] removes the action's
+//!   row and says whether there was one; the packs and blobs its result names stay recorded,
+//!   so the next run of the action writes a row again as a first put does. Deleting a row
+//!   that is not there changes nothing.
 //! - **A cold cache is a valid cache.** Nothing is imported: an action with no row has not
 //!   been run, and the answer for it is `None`.
 
@@ -70,6 +74,14 @@ pub trait ActionStore: PackIndex {
         result: &[u8],
         packs: &[NewPack],
     ) -> Result<ActionPut, PackIndexError>;
+
+    /// Removes the row of `action`, and answers whether there was one. The packs recorded
+    /// with it are left as they are.
+    ///
+    /// # Errors
+    /// [`PackIndexError::NotMigrated`] when the schema has no action cache table;
+    /// [`PackIndexError::Store`] when the store fails. The row is as it was for either.
+    fn delete_action(&self, action: &BlobDigest) -> Result<bool, PackIndexError>;
 }
 
 /// The packs in the order a put records them: by key, so that two puts that name the same

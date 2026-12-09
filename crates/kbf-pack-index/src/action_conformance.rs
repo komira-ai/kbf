@@ -1,4 +1,4 @@
-//! The conformance suite for [`ActionStore`], A1 to A9, over the same [`PackBackend`] factory
+//! The conformance suite for [`ActionStore`], A1 to A10, over the same [`PackBackend`] factory
 //! the pack index's suite uses, so the in-memory index and the Postgres one run the same
 //! clauses. Every assertion message starts with its clause and says what a wrong store would
 //! do. No clause reads the wall clock: time is the [`ManualClock`] the index is opened with,
@@ -15,7 +15,7 @@ use crate::conformance::{
 use crate::{NewPack, PackIndex as _, PackIndexError, Recorded};
 use kbf_state::ManualClock;
 
-/// Runs A1 to A9 against `backend`.
+/// Runs A1 to A10 against `backend`.
 pub fn run_all<B: PackBackend>(backend: &B)
 where
     B::Index: ActionStore,
@@ -29,6 +29,7 @@ where
     a7_a_put_repeats(backend);
     a8_concurrent_puts_agree(backend);
     a9_a_second_handle_sees_the_row(backend);
+    a10_a_delete_removes_the_row_alone(backend);
 }
 
 fn open<B: PackBackend>(backend: &B) -> (B::Index, Arc<ManualClock>) {
@@ -339,5 +340,67 @@ where
         "A9 a row put through one handle was not read through another",
         get(&other, 1, 5),
         entry(b"r", at(&clock)),
+    );
+}
+
+/// A10: a delete removes the action's row and says there was one; a second delete, and a
+/// delete of an action never put, say there was none and change nothing. The rows of other
+/// actions (one of the same hash and another size among them) stay, the packs the deleted put
+/// recorded stay with their blobs, and a put after the delete is a first put again.
+pub fn a10_a_delete_removes_the_row_alone<B: PackBackend>(backend: &B)
+where
+    B::Index: ActionStore,
+{
+    let (index, clock) = open(backend);
+    put(&index, 1, b"zeroed", &[packed(KEY, "fe1", &[(1, 10)])]);
+    put(&index, 2, b"kept", &[]);
+    index
+        .put_action(&digest(1, 6), b"same hash", &[])
+        .expect("put");
+    same(
+        "A10 a delete of a row did not say there was one",
+        index.delete_action(&digest(1, 5)),
+        Ok(true),
+    );
+    same("A10 a deleted row was still read", get(&index, 1, 5), None);
+    same(
+        "A10 a second delete said there was a row",
+        index.delete_action(&digest(1, 5)),
+        Ok(false),
+    );
+    same(
+        "A10 a delete of an action never put said there was a row",
+        index.delete_action(&digest(9, 5)),
+        Ok(false),
+    );
+    same(
+        "A10 a delete removed another action's row",
+        get(&index, 2, 5).map(|e| e.result),
+        Some(b"kept".to_vec()),
+    );
+    same(
+        "A10 a delete removed the row of an action of the same hash and another size",
+        get(&index, 1, 6).map(|e| e.result),
+        Some(b"same hash".to_vec()),
+    );
+    yes(
+        "A10 a delete removed a pack the deleted put recorded",
+        info(&index, KEY).is_some(),
+    );
+    same(
+        "A10 a delete removed a blob of a pack the deleted put recorded",
+        locate(&index, &[digest(1, 10)]).iter().flatten().count(),
+        1,
+    );
+    clock.advance(Duration::from_secs(4));
+    let again = put(&index, 1, b"rerun", &[]);
+    yes(
+        "A10 a put after a delete said it replaced a row",
+        !again.replaced,
+    );
+    same(
+        "A10 the row put after a delete is not the new result at the new time",
+        get(&index, 1, 5),
+        entry(b"rerun", at(&clock)),
     );
 }

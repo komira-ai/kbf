@@ -245,6 +245,10 @@ impl ActionStore for Index {
         }
         self.inner.put_action(action, result, packs)
     }
+
+    fn delete_action(&self, action: &BlobDigest) -> Result<bool, PackIndexError> {
+        self.inner.delete_action(action)
+    }
 }
 
 /// The index's form of a digest.
