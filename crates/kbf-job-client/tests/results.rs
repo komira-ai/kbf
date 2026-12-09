@@ -200,6 +200,45 @@ async fn a_refused_start_keeps_the_agents_detail() {
     );
 }
 
+/// Asserts a start failure given with a detail: from queued, placed and starting it ends failed
+/// to start with the code given, not `AGENT_REFUSED`, and every read of it shows the detail as
+/// given; a running job cannot fail to start and keeps no detail. Catches a code replaced by the
+/// agent's refusal, or a detail dropped.
+#[tokio::test]
+async fn a_start_failure_with_a_detail_keeps_both() {
+    let (server, client) = fake().await;
+    for id in ["queued", "placed", "starting", "running"] {
+        client.submit_job(spec(id)).await.unwrap();
+    }
+    assert!(server.place("placed", HOST));
+    assert!(server.place("starting", HOST) && server.starting("starting"));
+    to_running(&server, "running");
+    let code = StartFailureCode::InputUnavailable;
+    for (id, detail) in [
+        ("queued", "input-unavailable: provider-wait: slow"),
+        ("placed", "input-unavailable: no such path"),
+        ("starting", ""),
+    ] {
+        assert!(server.fail_to_start_with(id, code, detail), "{id}");
+        let job = client.get_job(id).await.unwrap();
+        assert_eq!(
+            (
+                job.state(),
+                job.start_failure(),
+                job.start_failure_detail.as_str()
+            ),
+            (JobState::FailedToStart, code, detail),
+            "{id}"
+        );
+    }
+    assert!(!server.fail_to_start_with("running", code, "input-unavailable: late"));
+    let running = client.get_job("running").await.unwrap();
+    assert_eq!(
+        (running.state(), running.start_failure_detail.as_str()),
+        (JobState::Running, "")
+    );
+}
+
 /// Asserts the times of a job: with the clock moved on between each step, a job queued at 0,
 /// placed 1 s later, starting 2 s after that, running 500 ms after that and finished 4 s
 /// later has, in `get_job` and in `get_result`, exactly the times 0, 1000, 3500 and 7500 ms
