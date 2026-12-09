@@ -159,6 +159,10 @@ impl tonic::codegen::Service<http::Request<Incoming>> for Gate {
                     lose.notify_one();
                     std::future::pending().await
                 }
+                Some(Fault::Late(after)) => {
+                    tokio::time::sleep(after).await;
+                    applied(request).await
+                }
                 Some(Fault::Answer(message)) => {
                     let _answer = applied(request).await;
                     Ok(raw(frame(&message), Code::Ok))

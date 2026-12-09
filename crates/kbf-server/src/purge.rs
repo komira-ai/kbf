@@ -82,8 +82,21 @@ pub(crate) const LOOKBACK_MS: u64 = 24 * 60 * 60 * 1000;
 pub(crate) const ENTRIES_LISTED: usize = 1000;
 
 /// The most jobs one page of the listing asks for: the executor's own page
-/// (`crate::executor::follow`), well under the client's 4 MiB cap.
+/// (`crate::executor::follow`), well under the client's 4 MiB cap. A smaller page is no
+/// cheaper for the job service: it reads its job table in windows of 1000 rows whatever the
+/// page size, and applies the label and time filters to the rows it has read.
 const PAGE: u32 = 250;
+
+/// The most one page of the listing may take. A purge is an operator's call, not the
+/// executor's hot path (whose call limit, `--executor-call-timeout-secs`, is seconds), and a
+/// busy job service is slow to answer one. The job service of this writing filters by label
+/// and time only after it has read the rows (komira-ai/jobscheduler#1437): a page reads one
+/// or more windows of its whole job table, and each read may wait for a place among the
+/// service's store calls and then for its database, so a page the service is still working
+/// on can take minutes. A page later than this is not coming, and ends the
+/// purge as the job service's failure with nothing removed. `kbf cluster purge-host` waits
+/// an hour for the whole answer.
+pub(crate) const PAGE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// The answer of a server that cannot purge.
 const NOT_HERE: &str = "this server cannot purge hosts' results: it is served by a frontend \
@@ -95,14 +108,15 @@ pub(crate) struct Purger {
     clients: Vec<Client>,
     /// The frontends' name, the value of [`FRONTEND_LABEL`] on each of their jobs.
     frontend: String,
-    /// The most one page of the listing may take.
+    /// The most one page of the listing may take ([`PAGE_LIMIT`] when it serves).
     limit: Duration,
     /// The action cache table.
     actions: Arc<dyn ActionStore>,
 }
 
 impl Purger {
-    /// The purge over `executor`'s job service clients and the action cache `actions`.
+    /// The purge over `executor`'s job service clients and the action cache `actions`, each
+    /// page of the listing within [`PAGE_LIMIT`].
     pub(crate) fn of(executor: &Executor, actions: Arc<dyn ActionStore>) -> Self {
         let inner = executor.inner();
         let clients = &inner.deps.clients;
@@ -110,21 +124,27 @@ impl Purger {
         Self::new(
             each.map(|class| clients.client(class).clone()).collect(),
             inner.cfg.frontend.clone(),
-            inner.cfg.call_timeout,
+            PAGE_LIMIT,
             actions,
         )
     }
 
     /// The purge over `clients`, for the jobs labelled `frontend`, each page of the listing
-    /// within `limit`, of the rows of `actions`.
+    /// within `limit`, of the rows of `actions`. Each client's calls are given a deadline
+    /// past `limit` ([`client_deadline`]), so that a page is limited by `limit` alone and
+    /// not by the client's own deadline, which is the executor's.
     pub(crate) fn new(
         clients: Vec<Client>,
         frontend: String,
         limit: Duration,
         actions: Arc<dyn ActionStore>,
     ) -> Self {
+        let deadline = client_deadline(limit);
         Self {
-            clients,
+            clients: clients
+                .into_iter()
+                .map(|client| client.with_deadline(deadline))
+                .collect(),
             frontend,
             limit,
             actions,
@@ -179,6 +199,7 @@ impl Purger {
             };
             let mut tokens = BTreeSet::new();
             loop {
+                let began = tokio::time::Instant::now();
                 let page = tokio::time::timeout(self.limit, client.list_jobs(filter.clone()))
                     .await
                     .map_err(|_| {
@@ -188,6 +209,7 @@ impl Purger {
                         ))
                     })?
                     .map_err(|e| PurgeError::JobService(format!("ListJobs: {e}")))?;
+                ran.paged(page.jobs.len(), began.elapsed());
                 for job in &page.jobs {
                     ran.note(job, hosts, range);
                 }
@@ -202,8 +224,26 @@ impl Purger {
                 filter.page_token = page.next_page_token;
             }
         }
+        tracing::info!(
+            pages = ran.pages,
+            jobs = ran.listed,
+            slowest_page_ms = millis(ran.slowest_page),
+            listing_ms = millis(ran.listing),
+            "the jobs of a purge listed from the job service"
+        );
         Ok(ran)
     }
+}
+
+/// The deadline given to each client of a purge whose pages are limited to `limit`: the
+/// client's connect timeout past it, so that the page's own limit is what ends a page.
+fn client_deadline(limit: Duration) -> Duration {
+    limit.saturating_add(kbf_job_client::Config::CONNECT_TIMEOUT)
+}
+
+/// `duration` in whole milliseconds, for a log line.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// A time range, `[since_ms, until_ms)` in milliseconds since the epoch.
@@ -423,9 +463,23 @@ struct Ran {
     /// Each host that ran a counted job.
     tallies: BTreeMap<String, HostTally>,
     oldest_queued_ms: Option<u64>,
+    /// The pages the listing read, the jobs on them, the longest any one took, and all of
+    /// them together: what the purge's log line says of the job service.
+    pages: u64,
+    listed: u64,
+    slowest_page: Duration,
+    listing: Duration,
 }
 
 impl Ran {
+    /// Counts a page of `jobs` jobs that took `took`.
+    fn paged(&mut self, jobs: usize, took: Duration) {
+        self.pages += 1;
+        self.listed = self.listed.saturating_add(count(jobs));
+        self.slowest_page = self.slowest_page.max(took);
+        self.listing = self.listing.saturating_add(took);
+    }
+
     /// Counts `job` if it is one of `hosts`' in `range`.
     fn note(&mut self, job: &Job, hosts: &BTreeSet<String>, range: Range) {
         if let Some(times) = &job.times {

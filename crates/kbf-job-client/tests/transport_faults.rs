@@ -354,3 +354,39 @@ async fn a_status_fault_logs_the_request_of_every_method_and_applies_nothing() {
         assert_eq!(server.jobs(), before, "{method}");
     }
 }
+
+/// Asserts that a client given a deadline with `with_deadline` waits for an answer later
+/// than its config's whole deadline and gets it, that the client it was made from still
+/// gives up on the same late answer at its own deadline, and that a deadline shorter than
+/// the config's ends a call at the shorter one, named in the error. The fake answers each
+/// call `Late` on the paused Tokio clock, so the outcome is decided by the durations alone.
+/// Catches a `with_deadline` that does not reach the call, or that changes the client it was
+/// made from.
+#[tokio::test(start_paused = true)]
+async fn a_deadline_given_to_a_client_bounds_its_calls_alone() {
+    let (server, client) = fake().await;
+    server.record(spec("kept")).unwrap();
+    let late = deadline() + Duration::from_secs(1);
+    let patient = client.clone().with_deadline(late + Duration::from_secs(1));
+
+    server.inject_on("ListJobs", Fault::Late(late));
+    let page = patient.list_jobs(ListJobsRequest::default()).await.unwrap();
+    let ids: Vec<String> = page.jobs.into_iter().map(|job| job.id).collect();
+    assert_eq!(ids, ["kept"]);
+
+    server.inject_on("ListJobs", Fault::Late(late));
+    let given_up = client.list_jobs(ListJobsRequest::default()).await;
+    assert!(
+        matches!(given_up, Err(Error::Transport(Broken::Deadline(after))) if after == deadline()),
+        "{given_up:?}"
+    );
+
+    let short = Duration::from_secs(1);
+    server.inject_on("ListJobs", Fault::Late(short + short));
+    let hasty = client.clone().with_deadline(short);
+    let cut = hasty.list_jobs(ListJobsRequest::default()).await;
+    assert!(
+        matches!(cut, Err(Error::Transport(Broken::Deadline(after))) if after == short),
+        "{cut:?}"
+    );
+}
