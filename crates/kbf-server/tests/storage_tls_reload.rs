@@ -1,13 +1,20 @@
 //! The storage node's certificate, key and client CA replaced on disk while it runs: the
 //! flags (`--tls-reload-interval-secs`, `--storage-tls-*`) through
 //! `StorageFlags::listener`, the real listener, and tonic clients that do real TLS
-//! handshakes. The reload engine's own cases are in `kbf-tls`; these show the storage
-//! node is wired to it, and that the role check still reads the caller's certificate.
+//! handshakes. The reload engine's own cases are in `kbf-tls`; these show that the storage
+//! node serves each handshake from the source its flags make, which takes the flags'
+//! interval, and that the role check still reads the caller's certificate.
 //!
-//! No test here awaits without a deadline: every connection, call and wait for a reload a
-//! test awaits is bounded by [`within`], and fails naming what it waited for. A client
-//! attempt dials once ([`connect`]), so one that is refused is one connection that ended,
-//! not a channel that dials again for as long as the node refuses it.
+//! No test here depends on the clock. The node's look at its files is taken by hand
+//! ([`TlsSource::reload`] on the source its listener serves from, what its poller calls),
+//! and each look's outcome is asserted; the node's own poller is set to its longest
+//! interval, an hour, so it takes no look while a test runs. That an `Incoming` starts
+//! the poller and the poller looks every interval is kbf-tls's own case, in its
+//! tests/reload.rs, not shown here. No test holds a deadline: a wait that never ends is ended by
+//! nextest's slow-timeout for this binary (`.config/nextest.toml`). A client attempt dials
+//! once ([`dial_once`]), so one that is refused is one connection that ended, and its call
+//! ends with the connection, not a channel that dials again for as long as the node
+//! refuses it.
 
 #[path = "support/attempt.rs"]
 mod attempt;
@@ -16,16 +23,15 @@ use std::future::pending;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
-use attempt::{Closing, connect, within};
+use attempt::{Closing, dial_once};
 
 use kbf_front::{Cache, CacheStorage, SegmentsConfig};
 use kbf_server::storage_node::{command, parse};
 use kbf_server::{BoundStorage, bind_storage};
 use kbf_storage::Storage as _;
 use kbf_storage::service::{ROLE_URI_PREFIX, RemoteStorage};
-use kbf_tls::TlsSource;
+use kbf_tls::{Outcome, TlsSource};
 use kbf_types::{Digest, DigestFunction};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -33,13 +39,9 @@ use rcgen::{
 };
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
-/// How long one step of a client attempt (the connection and its handshake, a call) may
-/// take on loopback before the test fails naming it.
-const STEP: Duration = Duration::from_secs(10);
-
-/// How long the node may take to look at replaced files again (its interval is one second
-/// here) before the test fails naming what it waited for.
-const RELOAD: Duration = Duration::from_secs(30);
+/// The node's reload interval in these tests: the longest the flag takes, so the node's
+/// poller takes no look while a test runs and every look is the test's own.
+const NO_LOOK_WHILE_TESTING: &str = "3600";
 
 struct Ca(CertifiedIssuer<'static, KeyPair>);
 
@@ -123,7 +125,7 @@ fn argv(dir: &Path, interval: &str) -> Vec<String> {
 }
 
 /// A client of the node at `addr` that trusts only `trust`'s certificates and presents
-/// `identity`, over one connection ([`connect`]); `None` if the connection or the
+/// `identity`, over one connection ([`dial_once`]); `None` if the connection or the
 /// handshake fails.
 async fn attempt(addr: SocketAddr, trust: &Ca, identity: &Pair) -> Option<RemoteStorage> {
     let tls = ClientTlsConfig::new()
@@ -134,7 +136,7 @@ async fn attempt(addr: SocketAddr, trust: &Ca, identity: &Pair) -> Option<Remote
         .expect("endpoint")
         .tls_config(tls)
         .expect("TLS");
-    let channel = connect(STEP, endpoint).await?;
+    let channel = dial_once(endpoint).await?;
     Some(RemoteStorage::new(channel, 0))
 }
 
@@ -151,7 +153,7 @@ impl Node {
         put(dir, "ca.pem", &client_ca.pem());
         let flags = parse(
             &command()
-                .try_get_matches_from(argv(dir, "1"))
+                .try_get_matches_from(argv(dir, NO_LOOK_WHILE_TESTING))
                 .expect("flags"),
         )
         .expect("taken");
@@ -181,26 +183,18 @@ impl Node {
         }
     }
 
-    /// Polls the node's reload counters every 100 ms until `done` holds, and fails naming
-    /// `what` if it has not within [`RELOAD`].
-    async fn until_reloads(&self, what: &str, done: impl Fn(&kbf_tls::Reloads) -> bool) {
-        let polling = async {
-            while !done(&self.tls.reloads()) {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        };
-        within(RELOAD, what, polling).await;
+    /// Has the node look at its files now, as its poller does every interval, and says
+    /// how the look ended. The next handshake uses what the look applied.
+    fn look(&self) -> Outcome {
+        self.tls.reload()
     }
 }
 
-/// Whether `client`'s `FindMissing` is answered; a call that does not end within [`STEP`]
-/// fails the test.
+/// Whether `client`'s `FindMissing` is answered. On a connection the node refused, the
+/// call ends with the connection: the client dials once, so it fails, not dials again.
 async fn answered(client: &RemoteStorage) -> bool {
     let digests = [Digest::new(DigestFunction::Sha256, [4; 32], 1)];
-    let call = client.find_missing(&digests);
-    within(STEP, "the answer to FindMissing", call)
-        .await
-        .is_ok()
+    client.find_missing(&digests).await.is_ok()
 }
 
 /// A certificate renewed by replacing the files: a connection open at the time keeps
@@ -231,8 +225,7 @@ async fn a_renewed_storage_certificate_is_served_without_a_restart() {
     let renewed = new_issuer.server();
     put(&d, "server.pem", &renewed.cert);
     put(&d, "server.key", &renewed.key);
-    node.until_reloads("the renewed pair applied", |r| r.applied == 1)
-        .await;
+    assert_eq!(node.look(), Outcome::Applied, "the renewed pair");
 
     assert!(node.answers(&new_issuer, &frontend).await, "new handshake");
     assert!(!node.answers(&old_issuer, &frontend).await);
@@ -242,12 +235,12 @@ async fn a_renewed_storage_certificate_is_served_without_a_restart() {
 
 /// Bad states on disk during a renewal keep the working pair serving and are counted:
 /// the new certificate beside the old key (a pair caught between its two writes), a
-/// certificate file that is not PEM, and the new certificate beside the old key again;
-/// then the complete pair is applied.
+/// certificate file that is not PEM (counted once, however often it is looked at), and
+/// the new certificate beside the old key again; then the complete pair is applied.
 ///
 /// Kills: a listener that takes a mismatched pair (the old issuer's client would stop
 /// being answered, or the handshakes would fail); a swap before validation (the same);
-/// a bad state that is not counted (`rejected`).
+/// a bad state that is not counted (`rejected`), or is counted again at a second look.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pair_caught_mid_renewal_or_garbage_keeps_the_working_certificate() {
     let (old_issuer, new_issuer, clients) = (ca("old issuer"), ca("new issuer"), ca("clients"));
@@ -259,14 +252,20 @@ async fn a_pair_caught_mid_renewal_or_garbage_keeps_the_working_certificate() {
 
     // The certificate is written first, the key not yet.
     put(&d, "server.pem", &renewed.cert);
-    node.until_reloads("the half-written pair refused", |r| r.rejected == 1)
-        .await;
+    assert_eq!(node.look(), Outcome::Rejected, "the half-written pair");
     put(&d, "server.pem", "this is not a certificate\n");
-    node.until_reloads("the garbage refused", |r| r.rejected == 2)
-        .await;
+    assert_eq!(node.look(), Outcome::Rejected, "the garbage");
+    assert_eq!(
+        node.look(),
+        Outcome::Unchanged,
+        "the garbage looked at again"
+    );
     put(&d, "server.pem", &renewed.cert);
-    node.until_reloads("the half-written pair refused again", |r| r.rejected == 3)
-        .await;
+    assert_eq!(
+        node.look(),
+        Outcome::Rejected,
+        "the half-written pair again"
+    );
 
     assert!(node.answers(&old_issuer, &frontend).await, "still the old");
     assert!(!node.answers(&new_issuer, &frontend).await);
@@ -275,8 +274,7 @@ async fn a_pair_caught_mid_renewal_or_garbage_keeps_the_working_certificate() {
 
     // The key arrives: the pair is whole and is picked up.
     put(&d, "server.key", &renewed.key);
-    node.until_reloads("the complete pair applied", |r| r.applied == 1)
-        .await;
+    assert_eq!(node.look(), Outcome::Applied, "the complete pair");
     assert!(node.answers(&new_issuer, &frontend).await);
     assert!(!node.answers(&old_issuer, &frontend).await);
     assert!(answered(&held).await);
@@ -302,8 +300,7 @@ async fn the_client_ca_bundle_is_reloaded() {
     assert!(!node.answers(&issuer, &from_second).await);
 
     put(&d, "ca.pem", &second.pem());
-    node.until_reloads("the new bundle applied", |r| r.applied == 1)
-        .await;
+    assert_eq!(node.look(), Outcome::Applied, "the new bundle");
 
     assert!(node.answers(&issuer, &from_second).await, "new trust root");
     assert!(!node.answers(&issuer, &from_first).await, "old trust root");
@@ -311,9 +308,17 @@ async fn the_client_ca_bundle_is_reloaded() {
 
     // A bundle with nothing usable in it is refused, and the second CA keeps serving.
     put(&d, "ca.pem", "");
-    node.until_reloads("the empty bundle refused", |r| r.rejected == 1)
-        .await;
+    assert_eq!(node.look(), Outcome::Rejected, "the empty bundle");
     assert!(node.answers(&issuer, &from_second).await);
+    assert!(!node.answers(&issuer, &from_first).await);
+    assert_eq!(
+        node.tls.reloads(),
+        kbf_tls::Reloads {
+            applied: 1,
+            rejected: 1,
+            unchanged: 0,
+        }
+    );
 }
 
 /// A client attempt of this file is one connection, even when its connection closes
@@ -335,7 +340,7 @@ async fn a_refused_attempt_is_one_connection_and_its_call_ends() {
 
     for n in 1..=ATTEMPTS {
         let client = attempt(closing.addr, &issuer, &frontend).await;
-        closing.let_go(STEP, n).await;
+        closing.let_go(n).await;
         if let Some(client) = client {
             assert!(!answered(&client).await, "a closed session answered");
         }
@@ -349,11 +354,12 @@ async fn a_refused_attempt_is_one_connection_and_its_call_ends() {
 
 /// The flags: the files must make a configuration at start (a certificate that is not
 /// PEM refuses the node with the TLS error, not a node that serves nothing), the
-/// interval is bounded as the other listeners' is, and a plain-text loopback node has no
-/// TLS source to look at.
+/// interval is bounded as the other listeners' is and is the one the node's TLS source
+/// takes, and a plain-text loopback node has no TLS source to look at.
 ///
 /// Kills: a start that defers a bad file to the first look; an unbounded interval (zero
-/// would spin the poller); a TLS source on a plain listener.
+/// would spin the poller); an interval flag the source never sees; a TLS source on a plain
+/// listener.
 #[tokio::test]
 async fn the_node_needs_good_files_at_start_and_a_bounded_interval() {
     let (issuer, clients) = (ca("issuer"), ca("clients"));
@@ -369,6 +375,20 @@ async fn the_node_needs_good_files_at_start_and_a_bounded_interval() {
     .expect("taken");
     let refused = flags.listener().expect_err("a bad certificate file");
     assert!(refused.to_string().starts_with("TLS: "), "{refused}");
+
+    // Good files: the interval of the flag is the one of the source the listener serves from.
+    let good = issuer.server();
+    put(&d, "server.pem", &good.cert);
+    put(&d, "server.key", &good.key);
+    let flags = parse(
+        &command()
+            .try_get_matches_from(argv(&d, "5"))
+            .expect("flags"),
+    )
+    .expect("taken");
+    let tls = flags.listener().expect("good files").tls.expect("TLS");
+    let shown = format!("{tls:?}");
+    assert!(shown.contains("interval: 5s"), "{shown}");
 
     for bad in ["0", "3601", "soon"] {
         assert!(

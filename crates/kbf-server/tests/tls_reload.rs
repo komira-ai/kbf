@@ -446,7 +446,13 @@ async fn attempts_through_connect_are_one_connection_each() {
 
     for attempt in 1..=ATTEMPTS {
         let channel = connect(STEP, client(closing.addr, &issuer.pem(), None)).await;
-        closing.let_go(STEP, attempt).await;
+        let letting_go = closing.let_go(attempt);
+        within(
+            STEP,
+            "the client to let go of a closed connection",
+            letting_go,
+        )
+        .await;
         // What the call ends with does not matter, only how many connections it made.
         if let Some(channel) = channel {
             let _ = capabilities(channel).await;

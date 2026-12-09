@@ -110,6 +110,9 @@ pub enum Fault {
     },
     /// The call is applied and answered OK with these bytes as its message.
     Answer(Bytes),
+    /// The call waits this long on the Tokio clock, then is applied and answered as it is
+    /// without a fault: a busy service's late answer.
+    Late(Duration),
     /// The call is applied and answered with `body` as the whole response body, as it is
     /// (well-formed gRPC frames or not), then trailers of status `code`.
     Raw {
