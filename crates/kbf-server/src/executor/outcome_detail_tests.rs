@@ -144,8 +144,8 @@ fn a_reason_is_given_on_one_line() {
     assert!(log.contains(message), "{log}");
 }
 
-/// Catches a long reason given whole: it is cut to 256 bytes at a word's end and ends in `…`,
-/// so no key or digest is given in part; a reason of exactly 256 bytes is kept whole.
+/// Catches a long reason given whole: it is cut to 256 bytes at the end of the last word that
+/// fits and ends in `…`; a reason of exactly 256 bytes is kept whole.
 #[test]
 fn a_long_reason_is_cut_at_a_words_end() {
     let word = "abcdefghi";

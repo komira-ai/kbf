@@ -627,8 +627,9 @@ const CUT: char = '\u{2026}';
 ///   host path, a URL, a flag, an address or a word that looks like a token. The agent strips
 ///   host paths too; this server holds its own rule rather than trust every agent's revision,
 ///   and holds it by what it lets through, not by what it knows to keep out.
-/// - **At most [`REASON_BYTES`] bytes.** A longer reason is cut at a word's end and ends in
-///   `…`, so no key or digest is given in part.
+/// - **At most [`REASON_BYTES`] bytes** ([`bounded`]). A longer reason is cut at the end of
+///   the last word that fits and ends in `…`; a first word too long to fit is itself cut
+///   inside it.
 fn reason_of(detail: &str) -> Option<String> {
     let line = detail
         .split(|c: char| c.is_whitespace() || c.is_control())
