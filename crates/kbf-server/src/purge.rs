@@ -124,7 +124,7 @@ impl Purger {
         Self::new(
             each.map(|class| clients.client(class).clone()).collect(),
             inner.cfg.frontend.clone(),
-            PAGE_LIMIT,
+            inner.cfg.call_timeout.min(PAGE_LIMIT),
             actions,
         )
     }
@@ -237,8 +237,8 @@ impl Purger {
 
 /// The deadline given to each client of a purge whose pages are limited to `limit`: the
 /// client's connect timeout past it, so that the page's own limit is what ends a page.
-fn client_deadline(limit: Duration) -> Duration {
-    limit.saturating_add(kbf_job_client::Config::CONNECT_TIMEOUT)
+fn client_deadline(_limit: Duration) -> Duration {
+    kbf_job_client::Config::CONNECT_TIMEOUT + kbf_job_client::Config::REQUEST_TIMEOUT
 }
 
 /// `duration` in whole milliseconds, for a log line.
