@@ -623,7 +623,7 @@ const CUT: char = '\u{2026}';
 /// - **One line.** Each run of white space and control characters becomes one space, and the
 ///   leading code (`input-unavailable`) and the `:` and spaces after it are dropped.
 /// - **Plain words only** ([`shown`]). A word is given only when, less the quotes, brackets
-///   and punctuation around it, it is ASCII letters, digits and `._-:/`; and even then not a
+///   and punctuation around it, it is ASCII letters, digits and `._-/`; and even then not a
 ///   host path, a URL, a flag, an address or a word that looks like a token. The agent strips
 ///   host paths too; this server holds its own rule rather than trust every agent's revision,
 ///   and holds it by what it lets through, not by what it knows to keep out.
@@ -676,15 +676,18 @@ fn shown(word: &str) -> String {
     format!("{before}{named}{after}")
 }
 
-/// Whether `word` is a network address: an IPv4 address, a `:port` after it or not, or anything
-/// holding `::` (an IPv6 address).
+/// Whether `word` is a network address, a `/prefix` after it or not: an IP address, an IPv4
+/// address with a `:port`, or anything holding two `:` or more (an IPv6 address in any form).
 fn address(word: &str) -> bool {
-    let host = word.split(':').next().unwrap_or_default();
-    word.contains("::") || host.parse::<std::net::Ipv4Addr>().is_ok()
+    let host = word.split('/').next().unwrap_or_default();
+    let v4 = host.split(':').next().unwrap_or_default();
+    host.parse::<std::net::IpAddr>().is_ok()
+        || v4.parse::<std::net::Ipv4Addr>().is_ok()
+        || host.matches(':').count() >= 2
 }
 
-/// Whether `word` may be given: ASCII letters, digits and `._-:/` only, not a flag (it starts
-/// with `-`), and not like a token: 12 bytes or more holding both an upper-case letter and a
+/// Whether `word` may be given: ASCII letters, digits and `._-/` only (so no `user:password`),
+/// not a flag (it starts with `-`), and not like a token: 12 bytes or more holding both an upper-case letter and a
 /// digit (a JWT, an access key; a lower-case digest or key is given).
 fn plain(word: &str) -> bool {
     let token = word.len() >= 12
@@ -694,7 +697,7 @@ fn plain(word: &str) -> bool {
         && !word.starts_with('-')
         && word
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
 }
 
 /// `reason` whole when it is at most [`REASON_BYTES`] bytes, else cut as [`reason_of`] says.

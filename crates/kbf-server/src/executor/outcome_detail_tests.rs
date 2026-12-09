@@ -203,24 +203,27 @@ fn a_path_in_quotes_in_brackets_or_after_a_colon_is_named_a_path() {
 }
 
 /// Catches a token, an access key or a network address reaching the callers or the log: a word
-/// of 12 bytes or more with an upper-case letter and a digit is withheld, an IPv4 address (with
-/// its port) or an IPv6 one is named `<address>`; a lower-case digest and a long word with no
-/// digit are given.
+/// of 12 bytes or more with an upper-case letter and a digit is withheld, and so is a word with
+/// a `:` within it that is not an address (`user:password`); an IPv4 address (with its port or
+/// its prefix length) or an IPv6 one (with `::` or in full) is named `<address>`; a lower-case
+/// digest and a long word with no digit are given.
 #[test]
 fn a_token_or_an_address_is_never_given() {
     let digest = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
     let detail = format!(
         "input-unavailable: provider-wait: bearer eyJhbGciOiJIUzI1NiJ9.e30.c2ln key \
-         AKIA0123456789 dial 192.0.2.7:8080 2001:db8::1 ProviderTimeout sha {digest}"
+         AKIA0123456789 dial 192.0.2.7:8080 2001:db8::1 2001:db8:0:0:0:0:0:1 192.0.2.0/24 \
+         as admin:hunter2 ProviderTimeout sha {digest}"
     );
     let (status, log) = input_unavailable(&detail);
     let message = format!(
         "the job failed to start: input-unavailable: provider-wait: bearer <withheld> key \
-         <withheld> dial <address> <address> ProviderTimeout sha {digest}"
+         <withheld> dial <address> <address> <address> <address> as <withheld> ProviderTimeout \
+         sha {digest}"
     );
     assert_eq!(status, (Code::Unavailable, message.clone()));
     assert!(log.contains(&message), "{log}");
-    for (i, withheld) in ["eyJ", "AKIA", "192.0.2.7", "2001:db8"]
+    for (i, withheld) in ["eyJ", "AKIA", "192.0.2", "2001:db8", "hunter2"]
         .into_iter()
         .enumerate()
     {
