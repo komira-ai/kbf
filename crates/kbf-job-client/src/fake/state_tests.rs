@@ -774,6 +774,40 @@ fn a_vm_job_needs_no_image_and_no_layer() {
     );
 }
 
+/// Asserts that submit holds a VM job's mounts to the guest's rules: a VM job with a mount at
+/// `/inputs` is `INVALID_ARGUMENT` naming `spec.mounts[0].target`, with no refusal and nothing
+/// recorded, and the same job with the mount at `/work/in` is taken. Catches a fake whose submit
+/// skips the VM mount rules.
+#[test]
+fn submit_refuses_a_vm_job_whose_mount_the_guest_cannot_make() {
+    let vm = |name: &str, target: &str| JobSpec {
+        image: String::new(),
+        command: "/work/tool".to_owned(),
+        mounts: vec![js_proto::v1::Mount {
+            source: Some(js_proto::v1::mount::Source::HostPath("/srv/in".to_owned())),
+            target: target.to_owned(),
+            mode: js_proto::v1::MountMode::ReadOnly.into(),
+            ..js_proto::v1::Mount::default()
+        }],
+        runtime: Runtime::Vm.into(),
+        vm: Some(js_proto::v1::VmSpec {
+            image: IMAGE.to_owned(),
+            outputs: Vec::new(),
+        }),
+        ..spec(name)
+    };
+    let mut state = state();
+    let status = state.submit(vm("guest", "/inputs")).unwrap_err();
+    assert_eq!(
+        (status.code(), status.message()),
+        (Code::InvalidArgument, "field: spec.mounts[0].target")
+    );
+    assert!(refusal_of(&status).is_none());
+    assert!(state.jobs().is_empty());
+    let taken = state.submit(vm("work", "/work/in")).expect("taken");
+    assert_eq!(taken.id, "work");
+}
+
 /// Asserts the result of a job whose host's input failed, as the agent reports it: failed, for
 /// reason input-failed, with the agent's code and the job's own exit code kept (0 here, which
 /// the service still reports as failed), on its host; a job that finished by itself has no

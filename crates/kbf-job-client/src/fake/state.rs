@@ -375,6 +375,7 @@ impl State {
         if let Some((_, broken)) = rules.into_iter().find(|(kept, _)| !kept) {
             return Err(Status::invalid_argument(broken));
         }
+        super::vm_mounts::check(&spec)?;
         super::callback::check(&spec)?;
         let wall = spec.wall_limit_seconds.unwrap_or(0);
         if wall == 0 {

@@ -15,9 +15,12 @@
 //!   `wall-time-above-ceiling`. An id the service would not take, an image not pinned by
 //!   digest, or no image without a layer (a job of `runtime` vm excepted: its guest image is its
 //!   root) or with a command that is not an absolute path (the service's rule for a job whose
-//!   root is its layers or its VM), is `INVALID_ARGUMENT` without a refusal. The fake holds no
-//!   other rule of a VM job: it takes a VM job's mounts, as the service does once it builds
-//!   section 9 of jobscheduler's `docs/design/vm-leases-linux.md`.
+//!   root is its layers or its VM), is `INVALID_ARGUMENT` without a refusal. So is a VM job's
+//!   mount the guest cannot make, naming its field as the service does (section 9.2 of
+//!   jobscheduler's `docs/design/vm-leases-linux.md`): a target at or below `/inputs` or
+//!   `/outputs`, a `COPY_ON_WRITE` mount, a second `READ_WRITE` mount, or a ninth `READ_ONLY`
+//!   one. The fake holds no other rule of a VM job: it does not ask a host for `vm-mounts`,
+//!   `vm.slots` or the guest image, as it asks none for `layered-rootfs`.
 //! - **States are the test's to move**, one step at a time: [`place`](FakeJobServer::place),
 //!   [`starting`](FakeJobServer::starting), [`run`](FakeJobServer::run),
 //!   [`finish`](FakeJobServer::finish), [`fail_to_start`](FakeJobServer::fail_to_start),
@@ -68,6 +71,7 @@ mod callback;
 mod http;
 mod service;
 mod state;
+mod vm_mounts;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
