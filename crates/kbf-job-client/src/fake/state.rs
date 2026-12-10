@@ -386,6 +386,8 @@ impl State {
             let detail = format!("the wall limit {wall} s is above the ceiling of {ceiling} s");
             return Err(refusal_status(RefusalCode::WallTimeAboveCeiling, detail));
         }
+        // The service checks a VM job's mounts after its wall limit and callback.
+        super::vm_mounts::check(&spec)?;
         if let Some(held) = self.jobs.get(&spec.job_id) {
             if held.client == client && same_job(&held.spec, &spec) {
                 return Ok(view(held, &self.hosts));

@@ -37,8 +37,7 @@
 //! job service copies back into the put directory before it answers the job's end
 //! ([`crate::executor::vm_job`]). Its constraints, network, wall limit and retry policy are a
 //! container job's. A Mac action cannot book a VM: it is refused as the caller's. The job service
-//! at the pinned revision refuses a VM job that has a mount (`field: spec.mounts`) until it builds
-//! the guest's inputs disks, so until then the action ends INVALID_ARGUMENT.
+//! places a VM job with mounts only on a host that reports `vm-mounts`.
 //!
 //! An action whose platform asks for a Mac is a Mac job ([`crate::executor::mac`]): the
 //! release's `kbf-task` bundle, the tree (always its tree list, from tierstore's mount provider)

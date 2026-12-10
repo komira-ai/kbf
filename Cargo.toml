@@ -73,12 +73,12 @@ hyper-util = { version = "0.1.21", default-features = false }
 # (a lease id, say) is the same type in every kbf crate; a test in kbf-integration-test
 # reads Cargo.lock and refuses a second source. The revision is raised by a commit of its
 # own, holding only the raise and the fixes it forces, and the whole CI runs on it.
-js-caps = { git = "https://github.com/komira-ai/jobscheduler", rev = "da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a" }
-js-proto = { git = "https://github.com/komira-ai/jobscheduler", rev = "da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a" }
-js-sim = { git = "https://github.com/komira-ai/jobscheduler", rev = "da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a" }
-js-state = { git = "https://github.com/komira-ai/jobscheduler", rev = "da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a" }
-js-testkit = { git = "https://github.com/komira-ai/jobscheduler", rev = "da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a" }
-js-types = { git = "https://github.com/komira-ai/jobscheduler", rev = "da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a" }
+js-caps = { git = "https://github.com/komira-ai/jobscheduler", rev = "5f84e7bc4d55e7f4f5e9dee633668808828b71e0" }
+js-proto = { git = "https://github.com/komira-ai/jobscheduler", rev = "5f84e7bc4d55e7f4f5e9dee633668808828b71e0" }
+js-sim = { git = "https://github.com/komira-ai/jobscheduler", rev = "5f84e7bc4d55e7f4f5e9dee633668808828b71e0" }
+js-state = { git = "https://github.com/komira-ai/jobscheduler", rev = "5f84e7bc4d55e7f4f5e9dee633668808828b71e0" }
+js-testkit = { git = "https://github.com/komira-ai/jobscheduler", rev = "5f84e7bc4d55e7f4f5e9dee633668808828b71e0" }
+js-types = { git = "https://github.com/komira-ai/jobscheduler", rev = "5f84e7bc4d55e7f4f5e9dee633668808828b71e0" }
 # tierstore and objstore-s3 moved to the tierstore repository (https://github.com/komira-ai/tierstore).
 # Both are taken from it at this one revision. The revision is raised by a pull request of
 # its own that runs the whole CI, never along with other changes.

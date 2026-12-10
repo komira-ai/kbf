@@ -113,10 +113,12 @@ file as its one output (`vm.outputs`). The job service copies it into the put di
 answers the job's end, and kbf reads it from there as it reads a container job's. A job that ended
 well with no pack there is the farm's failure, and the action runs again.
 
-The job service at the pinned revision does not yet give a VM guest its mounts (jobscheduler's
-`docs/design/vm-leases-linux.md`, section 9): it refuses a VM job that has one. Until it does, it
-refuses this job (`field: spec.mounts`), and the action fails with `INVALID_ARGUMENT` ("the job
-service refused the job as written").
+The job service takes these mounts on a VM job (jobscheduler's `docs/design/vm-leases-linux.md`,
+section 9.2: at most eight read-only mounts, one read-write mount, no copy-on-write mount, and no
+target at or below `/inputs` or `/outputs`), and places a VM job with mounts only on a host that
+reports `vm-mounts=true`. With no such host, and no provider that could launch one, it refuses
+the job `no-capable-host`, and the action fails with `INVALID_ARGUMENT` ("the job service
+refused the job: no-capable-host"), as for every job no host could run.
 
 A job that ends because it passed its memory limit is run again by the job service itself, with a
 larger booking; once the job service gives up, kbf answers `FAILED_PRECONDITION` (out of memory,
