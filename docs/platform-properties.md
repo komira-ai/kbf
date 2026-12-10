@@ -117,8 +117,8 @@ The job service takes these mounts on a VM job (jobscheduler's `docs/design/vm-l
 section 9.2: at most eight read-only mounts, one read-write mount, no copy-on-write mount, and no
 target at or below `/inputs` or `/outputs`), and places a VM job with mounts only on a host that
 reports `vm-mounts=true`. With no such host, and no provider that could launch one, it refuses
-the job `no-capable-host`, and the action fails with `INVALID_ARGUMENT` ("the job service refused the job: no-capable-host"), as
-for every job no host could run.
+the job `no-capable-host`, and the action fails with `INVALID_ARGUMENT` ("the job service
+refused the job: no-capable-host"), as for every job no host could run.
 
 A job that ends because it passed its memory limit is run again by the job service itself, with a
 larger booking; once the job service gives up, kbf answers `FAILED_PRECONDITION` (out of memory,

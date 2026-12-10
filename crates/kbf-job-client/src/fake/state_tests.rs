@@ -774,10 +774,12 @@ fn a_vm_job_needs_no_image_and_no_layer() {
     );
 }
 
-/// Asserts that submit holds a VM job's mounts to the guest's rules: a VM job with a mount at
-/// `/inputs` is `INVALID_ARGUMENT` naming `spec.mounts[0].target`, with no refusal and nothing
-/// recorded, and the same job with the mount at `/work/in` is taken. Catches a fake whose submit
-/// skips the VM mount rules.
+/// Asserts that submit holds a VM job's mounts to the guest's rules, after the wall limit as the
+/// service does: a VM job with a mount at `/inputs` and no wall limit is refused
+/// `wall-time-not-positive`; with its wall limit it is `INVALID_ARGUMENT` naming
+/// `spec.mounts[0].target`, with no refusal and nothing recorded; and the same job with the mount
+/// at `/work/in` is taken. Catches a fake whose submit skips the VM mount rules, or names a mount
+/// where the service names the wall limit.
 #[test]
 fn submit_refuses_a_vm_job_whose_mount_the_guest_cannot_make() {
     let vm = |name: &str, target: &str| JobSpec {
@@ -797,6 +799,14 @@ fn submit_refuses_a_vm_job_whose_mount_the_guest_cannot_make() {
         ..spec(name)
     };
     let mut state = state();
+    let unlimited = JobSpec {
+        wall_limit_seconds: None,
+        ..vm("guest", "/inputs")
+    };
+    assert_eq!(
+        refusal(state.submit(unlimited)),
+        Some(RefusalCode::WallTimeNotPositive)
+    );
     let status = state.submit(vm("guest", "/inputs")).unwrap_err();
     assert_eq!(
         (status.code(), status.message()),
