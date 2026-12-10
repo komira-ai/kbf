@@ -1064,7 +1064,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "js-caps"
 version = "0.1.0"
-source = "git+https://github.com/komira-ai/jobscheduler?rev=da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a#da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a"
+source = "git+https://github.com/komira-ai/jobscheduler?rev=5f84e7bc4d55e7f4f5e9dee633668808828b71e0#5f84e7bc4d55e7f4f5e9dee633668808828b71e0"
 dependencies = [
  "js-types",
  "thiserror",
@@ -1073,7 +1073,7 @@ dependencies = [
 [[package]]
 name = "js-proto"
 version = "0.1.0"
-source = "git+https://github.com/komira-ai/jobscheduler?rev=da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a#da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a"
+source = "git+https://github.com/komira-ai/jobscheduler?rev=5f84e7bc4d55e7f4f5e9dee633668808828b71e0#5f84e7bc4d55e7f4f5e9dee633668808828b71e0"
 dependencies = [
  "bytes",
  "js-caps",
@@ -1089,7 +1089,7 @@ dependencies = [
 [[package]]
 name = "js-sim"
 version = "0.1.0"
-source = "git+https://github.com/komira-ai/jobscheduler?rev=da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a#da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a"
+source = "git+https://github.com/komira-ai/jobscheduler?rev=5f84e7bc4d55e7f4f5e9dee633668808828b71e0#5f84e7bc4d55e7f4f5e9dee633668808828b71e0"
 dependencies = [
  "js-types",
  "rand_chacha",
@@ -1099,7 +1099,7 @@ dependencies = [
 [[package]]
 name = "js-state"
 version = "0.1.0"
-source = "git+https://github.com/komira-ai/jobscheduler?rev=da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a#da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a"
+source = "git+https://github.com/komira-ai/jobscheduler?rev=5f84e7bc4d55e7f4f5e9dee633668808828b71e0#5f84e7bc4d55e7f4f5e9dee633668808828b71e0"
 dependencies = [
  "js-testkit",
  "percent-encoding",
@@ -1127,7 +1127,7 @@ dependencies = [
 [[package]]
 name = "js-testkit"
 version = "0.1.0"
-source = "git+https://github.com/komira-ai/jobscheduler?rev=da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a#da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a"
+source = "git+https://github.com/komira-ai/jobscheduler?rev=5f84e7bc4d55e7f4f5e9dee633668808828b71e0#5f84e7bc4d55e7f4f5e9dee633668808828b71e0"
 dependencies = [
  "libc",
  "postgres",
@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "js-types"
 version = "0.1.0"
-source = "git+https://github.com/komira-ai/jobscheduler?rev=da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a#da45a2bdcff8a1d2e3669ccbd4fe1600ba0fbc2a"
+source = "git+https://github.com/komira-ai/jobscheduler?rev=5f84e7bc4d55e7f4f5e9dee633668808828b71e0#5f84e7bc4d55e7f4f5e9dee633668808828b71e0"
 dependencies = [
  "serde",
  "serde_json",
