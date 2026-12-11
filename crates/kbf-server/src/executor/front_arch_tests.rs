@@ -54,6 +54,9 @@ impl Ingest for Counted {
     }
 }
 
+/// The properties of a platform, `(name, value)`, as a case of a table.
+type Pairs = &'static [(&'static str, &'static str)];
+
 /// Where a platform is sent: the Action's, or the Command's (a client of before REAPI 2.2).
 #[derive(Clone, Copy, Debug)]
 enum In {
@@ -134,7 +137,7 @@ async fn an_arm64_action_is_refused_by_an_executor_of_x86_64_hosts() {
 /// host.
 #[tokio::test]
 async fn every_spelling_of_another_architecture_is_refused() {
-    let cases: [(&str, &[(&str, &str)], In, &str); 8] = [
+    let cases: [(&str, Pairs, In, &str); 8] = [
         ("x86_64", &[("Arch", "aarch64")], In::Action, "arm64"),
         ("x86_64", &[("isa", "ARM64")], In::Action, "arm64"),
         ("x86_64", &[("ISA", "armv8.2-a")], In::Action, "arm64"),
@@ -163,7 +166,7 @@ async fn every_spelling_of_another_architecture_is_refused() {
 /// arm64 executor's own arm64 actions) or an action that names no architecture.
 #[tokio::test]
 async fn an_action_of_the_hosts_architecture_or_of_none_runs_there() {
-    let cases: [(&str, &[(&str, &str)], In); 8] = [
+    let cases: [(&str, Pairs, In); 8] = [
         ("x86_64", &[], In::Action),
         ("x86_64", &[("OSFamily", "Linux")], In::Action),
         ("x86_64", &[("ISA", "x86-64")], In::Action),

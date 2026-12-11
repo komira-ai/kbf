@@ -5,6 +5,9 @@ use kbf_proto::reapi::platform::Property;
 use super::{check, requested};
 use crate::executor::mac::{MacOptions, System};
 
+/// The properties of a platform, `(name, value)`, as a case of a table.
+type Pairs = &'static [(&'static str, &'static str)];
+
 fn platform(pairs: &[(&str, &str)]) -> Platform {
     let property = |(name, value): &(&str, &str)| Property {
         name: (*name).to_owned(),
@@ -29,7 +32,7 @@ fn mac() -> System {
 /// reads as no request and runs anywhere.
 #[test]
 fn the_architecture_is_read_from_every_name_and_spelling() {
-    let cases: [(&[(&str, &str)], Option<Arch>); 9] = [
+    let cases: [(Pairs, Option<Arch>); 9] = [
         (&[("ISA", "arm-a64")], Some(Arch::Arm64)),
         (&[("Arch", "aarch64")], Some(Arch::Arm64)),
         (&[("isa", "ARMV8.2-A")], Some(Arch::Arm64)),
