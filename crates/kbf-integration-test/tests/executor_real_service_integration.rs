@@ -113,6 +113,7 @@ impl Inputs for FakeInputs {
             image: image(),
             timeout: Some(timeout.unwrap_or(Duration::from_secs(60))),
             system: kbf_server::executor::System::Linux,
+            arch: None,
             vm: None,
             size_class: class(),
         })

@@ -23,9 +23,11 @@
 //! class says, or, for an action whose platform asks for a whole machine
 //! (`kbf-lease=whole_machine`), it needs the whole host and nothing beside it ([`Booking`]); it
 //! is of a Linux host of the configured architecture in a container, for the action's timeout
-//! and the run margin. A whole-host run cannot be one: the job service gives a whole-host job
-//! no layer and no mount, so it is refused as the caller's. An executor given no roots refuses
-//! every run as the caller's, naming `--task-out-root`.
+//! and the run margin. An action whose platform names another architecture (`ISA`, `Arch`) is
+//! refused as the caller's, no capable worker, before its put directory is minted
+//! ([`crate::executor::arch`]), Linux and Mac alike. A whole-host run cannot be one: the job
+//! service gives a whole-host job no layer and no mount, so it is refused as the caller's. An
+//! executor given no roots refuses every run as the caller's, naming `--task-out-root`.
 //!
 //! An action whose platform books a VM (`kbf-lease=vm`, [`kbf_front::VmLease`]) is a
 //! put-directory job with `runtime` vm and its guest image as `vm.image`, and the CPUs and
@@ -68,6 +70,7 @@ use kbf_proto::reapi::Digest;
 use ring::digest::{SHA256, digest};
 use tokio::time::Instant;
 
+use crate::executor::arch;
 use crate::executor::config::{Config, InputTree};
 use crate::executor::mac::{MacJob, MacOptions, System, check_version, mac_argv, mac_spec};
 use crate::executor::metrics::Metrics;
@@ -230,6 +233,7 @@ pub(super) async fn prepare(
         format!("the action's timeout {timeout:?} is over the executor's limit")
     })?;
     pinned(&facts.image)?;
+    arch::check(facts.arch, &facts.system, &ctx.cfg.arch).map_err(Settled::Invalid)?;
     let wall = ctx.cfg.wall(timeout);
     if let System::Macos {
         os_version,

@@ -339,6 +339,7 @@ async fn an_action_runs_from_the_kbf_image_by_digest_and_has_its_timeout() {
             image: KBF_IMAGE.to_owned(),
             timeout: Some(Duration::from_secs(90)),
             system: crate::executor::System::Linux,
+            arch: None,
             vm: None,
             size_class: SizeClass::of_action(&Shape::of(&[], &[])),
         }
@@ -784,6 +785,9 @@ async fn the_actions_platform_wins_over_the_commands() {
     assert_eq!(facts.image, KBF_IMAGE);
     // Were the Command's platform the one read, the other image would be refused.
 }
+
+#[path = "front_arch_tests.rs"]
+mod arch;
 
 #[path = "front_put_dir_tests.rs"]
 mod put_dir;

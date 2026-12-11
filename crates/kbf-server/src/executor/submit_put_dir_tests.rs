@@ -106,6 +106,7 @@ impl Inputs for Treed {
                 },
                 false => System::Linux,
             },
+            arch: None,
             vm: None,
             size_class: built_class(),
         })

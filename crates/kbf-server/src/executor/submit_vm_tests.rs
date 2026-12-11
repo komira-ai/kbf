@@ -59,6 +59,7 @@ impl Inputs for Booked {
             image: format!("registry.test/app@sha256:{}", "ab".repeat(32)),
             timeout: Some(Duration::from_secs(20)),
             system: self.system.clone(),
+            arch: None,
             vm: self.vm.clone(),
             size_class: built_class(),
         })

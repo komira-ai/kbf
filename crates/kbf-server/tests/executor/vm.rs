@@ -45,6 +45,7 @@ async fn rig(vm: Option<VmLease>) -> Rig {
         image: IMAGE.to_owned(),
         timeout: Some(Duration::from_secs(60)),
         system: System::Linux,
+        arch: None,
         vm,
         size_class: built_class(),
     });

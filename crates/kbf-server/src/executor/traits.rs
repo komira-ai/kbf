@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::executor::task::RunId;
+use kbf_caps::Arch;
 use kbf_front::{DecodedAction, HeldFinding, VmLease};
 use kbf_proto::reapi::{ActionResult, Digest};
 
@@ -269,6 +270,10 @@ pub struct ActionFacts {
     /// The system the action's platform asks for: a Linux host, or a Mac
     /// ([`crate::executor::mac`]).
     pub system: System,
+    /// The architecture the action's platform names (`ISA`, `Arch` or `arch`), `None` if it
+    /// names none: held against the hosts the executor's jobs of [`ActionFacts::system`] run on
+    /// before the action is run ([`crate::executor::arch`]).
+    pub arch: Option<Arch>,
     /// The VM the action's platform books (`kbf-lease=vm`, [`kbf_front::Lease::of`]): its guest
     /// image and size. `None` for every other lease.
     pub vm: Option<VmLease>,

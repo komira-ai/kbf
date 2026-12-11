@@ -26,6 +26,9 @@
 //! as the caller's, naming it. A Linux action's are not read here (`kbf-task` reads its
 //! `kbf-network`).
 //!
+//! The architecture (`ISA`, `Arch`) is read for every action: a Mac action that names one other
+//! than arm64 is refused as the caller's ([`crate::executor::arch`]).
+//!
 //! Nothing else of the platform is read for a Mac. An `xcode` property, like every property,
 //! is part of the action digest, so actions that differ by it are cached apart; it is not
 //! checked, not required and not sent to the job service. Like every capability key it is read
