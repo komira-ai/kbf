@@ -60,6 +60,7 @@ async fn rig_over(mac: bool, setup: Setup) -> Rig {
                 os_version: None,
                 options: MacOptions::default(),
             },
+            arch: None,
             vm: None,
             size_class: crate::executor::size_class::SizeClass::of_action(&shape),
         });

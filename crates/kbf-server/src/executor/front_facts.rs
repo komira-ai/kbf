@@ -10,6 +10,7 @@ use kbf_types::ImageRef;
 
 use super::{Front, cas_digest};
 use crate::action_usage::Shape;
+use crate::executor::arch;
 use crate::executor::mac::System;
 use crate::executor::size_class::SizeClass;
 use crate::executor::task::RunId;
@@ -70,6 +71,7 @@ impl Front {
         check_base(platform, &self.base_image, &self.kbf_image)?;
         let timeout = timeout_of(action)?;
         let system = System::of(platform).map_err(InputsError::Invalid)?;
+        let arch = arch::requested(platform);
         let vm = vm_of(platform)?;
         // The target and kind of the action, read from its argv and output paths.
         let described = Described::of(command.clone());
@@ -78,6 +80,7 @@ impl Front {
             image: self.kbf_image.to_string(),
             timeout,
             system,
+            arch,
             vm,
             size_class: SizeClass::of_action(&shape),
         })

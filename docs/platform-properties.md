@@ -15,6 +15,7 @@ are the ones kbf reads when it makes that job:
 | `vm.image` | a guest image, `<name>@sha256:<64 lower-case hex digits>` | none | The guest image a `kbf-lease=vm` action's VM boots; required with `vm`, not read otherwise (see [`kbf-lease=vm`](#kbf-leasevm)). |
 | `kbf-book-cpus`, `kbf-book-mem-gib` | a whole number above 0 | none | The whole CPUs and GiB of memory a `kbf-lease=vm` action's VM books; required with `vm`, not read otherwise. |
 | `OSFamily`, `os` | `linux`; `darwin`, `macos`, `macosx`, `osx` (any case) | `linux` | A macOS value makes the job a Mac job (see [macOS](#macos)). |
+| `ISA`, `Arch`, `arch` | `x86-64`, `x86_64`, `amd64`; `arm-a64`, `arm64`, `aarch64`; an ISA level such as `x86-64-v3` or `armv8.2-a` (any case) | any | The architecture of the host the action needs. An action that names one the executor's hosts are not (`--executor-arch` for a Linux action, `arm64` for a Mac one) is refused with `INVALID_ARGUMENT`, no capable worker, and is not run. The ISA level beyond the architecture is not read (see [Where an action runs](#where-an-action-runs)). |
 | `os_version` | a version such as `26` or `26.1` | any | The least macOS a Mac action takes; read only for a Mac action (a value that is no version is refused for any action). |
 | `xcode` | any | none | Not read and not sent: part of the action digest only, so actions that differ by it are cached apart (see [macOS](#macos)). |
 | `container-image` | the executor's base image, by digest | the base image | The base environment the Command sees. |
@@ -23,8 +24,8 @@ are the ones kbf reads when it makes that job:
 
 Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. `kbf-book-cpus` and
 `kbf-book-mem-gib` are read only for a `kbf-lease=vm` action, whose VM they size. Every other
-property (`gpu`, `ISA`, `Arch`, `Pool`, ...) is accepted and does nothing: kbf does not match an
-action to a worker and books no cores, GPUs or memory for it (any job but a VM's asks for no CPU
+property (`gpu`, `Pool`, ...) is accepted and does nothing: kbf does not match an
+action to a worker by it and books no cores, GPUs or memory for it (any job but a VM's asks for no CPU
 and no memory; the job service sizes it from the
 history of the action's build target and kind, which kbf gives it as the job's `history_key` and its `size-class` label, and of
 its kind, the job's `size-fallback` label). Like
@@ -53,8 +54,13 @@ action runs as if it named no image.
 ## Where an action runs
 
 kbf does not place an action. The job it makes asks for a Linux host of the executor's
-architecture (`--executor-arch`) in a container, or, for an action that names a Mac, a Mac of the
-job service's. Buck2 and Bazel name the platform with `OSFamily`:
+architecture (`--executor-arch`) in a container, or, for an action that names a Mac, an arm64 Mac
+of the job service's. An action whose `ISA`, `Arch` or `arch` names another architecture is
+refused with `INVALID_ARGUMENT` (`no capable worker: the action's platform asks for an arm64 host,
+and this executor runs its Linux actions on x86_64 hosts only (--executor-arch)`) before anything
+of it runs, so its result is never made on, and cached from, a host of another architecture. Only
+the architecture is held: an ISA level (`x86-64-v3`) is read as its architecture, and the host's
+level is not compared. Buck2 and Bazel name the platform with `OSFamily`:
 
 ```starlark
 # Buck2: an execution platform's executor config

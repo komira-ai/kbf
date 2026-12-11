@@ -11,6 +11,7 @@ use kbf_proto::reapi::{Digest, Platform, platform::Property};
 
 use super::tests::{Harness, RUN, built_class};
 use super::{Booking, FRONTEND_LABEL, INSTANCE_LABEL, Preparer, Settled, job_id, prepare};
+use crate::executor::arch;
 use crate::executor::mac::mac_argv;
 use crate::executor::metrics::Metrics;
 use crate::executor::tests::ONE_ATTEMPT_ASKED;
@@ -52,6 +53,7 @@ impl Inputs for Mac {
             image: format!("registry.test/kbf@sha256:{}", "ab".repeat(32)),
             timeout: Some(Duration::from_secs(20)),
             system: System::of(Some(&platform(&self.platform))).map_err(InputsError::Invalid)?,
+            arch: arch::requested(Some(&platform(&self.platform))),
             vm: None,
             size_class: built_class(),
         })

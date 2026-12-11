@@ -339,6 +339,7 @@ async fn an_action_runs_from_the_kbf_image_by_digest_and_has_its_timeout() {
             image: KBF_IMAGE.to_owned(),
             timeout: Some(Duration::from_secs(90)),
             system: crate::executor::System::Linux,
+            arch: None,
             vm: None,
             size_class: SizeClass::of_action(&Shape::of(&[], &[])),
         }

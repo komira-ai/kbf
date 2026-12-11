@@ -56,6 +56,7 @@
 //! (`submit::ONE_ATTEMPT`): kbf reruns a job itself, under a new id.
 
 mod api;
+mod arch;
 mod busy;
 mod callback;
 mod callers;
