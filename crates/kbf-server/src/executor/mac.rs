@@ -27,7 +27,9 @@
 //! `kbf-network`).
 //!
 //! The architecture (`ISA`, `Arch`) is read for every action: a Mac action that names one other
-//! than arm64 is refused as the caller's ([`crate::executor::arch`]).
+//! than arm64 is refused as the caller's ([`crate::executor::arch`]). So is `fuse-device`: a Mac
+//! action that asks for the FUSE device is refused as the caller's, since a Mac job runs natively
+//! ([`crate::executor::fuse`]).
 //!
 //! Nothing else of the platform is read for a Mac. An `xcode` property, like every property,
 //! is part of the action digest, so actions that differ by it are cached apart; it is not

@@ -32,8 +32,9 @@
 //!   set by the operator: it keeps its `ENTRYPOINT` (the task tool), so no action's image is
 //!   launched and no entrypoint is looked for. The platform's system is read too (`OSFamily`
 //!   or `os`, and a Mac's `os_version`), as `kbf-front` reads it: a Mac action
-//!   becomes a Mac job ([`crate::executor::mac`]); and the architecture it names (`ISA`, `Arch`),
-//!   which the run holds against its hosts' ([`crate::executor::arch`]).
+//!   becomes a Mac job ([`crate::executor::mac`]); the architecture it names (`ISA`, `Arch`),
+//!   which the run holds against its hosts' ([`crate::executor::arch`]); and whether it asks for
+//!   the FUSE device (`fuse-device=true`, [`crate::executor::fuse`]).
 //! - **Two caches, by digest**, so that a warm prepare does no store call (`front_cache.rs`).
 //!   Each is bounded by its entries, the oldest going first. Both live and die with the `Front`
 //!   and the base and kbf images it is pinned to. The action trees remembered are those of an

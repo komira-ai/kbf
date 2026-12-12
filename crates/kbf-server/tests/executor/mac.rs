@@ -54,6 +54,7 @@ async fn rig(macs: bool, mac_host: bool) -> Rig {
         },
         arch: None,
         vm: None,
+        fuse_device: false,
         size_class: built_class(),
     });
     rig

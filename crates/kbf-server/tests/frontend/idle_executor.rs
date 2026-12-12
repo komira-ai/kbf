@@ -39,6 +39,7 @@ impl Inputs for Idle {
             system: System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: SizeClass::of_action(&shape),
         })
     }

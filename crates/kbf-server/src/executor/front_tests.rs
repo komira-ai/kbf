@@ -341,6 +341,7 @@ async fn an_action_runs_from_the_kbf_image_by_digest_and_has_its_timeout() {
             system: crate::executor::System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: SizeClass::of_action(&Shape::of(&[], &[])),
         }
     );
@@ -797,6 +798,9 @@ mod cache;
 
 #[path = "front_failover_tests.rs"]
 mod failover;
+
+#[path = "front_fuse_tests.rs"]
+mod fuse;
 
 #[path = "front_twice_tests.rs"]
 mod twice;

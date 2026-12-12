@@ -47,6 +47,7 @@ async fn rig(vm: Option<VmLease>) -> Rig {
         system: System::Linux,
         arch: None,
         vm,
+        fuse_device: false,
         size_class: built_class(),
     });
     rig

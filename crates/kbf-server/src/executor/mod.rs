@@ -66,6 +66,7 @@ mod driver;
 mod follow;
 mod front;
 mod front_cache;
+mod fuse;
 mod histogram;
 mod mac;
 mod metrics;

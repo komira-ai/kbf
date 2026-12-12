@@ -115,6 +115,7 @@ impl Inputs for FakeInputs {
             system: kbf_server::executor::System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: class(),
         })
     }

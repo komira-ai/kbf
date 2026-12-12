@@ -231,7 +231,8 @@ impl Config {
             exec: ExecMode::Container.into(),
             // No ISA level, no accelerator, confinement left unspecified (contained), no least
             // system version, no Xcode and no FUSE device: the request's bytes stay those an
-            // older job service also reads.
+            // older job service also reads. The job of an action that asks for the FUSE device
+            // sets it on these ([`crate::executor::fuse`]).
             isa_level: String::new(),
             accelerator: None,
             isolation: Isolation::Unspecified.into(),

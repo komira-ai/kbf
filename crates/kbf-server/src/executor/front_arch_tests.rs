@@ -59,7 +59,7 @@ type Pairs = &'static [(&'static str, &'static str)];
 
 /// Where a platform is sent: the Action's, or the Command's (a client of before REAPI 2.2).
 #[derive(Clone, Copy, Debug)]
-enum In {
+pub(super) enum In {
     Action,
     Command,
 }
@@ -67,7 +67,7 @@ enum In {
 /// The run of an action of `platform` (sent `within`) on an executor whose Linux hosts are
 /// `arch`: the job prepared, or the refusal, and how many put directories were minted for it.
 #[allow(deprecated)] // The Command's platform, which older clients send.
-async fn run_of(
+pub(super) async fn run_of(
     arch: &str,
     platform: &[(&str, &str)],
     within: In,
