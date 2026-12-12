@@ -128,7 +128,7 @@ rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"
 # the effective uid, to check who owns the operator API token file (kbf-server).
 rustix = "1.1.5"
 saphyr-parser = "0.1.0"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.151"
 # The fixed-key hash behind the storage map's rendezvous scores (kbf-map): SipHash-2-4 with a
 # specified output, so an owner list is the same on every build and platform. Already in the
