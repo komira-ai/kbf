@@ -62,6 +62,7 @@ async fn rig_over(mac: bool, setup: Setup) -> Rig {
             },
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: crate::executor::size_class::SizeClass::of_action(&shape),
         });
     }

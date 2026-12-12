@@ -47,7 +47,10 @@ fn linux(fuse_device: bool) -> Constraints {
 async fn an_action_that_asks_for_the_fuse_device_is_a_job_that_asks_for_it() {
     let cases: [(Pairs, In); 4] = [
         (&[("fuse-device", "true")], In::Action),
-        (&[("OSFamily", "Linux"), ("fuse-device", "true")], In::Action),
+        (
+            &[("OSFamily", "Linux"), ("fuse-device", "true")],
+            In::Action,
+        ),
         (&[("FUSE-Device", "true")], In::Action),
         (&[("fuse-device", "true")], In::Command),
     ];
@@ -143,8 +146,8 @@ async fn a_fuse_device_property_given_twice_or_empty_is_the_callers() {
 async fn a_mac_or_vm_action_that_asks_for_the_fuse_device_is_refused() {
     let refusal = |job: &str| {
         Settled::Invalid(format!(
-            "the action asks for the FUSE device (fuse-device=true), which the job service \
-             gives a contained Linux job only: {job}"
+            "the action asks for the FUSE device (fuse-device=true), which only a contained Linux \
+             job can have: {job}"
         ))
     };
     let mac: Pairs = &[("OSFamily", "Darwin"), ("fuse-device", "true")];

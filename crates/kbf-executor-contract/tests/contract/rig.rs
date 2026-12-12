@@ -79,6 +79,7 @@ impl Inputs for FakeInputs {
             system: System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: class(),
         })
     }

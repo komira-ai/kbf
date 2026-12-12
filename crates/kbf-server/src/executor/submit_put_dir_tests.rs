@@ -108,6 +108,7 @@ impl Inputs for Treed {
             },
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: built_class(),
         })
     }

@@ -61,6 +61,7 @@ impl Inputs for Booked {
             system: self.system.clone(),
             arch: None,
             vm: self.vm.clone(),
+            fuse_device: false,
             size_class: built_class(),
         })
     }

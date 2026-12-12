@@ -25,9 +25,13 @@
 //! is of a Linux host of the configured architecture in a container, for the action's timeout
 //! and the run margin. An action whose platform names another architecture (`ISA`, `Arch`) is
 //! refused as the caller's, no capable worker, before its put directory is minted
-//! ([`crate::executor::arch`]), Linux and Mac alike. A whole-host run cannot be one: the job
+//! ([`crate::executor::arch`]), Linux and Mac alike. A whole-host run cannot be a put-directory
+//! job: the job
 //! service gives a whole-host job no layer and no mount, so it is refused as the caller's. An
-//! executor given no roots refuses every run as the caller's, naming `--task-out-root`.
+//! executor given no roots refuses every run as the caller's, naming `--task-out-root`. An action
+//! whose platform asks for the FUSE device (`fuse-device=true`) is a job whose constraints also
+//! ask for it (`fuse_device`); a Mac or VM action that asks for it is refused as the caller's
+//! before its put directory is minted ([`crate::executor::fuse`]).
 //!
 //! An action whose platform books a VM (`kbf-lease=vm`, [`kbf_front::VmLease`]) is a
 //! put-directory job with `runtime` vm and its guest image as `vm.image`, and the CPUs and
@@ -64,7 +68,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use js_proto::v1::{JobSpec, Needs, NetworkLevel, RetryPolicy, Runtime, VmSpec};
+use js_proto::v1::{Constraints, JobSpec, Needs, NetworkLevel, RetryPolicy, Runtime, VmSpec};
 use kbf_front::{ActionLabel, DecodedAction, VmLease};
 use kbf_proto::reapi::Digest;
 use ring::digest::{SHA256, digest};
@@ -72,6 +76,7 @@ use tokio::time::Instant;
 
 use crate::executor::arch;
 use crate::executor::config::{Config, InputTree};
+use crate::executor::fuse;
 use crate::executor::mac::{MacJob, MacOptions, System, check_version, mac_argv, mac_spec};
 use crate::executor::metrics::Metrics;
 use crate::executor::out::{PutDirRoots, TASK_IN_TREE, provider_layer};
@@ -234,6 +239,7 @@ pub(super) async fn prepare(
     })?;
     pinned(&facts.image)?;
     arch::check(facts.arch, &facts.system, &ctx.cfg.arch).map_err(Settled::Invalid)?;
+    fuse::check(facts.fuse_device, &facts.system, facts.vm.is_some()).map_err(Settled::Invalid)?;
     let wall = ctx.cfg.wall(timeout);
     if let System::Macos {
         os_version,
@@ -271,6 +277,7 @@ pub(super) async fn prepare(
         tree: &tree,
         form,
         vm: facts.vm.as_ref(),
+        fuse_device: facts.fuse_device,
     };
     let spec = put_dir_spec(
         ctx,
@@ -410,6 +417,8 @@ struct PutDirJob<'a> {
     form: InputTree,
     /// The VM the action books, or `None` for a job of the host's own runtime.
     vm: Option<&'a VmLease>,
+    /// Whether the job asks for the FUSE device ([`crate::executor::fuse`]).
+    fuse_device: bool,
 }
 
 /// What a put-directory job needs, the class it is labelled with, and what it runs in: with a VM,
@@ -480,7 +489,10 @@ fn put_dir_spec(
         args,
         env: BTreeMap::new(),
         needs: Some(needs),
-        constraints: Some(ctx.cfg.constraints()),
+        constraints: Some(Constraints {
+            fuse_device: job.fuse_device,
+            ..ctx.cfg.constraints()
+        }),
         wall_limit_seconds: Some(wall_seconds(wall)),
         // The inputs are the tree and the outputs the mount: the job reaches nothing.
         network: NetworkLevel::None.into(),

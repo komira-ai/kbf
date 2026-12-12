@@ -21,6 +21,7 @@ are the ones kbf reads when it makes that job:
 | `container-image` | the executor's base image, by digest | the base image | The base environment the Command sees. |
 | `kbf-network` | `allow`, `loopback` | absent: no network | `allow` lets the action's Command use the network; `loopback` keeps it to loopback and Unix sockets, and asks a Mac job for Unix sockets (see [`kbf-network`](#kbf-network)). |
 | `kbf-mount` | `local` | absent: no mount | Lets a Mac action mount a file system below its job's directory (see [macOS](#macos)); not read for a Linux action. |
+| `fuse-device` | `true` | absent: no device | Gives a Linux action's job `/dev/fuse`, with no capability (see [`fuse-device`](#fuse-device)). Any other value, and a Mac or `kbf-lease=vm` action that names it, is refused with `INVALID_ARGUMENT`. |
 
 Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. `kbf-book-cpus` and
 `kbf-book-mem-gib` are read only for a `kbf-lease=vm` action, whose VM they size. Every other
@@ -131,6 +132,25 @@ larger booking; once the job service gives up, kbf answers `FAILED_PRECONDITION`
 reason `ACTION_OUT_OF_MEMORY`) at once, without submitting it again. A job whose host ran out of
 memory is placed again by the job service too, and once it gives up kbf answers `UNAVAILABLE`
 naming the host, at once. kbf keeps no ladder of sizes and remembers no size for the action.
+
+## `fuse-device`
+
+`fuse-device=true` is what buildrules' `blackbox_test(devices = ["fuse"])` sends, for a test that
+mounts a FUSE file system. The job of such an action asks the job service for the FUSE device
+alone (`Constraints.fuse_device`; jobscheduler's `docs/design/agent-privilege.md`, section 8):
+`/dev/fuse` in its container and its device rule, with no capability and a plain job's seccomp
+filter. The job mounts FUSE as its own user, from a user and mount namespace it makes itself. The
+job service places it only on a host whose agent reports `fuse-device=true` (started with
+`--allow-fuse-device`); until such a host can take it, the job waits in the job service's queue,
+as any job it cannot place yet. Nothing else of the job changes: its network
+is still none.
+
+The name is read in any case, the value exactly: `fuse-device=false`, `=1` or `=TRUE` is refused
+with `INVALID_ARGUMENT`, naming it, as is the property given twice or empty. Only a contained
+Linux job can have the device: a Mac action, whose job runs natively (the job service refuses the
+device for it), and a `kbf-lease=vm` action, whose guest is not given the host's device, that ask
+for it are refused with `INVALID_ARGUMENT` before anything of them runs. `fuse-jobs`, the job service's key of the device
+with `CAP_SYS_ADMIN`, is not read: kbf gives no job a capability.
 
 ## macOS
 

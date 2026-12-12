@@ -277,6 +277,10 @@ pub struct ActionFacts {
     /// The VM the action's platform books (`kbf-lease=vm`, [`kbf_front::Lease::of`]): its guest
     /// image and size. `None` for every other lease.
     pub vm: Option<VmLease>,
+    /// Whether the action's platform asks for the FUSE device (`fuse-device=true`,
+    /// [`crate::executor::fuse`]): the job of a Linux action that does asks the job service for
+    /// `Constraints.fuse_device`.
+    pub fuse_device: bool,
     /// The class the job service sizes the action's job by, its target and whether it is a
     /// test, and the class of its kind, what runs, read from its `Command`
     /// ([`SizeClass::of_action`]).

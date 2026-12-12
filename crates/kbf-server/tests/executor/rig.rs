@@ -83,6 +83,7 @@ impl FakeInputs {
                 system: System::Linux,
                 arch: None,
                 vm: None,
+                fuse_device: false,
                 size_class: built_class(),
             })),
             tree: Mutex::new(Ok(TREE.to_owned())),

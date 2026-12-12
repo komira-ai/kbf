@@ -55,6 +55,7 @@ impl Inputs for Mac {
             system: System::of(Some(&platform(&self.platform))).map_err(InputsError::Invalid)?,
             arch: arch::requested(Some(&platform(&self.platform))),
             vm: None,
+            fuse_device: false,
             size_class: built_class(),
         })
     }

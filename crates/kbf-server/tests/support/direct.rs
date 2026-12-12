@@ -392,6 +392,7 @@ impl Inputs for Seams {
             system: System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: SizeClass::of_action(&shape),
         })
     }

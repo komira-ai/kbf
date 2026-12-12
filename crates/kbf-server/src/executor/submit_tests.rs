@@ -60,6 +60,7 @@ impl Inputs for Easy {
             system: crate::executor::System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: built_class(),
         })
     }
@@ -223,6 +224,7 @@ impl Inputs for Timed {
             system: crate::executor::System::Linux,
             arch: None,
             vm: None,
+            fuse_device: false,
             size_class: built_class(),
         })
     }
