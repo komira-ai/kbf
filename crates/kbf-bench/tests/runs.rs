@@ -35,6 +35,7 @@ use kbf_proto::reapi::{
     batch_update_blobs_response,
 };
 use support::{Server, plain};
+use tokio::sync::watch;
 use tonic::transport::Server as TonicServer;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status, Streaming};
@@ -291,7 +292,8 @@ async fn every_call_without_a_node_certificate_fails() {
 }
 
 /// Catches a deadline that does not stop a run whose server never answers (the run
-/// would hang, as the pilot's upload did), a timed-out run reported complete, and a
+/// would hang, as the pilot's upload did, and nextest's hang guard would end the test;
+/// the test holds no deadline of its own), a timed-out run reported complete, and a
 /// rate counted from the tree rather than from what finished (nothing did, so it is
 /// 0; counting the tree, every timed-out run reports its size over the deadline). The
 /// progress line is printed from the start.
@@ -317,9 +319,7 @@ async fn the_deadline_stops_a_run_the_server_never_answers() {
         options.find_missing = find_missing;
         options.timeout = Some(Duration::from_millis(500));
         options.progress = Some(Duration::from_millis(100));
-        let report = tokio::time::timeout(Duration::from_secs(20), upload(&target, &tree, options))
-            .await
-            .expect("the deadline stopped the run");
+        let report = upload(&target, &tree, options).await;
         assert!(report.timed_out);
         assert!(!report.complete());
         assert_eq!(report.requests_done, 0);
@@ -566,12 +566,13 @@ async fn one_in_flight_the_request_times_fit_in_the_wall_time() {
     }
 }
 
-/// Holds every ByteStream Write for a while before answering it committed, and
-/// counts the most it held at once.
-#[derive(Clone, Default)]
+/// Holds every ByteStream Write, once its data is in, until the test opens the gate,
+/// and counts the Writes it holds at once and the most it ever held.
+#[derive(Clone)]
 struct Holder {
-    held: Arc<AtomicU64>,
+    held: Arc<watch::Sender<u64>>,
     most: Arc<AtomicU64>,
+    open: watch::Receiver<bool>,
 }
 
 #[tonic::async_trait]
@@ -591,10 +592,13 @@ impl ByteStream for Holder {
         while let Some(message) = messages.message().await? {
             committed_size += message.data.len() as i64;
         }
-        let held = self.held.fetch_add(1, Ordering::SeqCst) + 1;
-        self.most.fetch_max(held, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        self.held.fetch_sub(1, Ordering::SeqCst);
+        self.held.send_modify(|held| {
+            *held += 1;
+            self.most.fetch_max(*held, Ordering::SeqCst);
+        });
+        let opened = self.open.clone().wait_for(|open| *open).await.map(|_| ());
+        self.held.send_modify(|held| *held -= 1);
+        opened.map_err(|_| Status::aborted("the test ended with the gate shut"))?;
         Ok(Response::new(WriteResponse { committed_size }))
     }
 
@@ -609,12 +613,20 @@ impl ByteStream for Holder {
 /// Catches `--in-flight` not being the engine's limit: above the engine's default of
 /// 64 the engine would hold the run to 48 Writes at once (uploads hold all but a
 /// quarter of the limit). 100 in flight over 100 blobs (98 files, the output
-/// directory, the Tree), each Write held 1 s: the uploads' share, 75, is out
-/// together. FindMissing is the liar's UNIMPLEMENTED, so the engine sends
-/// every blob.
+/// directory, the Tree). The holder keeps every Write until the test has seen the
+/// uploads' share, 75, held together, so the count does not depend on how fast the
+/// Writes start: a run held below 75 waits there (nextest's hang guard ends it), and a
+/// 76th Write the engine let out shows in the most held at once. FindMissing is the
+/// liar's UNIMPLEMENTED, so the engine sends every blob.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn in_flight_above_the_engine_default_is_the_engine_limit() {
-    let holder = Holder::default();
+    let (held, mut seen) = watch::channel(0);
+    let (gate, open) = watch::channel(false);
+    let holder = Holder {
+        held: Arc::new(held),
+        most: Arc::default(),
+        open,
+    };
     let incoming = TcpIncoming::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind");
     let target = plain(incoming.local_addr().expect("addr"));
     tokio::spawn(
@@ -636,7 +648,20 @@ async fn in_flight_above_the_engine_default_is_the_engine_limit() {
     assert_eq!(tree.blobs.len(), 100);
     let mut wide = options(Method::Bytestream);
     wide.in_flight = 100;
-    let sent = upload(&target, &tree, wide).await;
+    let run = tokio::spawn(async move {
+        let sent = upload(&target, &tree, wide).await;
+        (sent, tree)
+    });
+
+    let together = *seen.wait_for(|&held| held >= 75).await.expect("held");
+    assert_eq!(together, 75, "the uploads' share of 100 held at once");
+    gate.send_replace(true);
+    let (sent, tree) = run.await.expect("the run");
     assert_moved_all(&sent, &tree);
-    assert_eq!(holder.most.load(Ordering::SeqCst), 75, "{}", sent.table());
+    assert_eq!(
+        holder.most.load(Ordering::SeqCst),
+        75,
+        "the most held at once over the run: {}",
+        sent.table()
+    );
 }
