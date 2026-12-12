@@ -615,9 +615,11 @@ impl ByteStream for Holder {
 /// quarter of the limit). 100 in flight over 100 blobs (98 files, the output
 /// directory, the Tree). The holder keeps every Write until the test has seen the
 /// uploads' share, 75, held together, so the count does not depend on how fast the
-/// Writes start: a run held below 75 waits there (nextest's hang guard ends it), and a
-/// 76th Write the engine let out shows in the most held at once. FindMissing is the
-/// liar's UNIMPLEMENTED, so the engine sends every blob.
+/// Writes start. A run held below 75 waits there, and nextest's hang guard ends the
+/// test. A 76th Write the engine lets out before the gate opens is seen in the count
+/// and in the most held at once; one it lets out only later is seen only if it
+/// arrives while 75 are still held. FindMissing is the liar's UNIMPLEMENTED, so the
+/// engine sends every blob.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn in_flight_above_the_engine_default_is_the_engine_limit() {
     let (held, mut seen) = watch::channel(0);
