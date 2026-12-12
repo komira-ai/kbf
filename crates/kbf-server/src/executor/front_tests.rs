@@ -798,6 +798,9 @@ mod cache;
 #[path = "front_failover_tests.rs"]
 mod failover;
 
+#[path = "front_fuse_tests.rs"]
+mod fuse;
+
 #[path = "front_twice_tests.rs"]
 mod twice;
 
