@@ -235,7 +235,9 @@ macOS action becomes a job of a Mac's native runtime that asks for `os=macos` an
 tree is always its tree list, mounted read-only from tierstore's mount provider (which answers with the tree on its
 NFS loopback mount), whatever `--executor-input-tree` says; the job writes its pack in its own folder, the Mac's
 agent commits it to the tier store after the job ended, and the frontend reads the pack again every poll while the
-store does not have it, for up to 30 minutes, before it runs the action again. It books no disk: the
+store does not have it, for up to 30 minutes, before it runs the action again; a pack still absent 60 s after
+the job ended is written once at WARN, naming the run, key, job and host, and counted in
+`kbf_executor_mac_packs_late_total`. It books no disk: the
 job carries no `disk_bytes`, so the job service places it on a host whatever scratch disk that
 host reports, and the job writes to its host's scratch with no quota. The kbf image is built from
 the base environment the actions' Commands see (`--executor-base-image`); both are named by

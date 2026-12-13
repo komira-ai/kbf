@@ -1,13 +1,12 @@
 //! What the executor counts, for `GET /metrics`: how the runs ended, what the ingest made of
 //! the packs, and what it asked of the job service: the jobs submitted, those submitted again
-//! after an answer was lost, the operations run again as a new attempt, the Mac packs still
-//! absent a while after their job ended well, the jobs cancelled for
-//! their callers, the operations cancelled because no caller was left on them and those with
-//! none now, the operations taken up from the state store, and the jobs seen on a host that
-//! missed its grace; how long the phases of a run ([`crate::executor::phases`]) and the
-//! steps of its preparation and submit ([`crate::executor::steps`]) took; and where the time of
-//! an action tree's writes went, and how many manifests each tree wrote
-//! ([`crate::executor::tree_writes`]).
+//! after an answer was lost, the operations run again as a new attempt, the jobs cancelled for
+//! their callers, the Mac packs still absent a while after their job ended well, the operations
+//! cancelled because no caller was left on them and those with none now, the operations taken
+//! up from the state store, and the jobs seen on a host that missed its grace; how long the
+//! phases of a run ([`crate::executor::phases`]) and the steps of its preparation and submit
+//! ([`crate::executor::steps`]) took; and where the time of an action tree's writes went, and
+//! how many manifests each tree wrote ([`crate::executor::tree_writes`]).
 //!
 //! The counters are shared by the executor and the page that renders them. A server that never
 //! builds an executor builds none of this and renders none of it.

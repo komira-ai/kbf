@@ -89,7 +89,7 @@ type Counted<'a> = (&'a str, &'a dyn Fn(&Metrics), u32);
 #[test]
 fn each_plain_counter_renders_under_its_name_and_counts() {
     let metrics = Metrics::default();
-    let calls: [Counted<'_>; 7] = [
+    let calls: [Counted<'_>; 8] = [
         (
             "kbf_executor_jobs_submitted_total",
             &Metrics::job_submitted,
