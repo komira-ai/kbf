@@ -14,8 +14,8 @@
 //!   Mac action runs as a js-agent job). Each one's SBOM attestation is
 //!   [`crate::attested_assets`]' business, and its provenance bundle
 //!   [`crate::attested_bundles`]'.
-//! - **Who signs, and when.** The workflow runs for pull requests and the merge queue
-//!   (builds only) and, called by the pipeline (`workflow_call`), for pushes to exactly
+//! - **Who signs, and when.** The workflow runs for pull requests and the merge queue (Linux
+//!   builds only, and on a pull request only with the label `needs-artifacts`) and, called by the pipeline (`workflow_call`), for pushes to exactly
 //!   [`PUSH_BRANCHES`]. The `attest` and `verify`
 //!   jobs run under the one `if:` [`SIGNING_IF`], which no pull request satisfies, and
 //!   `attest` signs build provenance for every file in `SHA256SUMS` in a step that
@@ -170,14 +170,23 @@ pub fn problems(workflow: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// A pull request builds nothing unless it carries [`PR_LABEL`]: each build job's `if:`
-/// names the label, so an unlabelled pull request's run is skipped without a runner.
+/// A pull request builds nothing unless it carries [`PR_LABEL`], and then the Linux files
+/// alone: each Linux build job's `if:` names the label, so an unlabelled pull request's run is
+/// skipped without a runner. The darwin build's names no label: no pull request or merge queue
+/// entry builds for macOS, whatever its labels (`macos_pr` holds its gate).
 const PR_LABEL: &str = "needs-artifacts";
 
 fn pull_request_gate(workflow: &str, out: &mut Vec<String>) -> Result<(), String> {
     for job in BUILD_JOBS {
         let condition = workflows::job_condition(workflow, job)?.unwrap_or_default();
-        if !condition.contains(&format!("labels.*.name, '{PR_LABEL}'")) {
+        let labelled = condition.contains(&format!("labels.*.name, '{PR_LABEL}'"));
+        if *job == DARWIN_JOB {
+            if labelled {
+                out.push(format!(
+                    "the build job `{job}` runs on a pull request with the label `{PR_LABEL}`: no pull request builds for macOS, so its `if:` names no label, and it is `{condition}`"
+                ));
+            }
+        } else if !labelled {
             out.push(format!(
                 "the build job `{job}` does not run on a pull request only with the label `{PR_LABEL}`: its `if:` is `{condition}`"
             ));
@@ -186,8 +195,8 @@ fn pull_request_gate(workflow: &str, out: &mut Vec<String>) -> Result<(), String
     Ok(())
 }
 
-/// The jobs of beta.yml that run on a Mac. A pull request never runs them (the macOS pool is
-/// small and a pull request runs the fast gate only); a push to main
+/// The jobs of beta.yml that run on a Mac. A pull request never runs them (no pull request or
+/// merge queue entry runs a macOS job, `macos_pr`); a push to main
 /// always does, so none may carry an `if:` that skips it.
 pub const MACOS_JOBS: [&str; 1] = ["native-macos"];
 
@@ -727,8 +736,15 @@ mod rules {
             "on:\n  pull_request:\n  merge_group:\n  workflow_call:\npermissions: {}\nenv:\n  GH_SHA256_AARCH64_DARWIN: abababababababababababababababababababababababababababababababab\n  SYFT_SHA256_X86_64_LINUX: cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\n  SYFT_SHA256_AARCH64_LINUX: efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\njobs:\n",
         );
         for job in BUILD_JOBS {
+            let condition = if *job == DARWIN_JOB {
+                DARWIN_IF.to_owned()
+            } else {
+                format!(
+                    "${{{{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, '{PR_LABEL}') }}}}"
+                )
+            };
             w.push_str(&format!(
-                "  {job}:\n    if: ${{{{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, '{PR_LABEL}') }}}}\n    runs-on: ubuntu-24.04\n"
+                "  {job}:\n    if: {condition}\n    runs-on: ubuntu-24.04\n"
             ));
             if PACKAGES.contains(job) {
                 w.push_str(&format!(
@@ -908,28 +924,8 @@ mod rules {
         assert!(got.iter().any(|p| p.contains("`pull_request`")), "{got:?}");
     }
 
-    #[test]
-    fn a_build_job_runs_on_a_pull_request_only_with_the_label() {
-        // Catches: a build job left without the label condition, so every pull request
-        // queues a runner for it (the load this gate removes).
-        let w = good();
-        let line = format!(
-            "    if: ${{{{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, '{PR_LABEL}') }}}}\n"
-        );
-        assert!(w.contains(&line), "the fixture's condition");
-        let parts: Vec<&str> = w.split(&line).collect();
-        assert_eq!(parts.len(), 4, "three build jobs");
-        for (k, job) in BUILD_JOBS.iter().enumerate() {
-            let mut planted = String::new();
-            for (i, part) in parts.iter().enumerate() {
-                planted.push_str(part);
-                if i < 3 && i != k {
-                    planted.push_str(&line);
-                }
-            }
-            names(&planted, &[&format!("the build job `{job}` does not run")]);
-        }
-    }
+    /// The darwin build's `if:` in [`good`]: a push alone.
+    const DARWIN_IF: &str = "${{ github.event_name == 'push' }}";
 
     #[test]
     fn the_signing_jobs_run_only_for_a_push_to_a_listed_branch() {
@@ -1604,6 +1600,7 @@ mod rules {
 
     mod base_tree_tests;
     mod deb_steps;
+    mod gate_tests;
     mod image_sbom_tests;
     mod images_tests;
     mod kbf_package_tests;

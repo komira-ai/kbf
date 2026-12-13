@@ -44,8 +44,8 @@ the gate.
 
 That needs `id-token: write`. kbf's workflow lint lets a job hold it only for a push to `main`
 (`SIGNING_PUSH_ONLY`), so that no pull request or merge-queue run holds a token that can sign
-an attestation. A pull request's macOS jobs therefore stay on hosted runners, and the farm job
-here runs after the merge (see Missing). A fork gets no token and no variables: the
+an attestation. The farm job here therefore runs after the merge, as every macOS job of this
+repository does: no pull request or merge queue entry runs one (see Missing). A fork gets no token and no variables: the
 tailnet join is skipped, and with no `FARM_ADDRESS` the verb prints a notice and passes.
 
 The variables are not secrets, so a step's `env:` header in the log shows them, as it does in
@@ -110,22 +110,17 @@ device and no keychain.
 
 What keeps each macOS job of this repository that is not on the farm on a hosted runner:
 
-- **A pull request's and the merge queue's macOS jobs** (`macos-pr.yml`'s `macos-device` and
-  `macos-test`): the tailnet join needs `id-token: write`, and the workflow lint lets a job hold
-  it only for a push to `main` (Authentication). Moving any of them needs a ruling on that
-  scope for pull request runs, and then a change to the `macos_pr` lint and to AGENTS.md's B9
-  paragraph for this repository, which name these two jobs on `macos-15`.
-- **`macos-device`, and the gh steps of `beta.yml`'s `native-macos`** (the pinned gh against a
+- **The gh steps of `beta.yml`'s `native-macos`** (the pinned gh against a
   real attestation, `real_gh --ignored`): the test itself needs no network (it checks a stored
   bundle against a stored trusted root), but the pinned gh is downloaded at the job's start,
   and the action's inputs are the checkout, the crates and the toolchain only; the test also
   reads `KBF_TEST_GH`, and the Command's environment is fixed. It needs an input of the run's
   own (a file the runner fetched, at a path of the input root) and a way to name it to the test.
-- **update-register's five Mac tests** (`macos-test`, `native-macos`): four bind or connect a
+- **update-register's Mac tests** (`native-macos`): four bind or connect a
   Unix socket, which the sandbox denies unless the action names `kbf-network=loopback`, and
   then only below the run's directory. Moving them needs the step that runs them on the farm to
   send that property, and each of their sockets to be below the run's directory.
-- **kbf-task's tests** (`macos-test`, `ci.yml`'s `task-macos`): a run that is not a job
+- **kbf-task's tests** (`ci.yml`'s `task-macos`): a run that is not a job
   (`run.job == None`) starts the Command under `sandbox-exec`, which a process already under
   the agent's sandbox cannot apply; the seatbelt tests also connect sockets, and one test binds
   a Unix socket. Skipping `sandbox-exec` when already sandboxed is not sound: kbf-task's profile
@@ -155,5 +150,5 @@ neither a socket nor a sandbox of their own (kbf-outputs, kbf-seatbelt, kbf-upda
 Mac; `beta.yml`'s `native-macos` no longer runs kbf-outputs, and keeps the tests that cannot
 move. The same job then builds the darwin-arm64 kbf and kbf-deploy for release on a farm Mac,
 each built by itself as the seed job builds it, brings each binary back with `--output`, and
-prints its SHA-256; nothing it builds is uploaded or released. A pull request still runs all
-of the tests on `macos-pr.yml`'s hosted runner (see Authentication).
+prints its SHA-256; nothing it builds is uploaded or released. A pull request runs none of
+these tests: every macOS job runs after the merge, on a push to `main`.

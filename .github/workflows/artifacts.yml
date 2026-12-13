@@ -17,12 +17,14 @@
 # Linux platform, `kbf-base-tree-<commit>-<platform>.tree.tar`: the task image's base flattened with
 # the built kbf-task (docs/artifacts.md, "The kbf base tree bundle").
 #
-# A pull request runs none of it unless it carries the label `needs-artifacts` (add the
-# label to get the files; every build and sums job carries the same condition, so an unlabelled
-# pull request's run is skipped without queueing a runner). The merge queue is unchanged.
+# A pull request runs none of it unless it carries the label `needs-artifacts`, and then only the
+# Linux builds and their sums (add the label to get the Linux files; every Linux build and sums
+# job carries the same condition, so an unlabelled pull request's run is skipped without queueing
+# a runner). The darwin build and the two sums jobs that need it run on a push to main alone: no
+# pull request and no merge queue entry builds for macOS (crates/kbf-integration-test/tests/macos_pr).
 #
-# On a pull request or in the merge queue this is a build check: everything is built,
-# signed, packaged and summed, and nothing is attested. On a push to main the pipeline
+# On a pull request or in the merge queue this is a build check of the Linux files: they are
+# built, packaged and summed, and nothing is attested. On a push to main the pipeline
 # (pipeline.yml) calls this workflow twice (`workflow_call`), with the input `stage`:
 #   - `build` (job `artifacts`, beside ci): the build and sums jobs run, so the builds start with ci
 #     instead of after it; nothing is attested and the call holds no
@@ -36,7 +38,7 @@
 # The attest jobs are in THIS file for one reason: the signer identity of an attestation is the
 # workflow file that ran the signing step, and the installers verify exactly
 # `.github/workflows/artifacts.yml` (crates/kbf-installer/src/attest.rs, crates/kbf-host-install).
-# Without `stage` (pull request, merge queue) the build and sums jobs run as above and the attest
+# Without `stage` (pull request, merge queue) the Linux build and sums jobs run as above and the attest
 # and verify jobs never do. In a called workflow `github.event_name` and `github.ref` are the
 # caller's, so a call from the pipeline reads as the push it is. Only attest may hold `id-token:
 # write` and `attestations: write`, and only under its exact `if:` (the workflow lint,
@@ -149,9 +151,10 @@ jobs:
   # `cargo build --locked --release` on GitHub-hosted runners, so a broken kbf is rebuilt without
   # kbf. A build on kbf may run beside them, never instead of them (tests/seed_build holds them).
   darwin-arm64:
-    # A pull request builds it only with the label `needs-artifacts`, like every job here:
-    # nothing is attested from a pull request and the macOS runners are the scarce ones.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'needs-artifacts')) && inputs.stage != 'sign' }}
+    # On a push to main alone (the pipeline's build call): neither a pull request, with or
+    # without the label `needs-artifacts`, nor the merge queue builds for macOS
+    # (crates/kbf-integration-test/tests/macos_pr). Its sums jobs carry the same condition.
+    if: ${{ (github.event_name == 'push') && inputs.stage != 'sign' }}
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -812,7 +815,7 @@ jobs:
   # SHA256SUMS over the macOS files.
   sums-darwin-arm64:
     needs: [darwin-arm64]
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'needs-artifacts')) && inputs.stage != 'sign' }}
+    if: ${{ (github.event_name == 'push') && inputs.stage != 'sign' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -842,11 +845,11 @@ jobs:
           if-no-files-found: error
 
   # One SHA256SUMS over every platform's files (the commit's whole set, the file a release
-  # carries), checked against the files and a flipped copy. Runs on every event, a pull request
-  # without the label excepted, once every platform is built. Nothing waits for it: attestation is per platform, below.
+  # carries), checked against the files and a flipped copy. Runs on a push to main alone, as the
+  # darwin build does, once every platform is built. Nothing waits for it: attestation is per platform, below.
   sums:
     needs: [darwin-arm64, linux-x86_64, linux-arm64]
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'needs-artifacts')) && inputs.stage != 'sign' }}
+    if: ${{ (github.event_name == 'push') && inputs.stage != 'sign' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

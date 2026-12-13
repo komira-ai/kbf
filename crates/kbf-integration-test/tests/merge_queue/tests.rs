@@ -1,7 +1,7 @@
 //! [`problems`] on the real files with one change made, so each rule refuses it, and [`expr`]
 //! on the expressions it reads.
 
-use super::expr::{Run, Val, condition, eval, flag, template};
+use super::expr::{Event, Run, Val, condition, eval, flag, template};
 use super::*;
 
 /// The problems of the real workflows with the first `from` in the workflow `file` replaced by
@@ -53,8 +53,6 @@ fn a_required_check_whose_workflow_has_no_merge_group_trigger_is_refused() {
              for a merge queue entry, which waits until the queue drops it",
         ],
     );
-    let found = changed_to("macos-pr.yml", "  merge_group:\n", "");
-    has_part(&found, "the required check `macos-device` never reports");
 }
 
 #[test]
@@ -77,12 +75,12 @@ fn a_required_workflow_or_job_that_is_gone_or_renamed_is_refused() {
     // Catches: the workflow of a required check deleted, its job renamed, or the check given
     // another name by `name:` or a matrix.
     let mut workflows = real_files();
-    workflows.retain(|(n, _)| n != "macos-pr.yml");
+    workflows.retain(|(n, _)| n != "ci.yml");
     is(
         &problems(&workflows),
         &[
-            "there is no .github/workflows/macos-pr.yml, whose `macos-test` main requires",
-            "there is no .github/workflows/macos-pr.yml, whose `macos-device` main requires",
+            "there is no .github/workflows/ci.yml, whose `lint` main requires",
+            "there is no .github/workflows/ci.yml, whose `test` main requires",
         ],
     );
     let found = changed_to("ci.yml", "\n  lint:\n", "\n  lints:\n");
@@ -131,10 +129,10 @@ fn a_required_check_a_queue_run_skips_is_refused() {
            not read",
         ],
     );
-    let found = job_gains("macos-pr.yml", "macos-device", "    needs: [macos-test]\n");
+    let found = job_gains("ci.yml", "test", "    needs: [lint]\n");
     has_part(
         &found,
-        "macos-pr.yml#macos-device needs [\"macos-test\"]: a failed or skipped need skips it, \
+        "ci.yml#test needs [\"lint\"]: a failed or skipped need skips it, \
          and a skipped required check passes",
     );
 }
@@ -182,13 +180,13 @@ fn a_queue_run_that_another_can_cancel_is_refused() {
         &["ci.yml: `cancel-in-progress: true` cancels a merge queue run in progress"],
     );
     let found = changed_to(
-        "macos-pr.yml",
+        "artifacts.yml",
         &format!("  cancel-in-progress: {QUEUE_IF}\n"),
         "  cancel-in-progress: ${{ github.event_name != 'pull_request' }}\n",
     );
     has_part(
         &found,
-        "macos-pr.yml: `cancel-in-progress: ${{ github.event_name != 'pull_request' }}` cancels a merge queue run in progress",
+        "artifacts.yml: `cancel-in-progress: ${{ github.event_name != 'pull_request' }}` cancels a merge queue run in progress",
     );
     let found = changed_to(
         "ci.yml",
@@ -247,14 +245,14 @@ fn a_queue_run_that_holds_a_secret_or_calls_a_workflow_is_refused() {
         &["ci.yml's top-level `env:` names a secret, which a merge queue run would hold"],
     );
     let found = changed_to(
-        "macos-pr.yml",
+        "ci.yml",
         "\njobs:\n",
         "\njobs:\n  called:\n    uses: ./.github/workflows/beta.yml\n",
     );
     is(
         &found,
         &[
-            "macos-pr.yml#called calls `./.github/workflows/beta.yml`, whose jobs this lint does \
+            "ci.yml#called calls `./.github/workflows/beta.yml`, whose jobs this lint does \
            not read for a merge queue run",
         ],
     );
@@ -289,6 +287,81 @@ fn expressions_read_the_queue_run_contexts() {
         template("g-${{ github.ref }}", &ENTRIES[0]),
         template("g-${{ github.ref }}", &ENTRIES[1])
     );
+}
+
+#[test]
+fn expressions_read_the_pull_request_and_push_run_contexts() {
+    // Catches: a pull request run read as a queue run (its event, or a pull request context
+    // taken as unset, when the model does not hold the pull request), and a push run whose
+    // event or unset pull request contexts are read wrongly.
+    let pr = Run {
+        event: Event::PullRequest,
+        git_ref: "refs/pull/1/merge",
+        ..RUN
+    };
+    let v = |s: &str| eval(s, &pr);
+    assert_eq!(v("github.event_name"), Ok(Val::Str("pull_request".into())));
+    assert_eq!(v("github.ref"), Ok(Val::Str("refs/pull/1/merge".into())));
+    assert_eq!(v("inputs.stage"), Ok(Val::Null));
+    for unset in [
+        "github.base_ref",
+        "github.head_ref",
+        "github.event.pull_request.number",
+    ] {
+        assert_eq!(
+            v(unset),
+            Err(format!(
+                "`{unset}`, which this lint does not model for a pull request run"
+            ))
+        );
+    }
+    // An operand already decided is not looked up, so a pull request context there is no error.
+    assert_eq!(
+        condition(
+            "${{ github.event_name == 'push' && github.event.pull_request.number == 1 }}",
+            &pr
+        ),
+        Ok(false)
+    );
+    let push = Run {
+        event: Event::Push,
+        git_ref: "refs/heads/main",
+        ..RUN
+    };
+    let v = |s: &str| eval(s, &push);
+    assert_eq!(v("github.event_name"), Ok(Val::Str("push".into())));
+    assert_eq!(v("github.base_ref"), Ok(Val::Str(String::new())));
+    assert_eq!(v("github.event.pull_request.number"), Ok(Val::Null));
+    assert_eq!(
+        v("github.workflow"),
+        Err("`github.workflow`, which this lint does not model for a push to main".into())
+    );
+}
+
+#[test]
+fn the_secrets_context_is_found_in_every_spelling_and_nothing_else() {
+    // Catches: a reader that sees only `secrets.`, and one that refuses a word that merely
+    // contains `secrets` (a path, a flag) or the `secrets:` key.
+    for named in [
+        "${{ secrets.X }}",
+        "${{ SECRETS.X }}",
+        "${{ secrets['X'] }}",
+        "${{ toJSON(secrets) }}",
+        "${{ secrets }}",
+        "secrets",
+    ] {
+        assert!(names_secrets(named), "{named}");
+    }
+    for not in [
+        "kbf-secrets/a.rs",
+        "my_secrets.txt",
+        "secretsfile",
+        "--no-secrets",
+        "secrets: inherit",
+        "secret",
+    ] {
+        assert!(!names_secrets(not), "{not}");
+    }
 }
 
 #[test]

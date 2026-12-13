@@ -58,10 +58,10 @@
 //!   cancelling or shared concurrency group, `release-red` not running after the suite whatever its
 //!   result and only for main, scopes beyond its three, or the token held before the last step or
 //!   before xtask is built (module `suites_workflow`);
-//! - a pull request taking a macOS runner outside the expected jobs or without their gate, a
-//!   pull request's macOS job holding a secret, an environment, an OIDC token or a write scope,
-//!   and `.github/workflows/macos-pr.yml` drifting from its shape (every pull request, no
-//!   condition) or from the steps of beta.yml's `native-macos` (module `macos_pr`);
+//! - a pull request or a merge queue entry taking a macOS runner (a job on one, a job that needs
+//!   one, or a call of a workflow with one, without an `if:` false for both), an after-merge Mac
+//!   job that no push to main runs, and a crate one tests whole that ci.yml's darwin check of
+//!   the tests leaves out (module `macos_pr`);
 //! - a check `main` requires that would not report for a merge queue entry (its workflow without
 //!   an unfiltered `merge_group`, the job renamed, a matrix, behind a need, or skipped by its
 //!   `if:` in the queue), and a workflow that runs in the queue whose concurrency lets one queue

@@ -27,27 +27,21 @@
 //! What it does not check: the ruleset itself (it lives on GitHub, not in a file), so a check
 //! added to the ruleset is added to [`REQUIRED`] by hand.
 
-use super::macos_pr::names_secrets;
 use super::workflows;
 
 pub mod expr;
 #[cfg(test)]
 mod tests;
 
-use expr::Run;
+use expr::{Event, Run};
 
 /// The directory of the workflow files.
 const WORKFLOW_DIR: &str = ".github/workflows/";
 
 /// The checks of `main`, `(workflow, job)`, the job's name being the check's: `lint` and
-/// `test`, which the ruleset requires, and macos-pr.yml's two jobs, which AGENTS.md's B9 names
-/// required checks.
-pub const REQUIRED: [(&str, &str); 4] = [
-    ("ci.yml", "lint"),
-    ("ci.yml", "test"),
-    ("macos-pr.yml", "macos-test"),
-    ("macos-pr.yml", "macos-device"),
-];
+/// `test`, which the ruleset requires. No macOS job is one: none runs in the merge queue
+/// (`macos_pr`).
+pub const REQUIRED: [(&str, &str); 2] = [("ci.yml", "lint"), ("ci.yml", "test")];
 
 /// The trigger of a merge queue run.
 const MERGE_GROUP: &str = "merge_group";
@@ -55,11 +49,13 @@ const MERGE_GROUP: &str = "merge_group";
 /// Two runs of two queue entries, which must not share a concurrency group.
 const ENTRIES: [Run<'static>; 2] = [
     Run {
+        event: Event::MergeGroup,
         git_ref: "refs/heads/gh-readonly-queue/main/pr-1-aaaa",
         run_id: "1001",
         sha: "1111111111111111111111111111111111111111",
     },
     Run {
+        event: Event::MergeGroup,
         git_ref: "refs/heads/gh-readonly-queue/main/pr-2-bbbb",
         run_id: "1002",
         sha: "2222222222222222222222222222222222222222",
@@ -72,6 +68,19 @@ fn text<'a>(workflows: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .iter()
         .find(|(n, _)| n == name)
         .map(|(_, t)| t.as_str())
+}
+
+/// Whether `s` names the `secrets` context in any form: the word `secrets`, in any case, not
+/// part of a longer identifier and not a key's name (`secrets:`), so `secrets.X`, `secrets['X']`,
+/// `toJSON(secrets)` and `${{ secrets }}`.
+pub fn names_secrets(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    lower.match_indices("secrets").any(|(at, word)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + word.len()..].chars().next();
+        !before.is_some_and(ident) && !after.is_some_and(|c| ident(c) || c == ':')
+    })
 }
 
 /// Whether the workflow text runs on `merge_group`.

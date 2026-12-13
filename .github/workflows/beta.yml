@@ -312,17 +312,21 @@ jobs:
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-  # What still runs on a real Mac (Apple silicon) after the merge: the registration client's
-  # connect, the task runner's macOS confine and the sandbox profile writer, and the pinned gh
-  # against a real attestation. No kbf runs on a Mac: a macOS action runs as a js-agent job
-  # (docs/design/actions-as-jobs.md section 14), so no kbf program is tested here.
+  # What runs on a GitHub-hosted Mac (Apple silicon) after the merge: the registration client's
+  # connect and its read of a closed peer's answer, the registration server's tests, and the
+  # pinned gh against a real attestation. The task runner's macOS confine is ci.yml's
+  # `task-macos` (the pipeline's), and kbf-outputs, kbf-seatbelt and kbf-update run on a farm
+  # Mac (macos-farm.yml). No pull request or merge queue entry runs a macOS job
+  # (crates/kbf-integration-test/tests/macos_pr): a Mac failure shows here, on main. No kbf runs
+  # on a Mac: a macOS action runs as a js-agent job (docs/design/actions-as-jobs.md section 14),
+  # so no kbf program is tested here.
   #
   # macos-26, named: macos-latest moves to the next major release when GitHub moves it, and
   # the macOS a job proves should change in a commit. The label still takes macOS 26 point
   # releases (26.6.2 to 26.7.2 changed sshd -T's output), which `sw_vers` below prints.
   native-macos:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -351,6 +355,13 @@ jobs:
       # a full backlog is refused at once, a connect that succeeds leaves the rest only what is left,
       # and a missing or stale socket is a connect error (crates/update-register/src/tests.rs).
       - run: cargo test -p update-register --locked -- --exact tests::a_listener_whose_backlog_is_full_is_refused_at_once tests::the_deadline_left_after_the_connect_is_all_that_follows_gets tests::a_socket_left_by_a_listener_that_is_gone_is_refused tests::a_missing_socket_names_its_path tests::a_deadline_already_passed_does_not_connect
+      # The registration client reads the answer of an updater that closed first (`busy`): on a Mac
+      # the read's timeout is refused on such a socket, and the answer is read without it.
+      - run: cargo test -p update-register --locked -- --exact tests::the_answer_of_a_peer_that_closed_is_still_read
+      # The registration server's tests (kbf-step-runner): off Linux it reads no peer's user id
+      # (`SO_PEERCRED` is Linux's) and admits no peer, which a test of its own holds; each test
+      # that needs a peer admitted is ignored here with that reason.
+      - run: cargo test -p kbf-step-runner --locked --no-fail-fast --test register --test register_client --test register_disk
       - name: Fetch gh (pinned release, checked by SHA-256)
         run: cargo xtask fetch --url "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_macOS_arm64.zip" --sha256 "$GH_SHA256" --out "$RUNNER_TEMP/tools/gh" --extract zip --member "gh_${GH_VERSION}_macOS_arm64/bin/gh"
       - name: The pinned gh verifies a real attestation offline
