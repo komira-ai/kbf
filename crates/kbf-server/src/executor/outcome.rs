@@ -30,8 +30,7 @@
 //! | failed, reason host-memory (the job service placed it again after its host ran out of memory, and gave up) | `host-memory` | `UNAVAILABLE` naming the job's host, at once and never rerun: the farm's fault, not the action's own limit, so never `ACTION_OUT_OF_MEMORY` ([`HOST_MEMORY`]) |
 //! | failed, reason exit | `infra` | `UNAVAILABLE`: the task tool exited nonzero, rerun |
 //! | failed, any other reason | `infra` | `UNAVAILABLE`: rerun |
-//! | cancelled, with no record in the state store of a frontend's cancel (an operator's, at the job service) | `infra` | `UNAVAILABLE`: rerun |
-//! | cancelled, the state store's `exec/cancel/` row naming the job (a frontend cancelled it for the operation's callers, and another took the operation up: [`judge_after`]) | `cancelled` | `CANCELLED`, never rerun |
+//! | cancelled by anyone else | `infra` | `UNAVAILABLE`: rerun |
 //! | lost | `lost` | the container is gone with no result, the host's fault: rerun |
 //! | not found after it was seen | `lost` | the service no longer knows the id: rerun |
 //! | failed to start quota-unavailable | `lost` | the host's scratch quota is out of order: rerun |
@@ -230,9 +229,6 @@ pub(super) enum Verdict {
         /// How the run ends: `infra`.
         settled: Settled,
     },
-    /// The job was cancelled by a frontend, for the operation's callers ([`judge_after`]): the
-    /// operation is answered CANCELLED, not run again.
-    Cancelled,
 }
 
 /// A job that did not produce a pack, by what follows.
@@ -461,19 +457,6 @@ fn input_failed(job: &Job, result: &JobResult) -> Option<Verdict> {
         host: job.host_id.clone(),
         input: FailedInput::Reported(code),
     })))
-}
-
-/// The verdict on `job`, which has ended, with its `result`, when `by_kbf` says whether the state
-/// store records that a frontend cancelled it for its operation's callers
-/// ([`Rows::cancelled_by_kbf`](super::rows::Rows::cancelled_by_kbf)): a job so cancelled that
-/// ended cancelled is [`Verdict::Cancelled`]; any other as [`judge`] has it, a job cancelled with
-/// no record (by an operator, at the job service) the farm's.
-pub(super) fn judge_after(job: &Job, result: &JobResult, by_kbf: bool) -> Verdict {
-    if by_kbf && job.state() == JobState::Cancelled {
-        tracing::info!(job = %job.id, "the job was cancelled by a frontend for its operation's callers: the operation is answered CANCELLED");
-        return Verdict::Cancelled;
-    }
-    judge(job, result)
 }
 
 /// The verdict on `job`, which has ended, with its `result`.

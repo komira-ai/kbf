@@ -1,17 +1,15 @@
 //! A grace that runs out on an operation another frontend took up cancels nothing: the job is
-//! that frontend's, and this one follows its answer. A store that cannot say who runs the
-//! operation cancels nothing either, until it can. On the rig of the executor's tests: two
+//! that frontend's, and this one follows its answer. On the rig of the executor's tests: two
 //! executors over one state store and one job service, and the paused clock.
 
 use std::time::Duration;
 
 use js_proto::v1::JobState;
 use kbf_front::{Dispatch, Finished};
-use tonic::Code;
 
 use crate::executor::Running;
-use crate::executor::rows::{Look, op_key};
-use crate::executor::tests::{Caller, Rig, Setup, locked, settle, until_now};
+use crate::executor::rows::Look;
+use crate::executor::tests::{Caller, Rig, Setup, settle};
 
 /// The grace of these tests: shorter than a job's wall limit at the fake (six minutes).
 const GRACE: Duration = Duration::from_secs(30);
@@ -97,75 +95,4 @@ async fn a_grace_that_runs_out_on_an_operation_another_frontend_took_up_cancels_
     assert_eq!(rig.calls_of("SubmitJob"), 1, "one job for the action");
     assert_eq!(rig.exec.open(), 0, "p-main no longer runs it");
     running.stop().await;
-}
-
-/// Catches a cancel made on a read of who runs the operation that failed: a grace that runs
-/// out on that failed read cancels nothing, and the grace starts again; a whole grace later,
-/// with the store read, the job is cancelled.
-#[tokio::test(start_paused = true)]
-async fn a_failed_read_of_who_runs_the_operation_cancels_nothing_now() {
-    let rig = stored().await;
-    let (name, _operation, job) = left_running(&rig, 1).await;
-    let store = rig.store.as_ref().expect("a store");
-    rig.advance(GRACE - Duration::from_millis(1)).await;
-    // At the grace the watch scans the rows of other frontends' callers, then reads the
-    // operation's row: the second read fails.
-    store.fail_nth_read(2);
-    rig.advance(Duration::from_millis(1)).await;
-    until_now(|| store.fail_read.load(std::sync::atomic::Ordering::SeqCst) == 0).await;
-    settle().await;
-    assert_eq!(rig.calls_of("CancelJob"), 0, "cancelled on a failed read");
-    assert_eq!(rig.counted(CANCELLED), 0);
-
-    rig.advance(GRACE - Duration::from_secs(1)).await;
-    assert_eq!(
-        rig.calls_of("CancelJob"),
-        0,
-        "the grace did not start again"
-    );
-    rig.until("the job is cancelled", || rig.calls_of("CancelJob") == 1)
-        .await;
-    assert_eq!(rig.counted(CANCELLED), 1);
-    assert!(
-        rig.fake.host_stopped(&job),
-        "the host was not asked to stop the job"
-    );
-    assert_eq!(job_state(&rig, &job), JobState::Cancelled);
-    let kept = Caller::of(rig.exec.wait(&name).expect("kept by name"));
-    match rig.until_done(&kept).await {
-        Finished::Failed(status) => assert_eq!(status.code, Code::Cancelled as i32),
-        other => panic!("not cancelled: {other:?}"),
-    }
-}
-
-/// The same with a read of the operation's row that breaks its task, which says nothing either.
-#[tokio::test(start_paused = true)]
-async fn a_read_of_who_runs_the_operation_that_breaks_cancels_nothing_now() {
-    let rig = stored().await;
-    let (_name, operation, _job) = left_running(&rig, 1).await;
-    let store = rig.store.as_ref().expect("a store");
-    let broke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = std::sync::Arc::clone(&broke);
-    *locked(&store.before_read) = Some((
-        op_key(operation),
-        Box::new(move || {
-            seen.store(true, std::sync::atomic::Ordering::SeqCst);
-            panic!("the store broke");
-        }),
-    ));
-    rig.advance(GRACE).await;
-    until_now(|| broke.load(std::sync::atomic::Ordering::SeqCst)).await;
-    settle().await;
-    assert_eq!(rig.calls_of("CancelJob"), 0, "cancelled on a broken read");
-    assert_eq!(rig.counted(CANCELLED), 0);
-
-    rig.advance(GRACE - Duration::from_secs(1)).await;
-    assert_eq!(
-        rig.calls_of("CancelJob"),
-        0,
-        "the grace did not start again"
-    );
-    rig.until("the job is cancelled", || rig.calls_of("CancelJob") == 1)
-        .await;
-    assert_eq!(rig.counted(CANCELLED), 1);
 }

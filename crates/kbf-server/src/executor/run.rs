@@ -38,10 +38,7 @@
 //! frontend's half of a job's start, per job, for joining with the host's own line for the same job id.
 //!
 //! A cancel asked for by a caller cancels the job (or, before the submit, stops the run) and
-//! answers the callers `CANCELLED`. Over a state store the cancel of a job is recorded first, and
-//! a job another frontend took up is left to it, the operation following that frontend's answer
-//! ([`cancel_job`]); a job taken up that ended cancelled with that record is answered `CANCELLED`
-//! ([`judged`]).
+//! answers the callers `CANCELLED`.
 //!
 //! An operation taken up from the state store ([`Start::Attached`]) begins where its row says:
 //! its job is read back as if this process had submitted it, and finished from its put
@@ -74,10 +71,10 @@ use super::InputTree;
 use super::api::not_found;
 use super::class::RunClass;
 use super::follow::Follow;
-use super::mac::{PACK_WAIT, is_mac};
 use super::metrics::{IngestEnd, RunEnd};
 use super::outcome::{
-    FailedInput, InputFailure, LIST_REFUSALS, RESUBMITS, Settled, Verdict, forgotten, refused,
+    FailedInput, InputFailure, LIST_REFUSALS, RESUBMITS, Settled, Verdict, forgotten, judge,
+    refused,
 };
 use super::output::{Output, Tail};
 use super::pace::Pace;
@@ -89,15 +86,19 @@ use super::rows::{Look, OpRow, Opened, Rows, RowsError};
 use super::steps::Step;
 use super::submit::{Booking, Preparer, not_minted, prepare};
 use super::task::{PackKey, RunId};
-use super::traits::{Ingested, RejectReason, UntrustedLimits};
+use super::traits::Ingested;
 
 #[path = "run_line.rs"]
 mod line;
 use self::line::log_submitted;
 
+#[path = "run_pack.rs"]
+mod pack;
+use self::pack::ingest_ended;
+
 #[path = "run_withdraw.rs"]
 mod withdraw;
-use self::withdraw::{cancel_job, judged, withdraw};
+use self::withdraw::withdraw;
 
 /// An operation, as its task holds it.
 pub(crate) struct Op {
@@ -528,8 +529,11 @@ async fn fresh(
     }
     let answer = tokio::select! {
         biased;
-        // The submit may have been taken with its answer lost.
-        () = cancel_asked(cancel) => return cancel_job(inner, op, &job).await,
+        () = cancel_asked(cancel) => {
+            // The submit may have been taken with its answer lost.
+            withdraw(inner, op.class, &job).await;
+            return Ended::Cancelled;
+        }
         answer = submit_job(inner, op.class, &prepared.spec, form) => answer,
     };
     if let Err(settled) = answer {
@@ -664,7 +668,10 @@ async fn watch_job(
     let (read, result) = loop {
         let read = tokio::select! {
             biased;
-            () = cancel_asked(cancel) => return cancel_job(inner, op, job).await,
+            () = cancel_asked(cancel) => {
+                withdraw(inner, op.class, job).await;
+                return Ended::Cancelled;
+            }
             read = follow.read(wait, submitted.woken.as_ref()) => read,
         };
         wait = Some(inner.cfg.poll);
@@ -726,8 +733,7 @@ async fn watch_job(
         }
     };
     timeline.stamp(Mark::Ended, Instant::now(), metrics);
-    match judged(inner, op.id, job, &read, &result).await {
-        Verdict::Cancelled => Ended::Cancelled,
+    match judge(&read, &result) {
         Verdict::Settled(settled) => {
             let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Again(settled, Some(output))
@@ -803,48 +809,6 @@ async fn unreadable(
         host: job.host_id.clone(),
         input: FailedInput::Unread(path),
     })
-}
-
-/// The frontend's read of the pack `key` of `job`, the job of `run` of `action`, which ended
-/// well. A Mac job's pack is stored by its Mac's tier store only after the job ended
-/// ([`crate::executor::mac`], "The pack"): while the store has no object under its key it is
-/// read again every poll, for up to [`PACK_WAIT`]. `None` when a caller cancels the operation
-/// first: the job has ended, so there is nothing to withdraw.
-async fn ingest_ended(
-    inner: &Inner,
-    run: RunId,
-    action: &ActionKey,
-    (job, key): (&Job, &PackKey),
-    cancel: &mut watch::Receiver<bool>,
-) -> Option<Ingested> {
-    let mac = is_mac(job.spec.as_ref());
-    let until = Instant::now() + PACK_WAIT;
-    loop {
-        let ingested = ingest(inner, run, action, key).await;
-        let absent = matches!(ingested, Ingested::Reject(RejectReason::Missing));
-        if !(mac && absent && Instant::now() < until) {
-            return Some(ingested);
-        }
-        tokio::select! {
-            biased;
-            () = cancel_asked(cancel) => return None,
-            () = sleep(inner.cfg.poll) => {}
-        }
-    }
-}
-
-/// The frontend's read of the pack `key` of `run` of `action`.
-async fn ingest(inner: &Inner, run: RunId, action: &ActionKey, key: &PackKey) -> Ingested {
-    let cfg = &inner.cfg;
-    let limits = UntrustedLimits {
-        max_pack_bytes: cfg.max_pack_bytes,
-        max_blob_bytes: cfg.max_blob_bytes,
-        max_object_entries: cfg.max_object_entries,
-        max_object_manifest_bytes: cfg.max_object_manifest_bytes,
-        object_bytes_per_entry: cfg.object_bytes_per_entry,
-    };
-    let digest = reapi_digest(&action.action);
-    inner.deps.ingest.ingest(run, key, &digest, &limits).await
 }
 
 /// The output of `job`, which did not end well: the tails of its `result` if they hold any,

@@ -8,16 +8,14 @@
 //! | `exec/op/<operation>` | [`OpRow`], with the tree list its attempt's job reads when there is one | before each attempt's submit; deleted when the operation finishes |
 //! | `exec/act/<hash>-<size>/<instance, hex>` | the open operation of the action, version 1 and 8 bytes big-endian | with the first attempt's `exec/op/` row, in its transaction; deleted with it |
 //! | `exec/watch/<operation>/<instance, hex>` | empty | by a process a caller of which waits on the operation another process runs, every quarter of `--executor-live-secs`, with that time to live |
-//! | `exec/cancel/<operation>` | the job the operation's process cancels, version 1 and the job id | by the process that runs the operation, just before it cancels the job for the operation's callers, for at least [`DONE_FLOOR`] |
 //! | `done/<operation>` | `Finished::to_row` | when the operation finishes, for at least [`DONE_FLOOR`] |
 //! | `doneof/<operation>` | the action and instance (version 1, size, hash, instance) | beside `done/` |
 //!
 //! `meta/next_op`, `done/` and `doneof/` keep the format of earlier releases, so a frontend of
 //! the release before and one of this release over one store never give one id twice and each
 //! answers by name an operation the other finished. The `exec/live/`, `exec/op/`,
-//! `exec/act/`, `exec/watch/` and `exec/cancel/` families are new: no scan of an earlier release
-//! reads a prefix of them (B8: it loses nothing by not knowing them, they are this executor's own
-//! bookkeeping).
+//! `exec/act/` and `exec/watch/` families are new: no scan of an earlier release reads a prefix
+//! of them (B8: it loses nothing by not knowing them, they are this executor's own bookkeeping).
 //!
 //! **Callers on another frontend.** A process cancels an operation it runs once no caller has
 //! waited on it for `--executor-no-caller-grace-secs` ([`crate::executor::callers`]). A caller
@@ -47,18 +45,6 @@
 //! transaction that checks the liveness row is still absent and puts the operation row at the
 //! version read, so one claimer wins. A gone owner that comes back finds its next write refused
 //! and leaves the operation to the claimer ([`RowsError::Conflict`]).
-//!
-//! **A cancel kbf made.** A process cancels the job of an operation it runs for the operation's
-//! callers (a CancelOperation, or no caller left for the grace) only after it has written the
-//! operation's `exec/cancel/` row, in one transaction that checks its `exec/op/` row is still at
-//! the version it read as the owner ([`Rows::mark_cancelled`]). A process that took the operation
-//! up first makes that check fail, and the job is left to it. A process that takes the operation
-//! up later and reads the job ended cancelled finds the row naming that job, and answers the
-//! operation CANCELLED instead of running it again as the farm's failure
-//! ([`Rows::cancelled_by_kbf`]). A job cancelled with no such row (by an operator, at the job
-//! service) is the farm's, as before. A release before this one writes no `exec/cancel/` row and
-//! reads none: a job it cancelled, or one this release cancelled and it takes up, runs again as
-//! the farm's failure, as before (B8: it loses only the CANCELLED answer).
 //!
 //! # Format
 //!
@@ -813,15 +799,9 @@ impl Rows {
     }
 }
 
-#[path = "rows_cancel.rs"]
-mod cancel;
-
 #[cfg(test)]
 #[path = "rows_act_tests.rs"]
 mod act_tests;
-#[cfg(test)]
-#[path = "rows_cancel_tests.rs"]
-mod cancel_tests;
 #[cfg(test)]
 #[path = "rows_tests.rs"]
 mod tests;
