@@ -63,7 +63,7 @@ impl Rows {
             }
             return Ok(());
         };
-        if !decode(&key, &found.value)?.is_some_and(|row| row.owner == self.instance) {
+        if decode(&key, &found.value)?.is_none_or(|row| row.owner != self.instance) {
             return Err(RowsError::Conflict { key });
         }
         let mut value = vec![CANCEL_VERSION];
