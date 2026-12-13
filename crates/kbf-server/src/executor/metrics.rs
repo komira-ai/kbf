@@ -1,6 +1,7 @@
 //! What the executor counts, for `GET /metrics`: how the runs ended, what the ingest made of
 //! the packs, and what it asked of the job service: the jobs submitted, those submitted again
-//! after an answer was lost, the operations run again as a new attempt, the jobs cancelled for
+//! after an answer was lost, the operations run again as a new attempt, the Mac packs still
+//! absent a while after their job ended well, the jobs cancelled for
 //! their callers, the operations cancelled because no caller was left on them and those with
 //! none now, the operations taken up from the state store, and the jobs seen on a host that
 //! missed its grace; how long the phases of a run ([`crate::executor::phases`]) and the
@@ -153,6 +154,8 @@ pub struct Metrics {
     jobs_resubmitted: AtomicU64,
     attempts: AtomicU64,
     jobs_cancelled: AtomicU64,
+    /// Mac jobs that ended well whose pack the store did not have a while after.
+    mac_packs_late: AtomicU64,
     cancelled_no_caller: AtomicU64,
     /// Open operations whose grace with no caller is running: a gauge.
     no_caller: AtomicU64,
@@ -225,6 +228,12 @@ impl Metrics {
     /// infrastructure reason of its own.
     pub(crate) fn attempt_resubmitted(&self) {
         self.attempts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A Mac job ended well, and its tier store still had no pack under its key
+    /// [`PACK_LATE`](crate::executor::mac::PACK_LATE) after: once a job.
+    pub(crate) fn mac_pack_late(&self) {
+        self.mac_packs_late.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The job service answered a cancel of a job, asked for by its operation's callers.
@@ -332,6 +341,11 @@ impl Metrics {
                 "kbf_executor_jobs_cancelled_total",
                 "Cancels of jobs, asked for by their operation's callers or for no caller left on it, the job service answered",
                 &self.jobs_cancelled,
+            ),
+            (
+                "kbf_executor_mac_packs_late_total",
+                "Mac jobs that ended well whose pack the tier store still did not have 60 s after, once a job; the frontend reads it again until its wait ends",
+                &self.mac_packs_late,
             ),
             (
                 "kbf_executor_operations_cancelled_no_caller_total",

@@ -111,6 +111,11 @@ fn each_plain_counter_renders_under_its_name_and_counts() {
             4,
         ),
         (
+            "kbf_executor_mac_packs_late_total",
+            &Metrics::mac_pack_late,
+            8,
+        ),
+        (
             "kbf_executor_operations_reattached_total",
             &Metrics::reattached,
             5,
