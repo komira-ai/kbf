@@ -175,7 +175,8 @@ impl Ops {
     }
 
     /// Cancels the open `operation` if no caller is on it and no caller has cancelled it: the
-    /// same cancel as [`Ops::cancel`], which its task answers CANCELLED.
+    /// same cancel as [`Ops::cancel`], which its task answers CANCELLED, or, when the state store
+    /// says another process runs the operation now, ends by following that process's answer.
     pub(crate) fn cancel_unwatched(&self, operation: OperationId) -> Unwatched {
         let Some(open) = self.open.get(&operation) else {
             return Unwatched::Gone;

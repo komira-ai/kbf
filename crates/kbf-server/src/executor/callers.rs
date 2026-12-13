@@ -22,6 +22,16 @@
 //! line. An operation taken up from a gone process starts with no caller: its grace starts when
 //! it is taken up.
 //!
+//! Over a state store a grace that runs out first reads who runs the operation now
+//! ([`Rows::runs_here`](super::rows::Rows::runs_here)). Another frontend may have taken it up
+//! (this process's liveness row expired while the store was slow, say). Then its job is that
+//! frontend's: the operation's task here sends no cancel to the job service and follows that
+//! frontend's answer, which is not counted as a cancel. A store that cannot be read cancels
+//! nothing now, as for the rows of callers: the grace starts again. The task checks again when
+//! it writes the record of its cancel
+//! ([`Rows::mark_cancelled`](super::rows::Rows::mark_cancelled)), in the same transaction, so a
+//! take-up after the first read is seen too.
+//!
 //! What a grace does not touch: a job that ended before the grace ran out is read and its
 //! result written to the action cache when the action may be cached, as for any job, whether a
 //! caller is there to take the answer or not: while its pack is read (a Mac's waits for the
@@ -116,11 +126,24 @@ async fn alone_for(
         if Instant::now() < since + grace {
             continue;
         }
+        let Some(here) = runs_here(inner, operation).await else {
+            since = Instant::now();
+            continue;
+        };
         return match inner.ops().cancel_unwatched(operation) {
             // Watched again, or its job ended and its pack is being read: a new grace starts
             // once the read is over or the caller leaves, if the operation is still open.
             Unwatched::Watched | Unwatched::Reading => Grace::Joined,
             Unwatched::Gone => Grace::Over,
+            Unwatched::Cancelled if !here => {
+                tracing::info!(
+                    %operation,
+                    instance = %key.instance,
+                    action = %key.action,
+                    "the grace of an operation ran out, and another frontend runs it now: its job is left to that frontend, and this one follows its answer"
+                );
+                Grace::Over
+            }
             Unwatched::Cancelled => {
                 inner.deps.metrics.cancelled_no_caller();
                 tracing::info!(
@@ -147,6 +170,23 @@ async fn watched_elsewhere(inner: &Arc<Inner>, operation: OperationId) -> bool {
         }
         // No state store, no other frontend; with one, the read's task broke.
         None => inner.rows.is_some(),
+    }
+}
+
+/// Whether this process still runs `operation`, as the state store has it
+/// ([`Rows::runs_here`](super::rows::Rows::runs_here)): read before the grace's cancel, so a
+/// process another frontend took the operation from does not cancel that frontend's job. With
+/// no state store, yes; a store that cannot be read says nothing (`None`): an operation is not
+/// cancelled on what is not known.
+async fn runs_here(inner: &Arc<Inner>, operation: OperationId) -> Option<bool> {
+    match on_rows(inner, move |rows| rows.runs_here(operation)).await {
+        Some(Ok(here)) => Some(here),
+        Some(Err(error)) => {
+            tracing::warn!(%operation, %error, "who runs an operation could not be read: it is not cancelled now");
+            None
+        }
+        // No state store, no other frontend; with one, the read's task broke.
+        None => inner.rows.is_none().then_some(true),
     }
 }
 
@@ -190,6 +230,9 @@ pub(crate) async fn follow_watched(
     }
 }
 
+#[cfg(test)]
+#[path = "callers_owner_tests.rs"]
+mod owner_tests;
 #[cfg(test)]
 #[path = "callers_tests.rs"]
 mod tests;

@@ -10,7 +10,9 @@ use kbf_proto::google::rpc::ErrorInfo;
 use prost::Message;
 use tonic::Code;
 
-use super::{OUT_OF_MEMORY_REASON, RESUBMITS, Settled, Verdict, forgotten, judge, refused};
+use super::{
+    OUT_OF_MEMORY_REASON, RESUBMITS, Settled, Verdict, forgotten, judge, judge_after, refused,
+};
 use crate::executor::LostObject;
 
 /// What a test's log holds, as text.
@@ -123,6 +125,8 @@ enum Case {
     Refused(Error),
     /// A job the service forgot.
     Forgotten,
+    /// A job that ended, with its result, that the state store records a frontend cancelled.
+    CancelledByKbf(Box<(Job, JobResult)>),
 }
 
 /// One case for each row of the table at the top of `outcome.rs`, by the row's first column.
@@ -228,8 +232,12 @@ fn cases() -> Vec<(&'static str, Case)> {
             ),
         ),
         (
-            "cancelled by anyone else",
+            "cancelled, with no record in the state store of a frontend's cancel (an operator's, at the job service)",
             judged(ended(JobState::Cancelled), none.clone()),
+        ),
+        (
+            "cancelled, the state store's `exec/cancel/` row naming the job (a frontend cancelled it for the operation's callers, and another took the operation up: [`judge_after`])",
+            Case::CancelledByKbf(Box::new((ended(JobState::Cancelled), none.clone()))),
         ),
         ("lost", judged(ended(JobState::Lost), none.clone())),
         ("not found after it was seen", Forgotten),
@@ -384,6 +392,7 @@ fn answer(case: &Case) -> Verdict {
     match case {
         Case::Judged(judged) => judge(&judged.0, &judged.1),
         Case::Forgotten => Verdict::Settled(forgotten()),
+        Case::CancelledByKbf(judged) => judge_after(&judged.0, &judged.1, true),
         Case::Refused(error) => Verdict::Settled(refused(error).expect("a refusal that decides")),
     }
 }
@@ -392,6 +401,7 @@ fn answer(case: &Case) -> Verdict {
 fn class_of(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Ingest => "ingest",
+        Verdict::Cancelled => "cancelled",
         Verdict::ListRefused => "list-refused",
         Verdict::Refused(_) => "refused",
         Verdict::Settled(settled) | Verdict::StoreLost { settled, .. } => match settled {
