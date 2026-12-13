@@ -38,7 +38,10 @@
 //! frontend's half of a job's start, per job, for joining with the host's own line for the same job id.
 //!
 //! A cancel asked for by a caller cancels the job (or, before the submit, stops the run) and
-//! answers the callers `CANCELLED`.
+//! answers the callers `CANCELLED`. Over a state store the cancel of a job is recorded first, and
+//! a job another frontend took up is left to it, the operation following that frontend's answer
+//! ([`cancel_job`]); a job taken up that ended cancelled with that record is answered `CANCELLED`
+//! ([`judged`]).
 //!
 //! An operation taken up from the state store ([`Start::Attached`]) begins where its row says:
 //! its job is read back as if this process had submitted it, and finished from its put
@@ -73,8 +76,7 @@ use super::class::RunClass;
 use super::follow::Follow;
 use super::metrics::{IngestEnd, RunEnd};
 use super::outcome::{
-    FailedInput, InputFailure, LIST_REFUSALS, RESUBMITS, Settled, Verdict, forgotten, judge,
-    refused,
+    FailedInput, InputFailure, LIST_REFUSALS, RESUBMITS, Settled, Verdict, forgotten, refused,
 };
 use super::output::{Output, Tail};
 use super::pace::Pace;
@@ -98,7 +100,7 @@ use self::pack::ingest_ended;
 
 #[path = "run_withdraw.rs"]
 mod withdraw;
-use self::withdraw::withdraw;
+use self::withdraw::{cancel_job, judged, withdraw};
 
 /// An operation, as its task holds it.
 pub(crate) struct Op {
@@ -529,11 +531,8 @@ async fn fresh(
     }
     let answer = tokio::select! {
         biased;
-        () = cancel_asked(cancel) => {
-            // The submit may have been taken with its answer lost.
-            withdraw(inner, op.class, &job).await;
-            return Ended::Cancelled;
-        }
+        // The submit may have been taken with its answer lost.
+        () = cancel_asked(cancel) => return cancel_job(inner, op, &job).await,
         answer = submit_job(inner, op.class, &prepared.spec, form) => answer,
     };
     if let Err(settled) = answer {
@@ -668,10 +667,7 @@ async fn watch_job(
     let (read, result) = loop {
         let read = tokio::select! {
             biased;
-            () = cancel_asked(cancel) => {
-                withdraw(inner, op.class, job).await;
-                return Ended::Cancelled;
-            }
+            () = cancel_asked(cancel) => return cancel_job(inner, op, job).await,
             read = follow.read(wait, submitted.woken.as_ref()) => read,
         };
         wait = Some(inner.cfg.poll);
@@ -733,7 +729,8 @@ async fn watch_job(
         }
     };
     timeline.stamp(Mark::Ended, Instant::now(), metrics);
-    match judge(&read, &result) {
+    match judged(inner, op.id, job, &read, &result).await {
+        Verdict::Cancelled => Ended::Cancelled,
         Verdict::Settled(settled) => {
             let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Again(settled, Some(output))
