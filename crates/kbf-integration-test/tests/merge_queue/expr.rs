@@ -1,5 +1,6 @@
 //! GitHub Actions expressions, the part of them the workflows here write in a concurrency group,
-//! a `cancel-in-progress` and a job's `if:`, evaluated for one merge queue run ([`Run`]).
+//! a `cancel-in-progress` and a job's `if:`, evaluated for one modelled run ([`Run`]): a merge
+//! queue run, a pull request run or a push to main ([`Event`]).
 //!
 //! The grammar read: string literals (`'...'`, `''` for a quote), numbers, `true`, `false`,
 //! `null`, context paths (`github.ref`), `!`, `==`, `!=`, `&&`, `||`, parentheses, and the
@@ -60,15 +61,48 @@ fn equal(a: &Val, b: &Val) -> bool {
     }
 }
 
-/// One merge queue run: the contexts it holds. Its event is `merge_group`; a run that no job
-/// before has failed or been cancelled.
+/// The event of a modelled run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// `merge_group`: a merge queue entry's run.
+    MergeGroup,
+    /// `pull_request`: a pull request's run, whose pull request this model does not hold.
+    PullRequest,
+    /// `push`: a push to main, as the workflow itself or as a workflow it calls sees it.
+    Push,
+}
+
+impl Event {
+    /// The event's name, as `github.event_name` reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Event::MergeGroup => "merge_group",
+            Event::PullRequest => "pull_request",
+            Event::Push => "push",
+        }
+    }
+
+    /// The run, as a message names it.
+    pub fn run(self) -> &'static str {
+        match self {
+            Event::MergeGroup => "a merge queue run",
+            Event::PullRequest => "a pull request run",
+            Event::Push => "a push to main",
+        }
+    }
+}
+
+/// One modelled run: the contexts it holds. A run that no job before has failed or been
+/// cancelled, and whose `inputs` are unset (no call, or a call that passes none).
 #[derive(Debug, Clone, Copy)]
 pub struct Run<'a> {
-    /// `github.ref`: the queue entry's own branch.
+    /// `github.event_name`.
+    pub event: Event,
+    /// `github.ref`: a queue entry's own branch, a pull request's merge ref, or main.
     pub git_ref: &'a str,
     /// `github.run_id`.
     pub run_id: &'a str,
-    /// `github.sha`: the head of the entry's merge group.
+    /// `github.sha`: the head of the entry's merge group, of the pull request's merge, or of main.
     pub sha: &'a str,
 }
 
@@ -77,19 +111,20 @@ impl Run<'_> {
     fn context(&self, path: &str) -> Result<Val, String> {
         let lower = path.to_ascii_lowercase();
         let s = |v: &str| Ok(Val::Str(v.to_owned()));
+        let pull_request = self.event == Event::PullRequest;
         match lower.as_str() {
-            "github.event_name" => s("merge_group"),
+            "github.event_name" => s(self.event.name()),
             "github.ref" => s(self.git_ref),
             "github.run_id" => s(self.run_id),
             "github.sha" => s(self.sha),
-            // Set for a pull request alone.
-            "github.base_ref" | "github.head_ref" => s(""),
-            // A merge_group run is no pull request, and is not called: neither context is set.
-            p if p.starts_with("github.event.pull_request.") || p.starts_with("inputs.") => {
-                Ok(Val::Null)
-            }
+            // Set for a pull request alone, whose branches the model does not hold.
+            "github.base_ref" | "github.head_ref" if !pull_request => s(""),
+            // Another run is no pull request: the context is not set.
+            p if p.starts_with("github.event.pull_request.") && !pull_request => Ok(Val::Null),
+            p if p.starts_with("inputs.") => Ok(Val::Null),
             _ => Err(format!(
-                "`{path}`, which this lint does not model for a merge queue run"
+                "`{path}`, which this lint does not model for {}",
+                self.event.run()
             )),
         }
     }

@@ -1,14 +1,15 @@
 # The pull-request gate: the required checks `lint` and `test`; `test` is the coverage gate, and the
 # tests it measures run beside it in the matrix job `test-shard`. `task-macos` runs after the merge
-# and in the merge queue; every pull request runs the macOS tests in macos-pr.yml. GitHub-hosted
+# alone (the pipeline's call on a push to main), never on a pull request or in the merge queue: no
+# pull request or queue entry runs a macOS job (crates/kbf-integration-test/tests/macos_pr). GitHub-hosted
 # runners only; the repository lints in crates/kbf-integration-test/tests/repo_lints.rs hold every
 # workflow to that, to commit-SHA pinned actions from the set the repository's Actions policy
 # allows (actions/* and tailscale/github-action), and to a top-level `permissions: {}`.
 #
-# A pull request runs this, and macos-pr.yml (the macOS tests, and the pinned gh against a real
-# attestation). The rest of the suite (the slow tests, the Arm run, the
-# jobs that need a service, root or a Mac, the packages and the beta smoke) runs on a
-# push to main, in beta.yml. On a push to main this workflow is the first stage of the one
+# A pull request and a merge queue entry run this, `task-macos` excepted. The rest of the suite
+# (the slow tests, the Arm run, the jobs that need a service, root or a Mac, the packages and the
+# beta smoke) runs on a push to main, in beta.yml, and macos-farm.yml runs the Mac tests that
+# need a farm Mac. On a push to main this workflow is the first stage of the one
 # pipeline (pipeline.yml calls it, `workflow_call`), so the merged result meets the same gate
 # and the Cargo cache below is saved. It no longer has a push trigger of its own: a push to
 # main runs it once, in the pipeline.
@@ -141,8 +142,9 @@ jobs:
       # program without `cc`, so it takes Zig for clang); without them (CRATE_CC_NO_DEFAULTS) Zig
       # gets its own `-target` and each build script's flags.
       # The crates a Mac job tests whole: every test target, and the libraries' unit tests
-      # (macos-pr.yml's `macos-test` tests these on every pull request; the repository lint
-      # `macos_pr` requires each crate it tests whole to be here).
+      # (beta.yml's `native-macos` and a farm Mac, macos-farm.yml, test these after the merge; no
+      # pull request runs a Mac, so this is a pull request's check of them; the repository lint
+      # `macos_pr` requires each crate an after-merge Mac job tests whole to be here).
       - name: Check for aarch64-apple-darwin the tests of the crates the Mac jobs test whole
         if: ${{ !cancelled() }}
         env:
@@ -621,10 +623,10 @@ jobs:
   # The task runner's tests on a hosted Mac, without its test-only feature: they run the Command
   # under the macOS confine for real (a denied Command's connect is refused, a credential file is
   # unreadable, an allowed Command runs). Tests only: no binary of it is built for release here.
-  # After the merge (the pipeline's call) and in the merge queue only: a pull request runs the
-  # same tests in macos-pr.yml's `macos-test`, so it does not run them twice.
+  # After the merge alone: in the pipeline's call `github.event_name` is the caller's `push`, and
+  # neither a pull request nor a merge queue entry runs it.
   task-macos:
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name == 'push' }}
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:

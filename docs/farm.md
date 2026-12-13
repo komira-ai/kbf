@@ -1,7 +1,7 @@
 # The farm lane: the workspace with Buck2 on the build farm, as a shadow
 
 Cargo is kbf's build, and that does not change. CI's gate (`ci.yml`, the required checks `lint` and
-`test`), the coverage floors, `macos-pr.yml` and every release (`artifacts.yml`, the seed build the
+`test`), the coverage floors, the macOS jobs and every release (`artifacts.yml`, the seed build the
 seed lint holds to plain cargo on GitHub-hosted runners) use cargo alone.
 
 The farm lane builds the same workspace a second way, as a shadow: with Buck2, through
@@ -137,8 +137,8 @@ Some checks only `ci.yml` makes, for every member:
 
 - Coverage: the floors of `coverage-floors` are cargo-llvm-cov's, measured on the fast tests.
 - Doctests: buildrules does not run them.
-- The macOS tests (`macos-pr.yml`), the Arm run, and the jobs that need root, systemd, Docker or a
-  service other than Postgres (`beta.yml`).
+- The macOS tests (`ci.yml`'s `task-macos` and `beta.yml`'s `native-macos`, after the merge), the
+  Arm run, and the jobs that need root, systemd, Docker or a service other than Postgres (`beta.yml`).
 
 ## The release gate: the black-box suites on the farm
 

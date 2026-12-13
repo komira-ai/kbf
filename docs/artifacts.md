@@ -12,21 +12,22 @@ SHA-256 check are **planned** and not built yet
 (`.github/workflows/artifacts.yml`'s `verify` job runs the checks).
 Sections below that describe them say so.
 
-A pull request builds none of this unless it carries the label `needs-artifacts`; adding
-the label to an open pull request starts the build. Pushes and the merge queue always
-build.
+A pull request builds none of this unless it carries the label `needs-artifacts`, and then
+the Linux files alone; adding the label to an open pull request starts the build. The merge
+queue always builds the Linux files. The macOS files (the `darwin-arm64` job and the
+`sums-darwin-arm64` and `sums` jobs that need it) are built on a push to `main` alone.
 
 ## Pull request labels
 
 A pull request runs `ci.yml` (the checks `lint` and `test`, which gates the coverage of the fast set
-run in the `test-shard` matrix beside it) and `macos-pr.yml`, whose `macos-test` and `macos-device` run, on a
-hosted `macos-15`, the macOS crates' tests and every step of `beta.yml`'s `native-macos`. The full suite, the after-merge macOS jobs and the
-packages run on a push to `main` (`beta.yml`, called by `suites.yml` beside the pipeline). One label opts a pull request in to more, to spare the small
-macOS runner pool. Adding it to an open pull request starts a run.
+run in the `test-shard` matrix beside it); no pull request and no merge queue entry runs a macOS
+job. The full suite, the macOS jobs and the packages run on a push to `main` (`beta.yml`, called by
+`suites.yml` beside the pipeline; `ci.yml`'s `task-macos` and `artifacts.yml`'s darwin build, called by the
+pipeline; `macos-farm.yml`). One label opts a pull request in to more. Adding it to an open pull request starts a run.
 
 | Label | Effect |
 |---|---|
-| `needs-artifacts` | `artifacts.yml` builds, packages and sums the files for the pull request (without the label a pull request builds nothing; nothing is attested from a pull request, and the push to `main` builds and attests every file) |
+| `needs-artifacts` | `artifacts.yml` builds, packages and sums the Linux files for the pull request (without the label a pull request builds nothing, and with it no macOS file; nothing is attested from a pull request, and the push to `main` builds and attests every file) |
 
 `artifacts.yml` runs on the `labeled` event so that the label starts something. Any label
 added to a pull request therefore starts a whole `artifacts` run, which replaces the pull
@@ -89,7 +90,7 @@ interpreter and no needed library. The task image
 carries the same file. It writes its pack with `kbf-task-pack` (`crates/kbf-task-pack`), the task pack types
 the frontend ingests with, a crate of pure Rust that does not link the pack index or the object store client.
 
-A Mac gets `kbf-task` only as [the bundle below](#the-macos-kbf-task-bundle); there is no bare `kbf-task` tarball, binary asset or image for a Mac. `kbf-task` has a macOS confine, for a Command run outside a job (a Mac job's Command is started directly: the agent's sandbox is its sandbox): it runs the Command alone under `/usr/bin/sandbox-exec`, with a profile (`crates/kbf-seatbelt`) that denies every network operation but to loopback and Unix sockets for a Command denied the network, and denies, for any Command, reading, writing, renaming and linking each file the profile is given as holding a credential (a task has none of its own after the presigned mode was removed), and renaming the directories above it. It does not limit other writes, nor `mach-lookup` of helper daemons, does not stop DNS (any Unix socket is allowed, and the system resolver is reached through one), and a connect to the node's own non-loopback address was allowed under the denial on the macOS runner. A system that is neither Linux nor macOS has no confine, and `kbf-task` refuses a Command denied the network there (exit 15). The `task-macos` job of `ci.yml` runs `cargo test -p kbf-task` on a hosted Mac, without the test-only feature, after the merge; a pull request runs the same tests in `macos-pr.yml`'s `macos-test`. A repository lint (`crates/kbf-integration-test/tests/no_darwin_task.rs`) allows exactly the bundle and refuses: a bare `kbf-task` asset, package line or image for a Mac (any name but `kbf-task-bundle-<commit>-darwin-arm64`), a `cargo build`, `b` or `install` for a Mac target that would produce `kbf-task`, a Mac runner job that names it other than in a `cargo test`, `check` or `clippy` line, or builds the whole workspace without `--exclude kbf-task`, in any job but the bundle job (`darwin-arm64` of `artifacts.yml`), the bundle made (`cargo xtask package-task-bundle`) by any other job, and any workflow that names the test-only feature `unconfined-for-tests`; a `cargo check`, `clippy` or `test` of it for a Mac target, which ships nothing, is allowed. The backstop is the pin of the release set (the asset table here and the workflow must agree: `crates/kbf-integration-test/tests/release_artifacts`); the lint's text match of workflow jobs is a tripwire.
+A Mac gets `kbf-task` only as [the bundle below](#the-macos-kbf-task-bundle); there is no bare `kbf-task` tarball, binary asset or image for a Mac. `kbf-task` has a macOS confine, for a Command run outside a job (a Mac job's Command is started directly: the agent's sandbox is its sandbox): it runs the Command alone under `/usr/bin/sandbox-exec`, with a profile (`crates/kbf-seatbelt`) that denies every network operation but to loopback and Unix sockets for a Command denied the network, and denies, for any Command, reading, writing, renaming and linking each file the profile is given as holding a credential (a task has none of its own after the presigned mode was removed), and renaming the directories above it. It does not limit other writes, nor `mach-lookup` of helper daemons, does not stop DNS (any Unix socket is allowed, and the system resolver is reached through one), and a connect to the node's own non-loopback address was allowed under the denial on the macOS runner. A system that is neither Linux nor macOS has no confine, and `kbf-task` refuses a Command denied the network there (exit 15). The `task-macos` job of `ci.yml` runs `cargo test -p kbf-task` on a hosted Mac, without the test-only feature, after the merge (on a push to `main`, never on a pull request or in the merge queue). A repository lint (`crates/kbf-integration-test/tests/no_darwin_task.rs`) allows exactly the bundle and refuses: a bare `kbf-task` asset, package line or image for a Mac (any name but `kbf-task-bundle-<commit>-darwin-arm64`), a `cargo build`, `b` or `install` for a Mac target that would produce `kbf-task`, a Mac runner job that names it other than in a `cargo test`, `check` or `clippy` line, or builds the whole workspace without `--exclude kbf-task`, in any job but the bundle job (`darwin-arm64` of `artifacts.yml`), the bundle made (`cargo xtask package-task-bundle`) by any other job, and any workflow that names the test-only feature `unconfined-for-tests`; a `cargo check`, `clippy` or `test` of it for a Mac target, which ships nothing, is allowed. The backstop is the pin of the release set (the asset table here and the workflow must agree: `crates/kbf-integration-test/tests/release_artifacts`); the lint's text match of workflow jobs is a tripwire.
 
 `tierstore` (the hot and cold S3 object store proxy) is no longer built or released by this repository: its source, its
 Linux tarballs and its packaging (the example unit and the flags to fill in) are in
@@ -285,7 +286,7 @@ renamed.
 
 | Event | What happens |
 |---|---|
-| Pull request, merge queue | A build check: every asset is built, signed, packaged and summed, and `SHA256SUMS` is checked. Nothing is attested, so nothing is published. |
+| Pull request, merge queue | A build check of the Linux files: each Linux asset is built, packaged and summed, and the Linux `SHA256SUMS` is checked. The macOS files and the commit's one `SHA256SUMS` are not built. Nothing is attested, so nothing is published. |
 | Push to `main` | The same, as the second stage of the one pipeline (`pipeline.yml`: `ci` and `artifacts` (the builds and sums, `stage: build`) together, `artifacts-sign` (the attest and verify jobs, `stage: sign`) after `ci` and `artifacts`, `smoke` on these files after `artifacts` and beside `artifacts-sign`, then the release; `artifacts.yml` is called twice by it, and reads the push as its own event; the attest jobs are in that file because it is the signer identity the installers verify), then, per platform group (Linux: `sums-linux`, `attest-linux`, `verify-linux`; macOS: `sums-darwin-arm64`, `attest-darwin-arm64`, `verify-darwin-arm64`, so the Linux files are attested as soon as the Linux builds finish, however long the macOS runners queue), the `attest-*` job signs build provenance for every file in `SHA256SUMS` (`actions/attest-build-provenance`), an SBOM attestation for every tarball and for the task image (`actions/attest-sbom`) and a build provenance attestation of each tarball alone, whose bundle it saves (artifact `bundles-linux` or `bundles-darwin-arm64`), and nothing else. The `verify-*` job of the group then assembles the group's `SHA256SUMS` (artifact `sha256sums-linux` or `sha256sums-darwin-arm64`, listing only that group's files, each with the same subject as in the commit's one `SHA256SUMS`) again from the files, refuses it unless it is byte for byte the published one, checks the files against it, and verifies every attestation with the command below (the files are checked in parallel, and a file refused there is checked once more, alone, after the others, the error then being what gh said), for the branch that was pushed (`--source-ref "$GITHUB_REF"`), and every tarball against its bundle, offline, for the commit (`--commit "$GITHUB_SHA"`). |
 
 An attestation names the ref it was signed on, and only `refs/heads/main` signs now.
@@ -955,11 +956,12 @@ WireGuard and the like): a seed job reaches no farm.
 ### The seed drill
 
 The drill shows that a release's files are built with the farm unreachable. Add the label
-`needs-artifacts` to a pull request: the three seed jobs build, package and check every file
-of the release on GitHub-hosted runners, and nothing is attested or published (a pull request
-runs neither). It passes when the three jobs are green, each platform's
+`needs-artifacts` to a pull request: the two Linux seed jobs build, package and check every
+Linux file of the release on GitHub-hosted runners, and nothing is attested or published (a pull
+request runs neither). It passes when the two jobs are green, each Linux platform's
 `kbf-<commit>-<platform>.version.json` names the commit built (on a pull request, its merge
-commit), and no line of the run's logs names a farm address or a private-network address.
+commit), and no line of the run's logs names a farm address or a private-network address. The
+darwin seed job runs on a push to `main` alone; its run there shows the same for the macOS files.
 Because the lint above keeps the repository's settings and every network route out of the
 seed jobs, a run in this repository shows what a run in a fork would. A fork runs no
 workflow until Actions is enabled in its Actions tab.
