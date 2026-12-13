@@ -1192,9 +1192,7 @@ copies the inputs out of the tree instead of running on it.
   `<mp>/put/cas/b/<build>/<nonce>/`, which stores it under `cas/b/<build>/<nonce>/pack`. The frontend minted that
   key and reads it with the Linux ingest. While the store has no object under the key, the frontend reads it again
   every poll, for up to 30 minutes (`PACK_WAIT`); a pack still absent then fails the run as the farm's, so a commit
-  that never arrives costs up to 30 minutes before the action runs again. A pack still absent 60 s after the job
-  ended (`PACK_LATE`) is written once at WARN, naming the run, key, job and host, and counted
-  (`kbf_executor_mac_packs_late_total`); the wait goes on.
+  that never arrives costs up to 30 minutes before the action runs again.
 - **The task** (`kbf-task --materialize-work=.kbf-tree`, `crates/kbf-task/src/materialize.rs`): reads `.kbf/action`
   and `.kbf/command` from the tree as a tree job does, makes `exec/.kbf-out` (mode 0700, one level; an existing
   directory or a link to one is used as it is), copies `kbf-work` into `exec/kbf-work` (`std::fs::copy`: an APFS

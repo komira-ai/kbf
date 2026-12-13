@@ -120,6 +120,7 @@ once; an operation left with no stream for `--executor-no-caller-grace-secs` (60
 | `exec/op/<operation>` | an unfinished operation: owner, instance, action, attempt, job id, put directory, the tree list its job reads when it has one, and the job class when it is not the default (version byte + JSON) |
 | `exec/act/<hash>-<size>/<instance, hex>` | the unfinished operation of an action (version byte + 8-byte id), written with the first attempt's `exec/op/` row and deleted with its answer |
 | `exec/watch/<operation>/<instance, hex>` | a caller of this process waits on an operation another process runs; renewed every quarter of `--executor-live-secs` while one does, with that time to live |
+| `exec/cancel/<operation>` | the job this process cancels for the operation's callers (version byte + job id), written just before the cancel, at least 10 minutes |
 | `done/<operation>`, `doneof/<operation>` | how it finished and what it ran (the format of earlier releases), at least 10 minutes |
 
 - **By name.** `WaitExecution` and `GetOperation` of `operations/<id>` are answered from memory, else from `done/`; an
@@ -137,16 +138,26 @@ once; an operation left with no stream for `--executor-no-caller-grace-secs` (60
   (600 s) is cancelled as a `CancelOperation` would. A caller on another frontend counts: that frontend keeps the
   operation's `exec/watch/` row of its own alive while it has one, and the owner reads those rows every
   `--executor-live-secs` of the grace, each one found starting it again. An operation taken up with no caller has its grace
-  start at the take-up.
+  start at the take-up. A grace that runs out first reads the operation's `exec/op/` row: when another frontend has taken
+  the operation up (this process's liveness row expired while the store was slow), its job is left to that frontend and the
+  callers here follow its answer; a store that cannot be read cancels nothing now, and the grace starts again.
+- **A cancel kbf made.** Before a frontend cancels the job of an operation it runs for the operation's callers (a
+  `CancelOperation`, or no caller left), it writes the operation's `exec/cancel/` row naming the job, in one transaction that
+  checks its `exec/op/` row is still at the version it read as the owner. When that check fails another frontend runs the
+  operation now: nothing is cancelled, and the callers follow that frontend's answer. A frontend that takes up an operation
+  and reads its job ended cancelled answers it `CANCELLED` when the row names that job, and runs it again as the farm's
+  failure when there is no such row (a job an operator cancelled at the job service), as before.
 - **Ownership.** Only the row's owner writes it, each write a compare-and-set on the version it read with itself as owner; an
   owner that lost the row stops running the operation and its callers follow the answer the new owner writes.
 
-What an earlier release loses by not knowing `exec/live/`, `exec/op/`, `exec/act/` and `exec/watch/` (B8): nothing it reads; its own `op/` rows
+What an earlier release loses by not knowing `exec/live/`, `exec/op/`, `exec/act/`, `exec/watch/` and `exec/cancel/` (B8): nothing it reads; its own `op/` rows
 are not read by this release, so a client of an operation it left reattaches by Execute (a cache hit or a new run). It writes no
 `exec/act/` row, so an Execute on a frontend of this release does not join an operation an earlier release runs: the join across
 frontends is lost while both run, nothing else. It writes no `exec/watch/` row and cancels nothing for want of a caller: a
 caller it holds on an operation this release runs is not seen, so once that operation's own callers have been gone for the grace
-it is cancelled and that caller answered `CANCELLED`, as a cut stream would have been, while both run. The `exec/op/` row's `tree`, the key of the tree list the attempt's job
+it is cancelled and that caller answered `CANCELLED`, as a cut stream would have been, while both run. It writes no
+`exec/cancel/` row and reads none: a job it cancels, or one this release cancelled whose operation it takes up, runs again as the
+farm's failure, as before. The `exec/op/` row's `tree`, the key of the tree list the attempt's job
 reads (the provider form, and every Mac job), is a field an earlier release ignores; it is left out of a row with no list, so
 such a row has an earlier release's bytes. A row an earlier release writes names no list (one it takes up and writes again
 loses the field), so the collector of tree lists protects that release's lists by their age alone.

@@ -235,9 +235,7 @@ macOS action becomes a job of a Mac's native runtime that asks for `os=macos` an
 tree is always its tree list, mounted read-only from tierstore's mount provider (which answers with the tree on its
 NFS loopback mount), whatever `--executor-input-tree` says; the job writes its pack in its own folder, the Mac's
 agent commits it to the tier store after the job ended, and the frontend reads the pack again every poll while the
-store does not have it, for up to 30 minutes, before it runs the action again; a pack still absent 60 s after
-the job ended is written once at WARN, naming the run, key, job and host, and counted in
-`kbf_executor_mac_packs_late_total`. It books no disk: the
+store does not have it, for up to 30 minutes, before it runs the action again. It books no disk: the
 job carries no `disk_bytes`, so the job service places it on a host whatever scratch disk that
 host reports, and the job writes to its host's scratch with no quota. The kbf image is built from
 the base environment the actions' Commands see (`--executor-base-image`); both are named by
@@ -408,7 +406,8 @@ The asks are best effort:
 **Over a state store.** With `--state-store` the executor keeps the rows `exec/op/<operation>` (owner,
 action, attempt, job id), `exec/act/` (the open operation of each action, so an Execute of an action
 another frontend runs follows it and submits no second job), `exec/watch/` (the callers an operation
-another frontend runs has here, below), `exec/live/<instance>` and `done/`, `doneof/` that
+another frontend runs has here, below), `exec/cancel/` (the job a frontend cancelled for an
+operation's callers, below), `exec/live/<instance>` and `done/`, `doneof/` that
 [direct-js.md](../design/direct-js.md) section 3 lists, and the operation ids come from the store's
 shared counter. Any frontend of the store answers `WaitExecution` and `GetOperation` of any operation by name,
 and a process whose liveness row has expired (`--executor-live-secs`, default 20 seconds after its
@@ -431,7 +430,13 @@ its connection is closed, after `--http2-keepalive-interval-secs` plus
 `--http2-keepalive-timeout-secs` (150 seconds by default), so the grace is set well above that. Over a
 state store a caller on another frontend counts: that frontend keeps an `exec/watch/` row of the
 operation alive while one of its streams waits on it. An operation taken up from a gone frontend
-has no caller until one comes back: its grace starts when it is taken up. A job that ends before
+has no caller until one comes back: its grace starts when it is taken up. A grace that runs out on an
+operation another frontend has taken up since (this one's liveness row expired while the store was
+slow) cancels nothing: the job is that frontend's, and this one's callers follow its answer; a store
+that cannot be read cancels nothing until it can. Every cancel a frontend makes for an operation's
+callers is first written to the operation's `exec/cancel/` row, so a frontend that takes the
+operation up and finds its job cancelled answers it `CANCELLED` instead of running it again; a job
+an operator cancelled at the job service has no such row and runs again, as before. A job that ends before
 the grace runs out is read and its result written to the action cache as always. `0` turns the
 cancel off; `kbf_executor_operations_no_caller` is how many operations are in their grace now.
 

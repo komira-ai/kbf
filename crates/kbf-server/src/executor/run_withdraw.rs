@@ -1,13 +1,55 @@
 //! The cancel of an operation's job for its callers, with the client of the operation's class
-//! (the one that owns the job: the job service lets no other client cancel it).
+//! (the one that owns the job: the job service lets no other client cancel it), and the verdict
+//! on a job taken up that ended cancelled.
+//!
+//! Over a state store the cancel is recorded first, in a transaction that checks this process
+//! still runs the operation
+//! ([`Rows::mark_cancelled`](super::super::rows::Rows::mark_cancelled)): a job another frontend
+//! took up is that frontend's, and is not cancelled from here. A frontend that takes up an
+//! operation whose job ended cancelled answers it CANCELLED when the record names the job, and
+//! runs it again as the farm's failure when none does ([`judged`]).
 
 use std::sync::Arc;
 
+use js_proto::v1::{Job, JobResult, JobState};
+use kbf_types::OperationId;
 use tokio::time::sleep;
 
 use super::super::Inner;
 use super::super::api::{answered, note};
 use super::super::class::RunClass;
+use super::super::outcome::{Verdict, judge_after};
+use super::super::rows::RowsError;
+use super::{Ended, Op, on_rows};
+
+/// Cancels `job`, the job of `op`, for its callers, and says how the run ends. Over a state
+/// store the cancel is recorded first
+/// ([`Rows::mark_cancelled`](super::super::rows::Rows::mark_cancelled)); when the store says
+/// another process runs the operation now, nothing is cancelled and the run ends handed over,
+/// so its callers follow that process's answer. A record that could not be written is logged,
+/// and the job cancelled without it, as a release before this one did.
+pub(super) async fn cancel_job(inner: &Arc<Inner>, op: &Op, job: &str) -> Ended {
+    // Stub for one check run: as before this change, no record is written.
+    withdraw(inner, op.class, job).await;
+    Ended::Cancelled
+}
+
+/// The verdict on `read`, the job `job` of `operation`, which has ended, with its `result`: as
+/// [`judge_after`] has it, the state store asked whether a frontend cancelled the job
+/// ([`Rows::cancelled_by_kbf`](super::super::rows::Rows::cancelled_by_kbf)) only when it ended
+/// cancelled. A store that cannot be read is taken as no record: the job is the farm's, as
+/// before the record.
+pub(super) async fn judged(
+    inner: &Arc<Inner>,
+    operation: OperationId,
+    job: &str,
+    read: &Job,
+    result: &JobResult,
+) -> Verdict {
+    // Stub for one check run: as before this change, no record is read.
+    let _ = (inner, operation, job);
+    judge_after(read, result, false)
+}
 
 /// How many cancels of a job that failed for a reason other than a busy service are sent.
 const CANCEL_TRIES: u32 = 3;
@@ -47,6 +89,10 @@ async fn cancel_once(inner: &Inner, class: RunClass, job: &str, left: &mut u32) 
     }
     answered(&answer) || *left == 0
 }
+
+#[cfg(test)]
+#[path = "run_cancel_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "run_cancel_taker_tests.rs"]

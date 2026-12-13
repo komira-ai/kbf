@@ -82,9 +82,7 @@
 //! has the object only after the job ended, a Mac job that ended well has its pack read again
 //! every poll while the store has no object under its key, for up to [`PACK_WAIT`] ([`is_mac`]);
 //! a pack still absent then fails the run as the farm's, and the action runs again. So a pack
-//! that never arrives (the agent's commit failed) costs up to 30 minutes before that; one still
-//! absent [`PACK_LATE`] after the job ended is written once at WARN and counted, while the wait
-//! goes on.
+//! that never arrives (the agent's commit failed) costs up to 30 minutes before that.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -116,11 +114,6 @@ pub const MAC_OUT_TARGET: &str = "/work/.kbf-out";
 /// pack: the agent commits it only after the job ended and its processes are swept, and a large
 /// pack takes a while to send.
 pub(super) const PACK_WAIT: Duration = Duration::from_secs(30 * 60);
-
-/// How long into [`PACK_WAIT`] a Mac job's pack still absent is written at WARN, once, and
-/// counted (`kbf_executor_mac_packs_late_total`): a small pack is stored within seconds of its
-/// job's end, so one absent this long is likely refused or never committed.
-pub(super) const PACK_LATE: Duration = Duration::from_secs(60);
 
 /// The least macOS a Mac of the pool runs when `--executor-mac-os-version` is left out.
 pub const DEFAULT_MAC_OS_VERSION: u32 = 26;

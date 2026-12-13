@@ -10,24 +10,8 @@ use kbf_job_client::fake::Machine;
 use tonic::Code;
 
 use super::*;
-use crate::executor::mac::{PACK_LATE, PACK_WAIT};
 use crate::executor::tests::{Caller, IMAGE, ONE_ATTEMPT_ASKED, Rig, Setup};
 use crate::executor::{ActionFacts, MacOptions, MacPool, RejectReason, System};
-use crate::test_log::capture;
-
-/// The text of the WARN line of a Mac pack still absent [`PACK_LATE`] after its job ended.
-const LATE_LINE: &str =
-    "the Mac job ended well, and its tier store still has no pack under its key";
-
-/// The counter of Mac packs still absent [`PACK_LATE`] after their job ended.
-const LATE_COUNTED: &str = "kbf_executor_mac_packs_late_total ";
-
-/// The lines of `text` holding [`LATE_LINE`].
-fn late_lines(text: &str) -> Vec<&str> {
-    text.lines()
-        .filter(|line| line.contains(LATE_LINE))
-        .collect()
-}
 
 /// The macOS `kbf-task` bundle of a release, by its manifest digest.
 const BUNDLE: &str =
@@ -126,79 +110,6 @@ async fn a_mac_jobs_pack_is_read_again_until_the_store_has_it() {
     assert_eq!(rig.fake.jobs().len(), 1);
 }
 
-/// Asserts that a Mac job whose pack is still absent [`PACK_LATE`] after the frontend saw it end
-/// is written at WARN once, naming the run, the key, the job and its host, and counted once: no
-/// line and no count at the read a poll before, one at the read [`PACK_LATE`] after, and no
-/// second over the reads of the next minutes; the wait goes on, and the caller is answered from
-/// the pack once the store has it, with no second job. Catches a wait of up to [`PACK_WAIT`]
-/// that says nothing until it gives up.
-#[tokio::test(start_paused = true)]
-async fn a_mac_pack_still_absent_a_minute_after_its_job_ended_is_warned_of_once() {
-    let rig = rig(true).await;
-    let log = capture();
-    absent_for(&rig, 100_000);
-    let caller = rig.submit(1);
-    ends_well(&rig, &caller, 0, "mac-1").await;
-    rig.until("the first read", || keys_read(&rig).len() == 1)
-        .await;
-    rig.advance(PACK_LATE - rig.cfg.poll).await;
-    assert_eq!(keys_read(&rig).len(), 2, "one read a poll before");
-    assert!(late_lines(&log.text()).is_empty(), "{}", log.text());
-    assert_eq!(rig.counted(LATE_COUNTED), 0);
-
-    rig.advance(rig.cfg.poll).await;
-    assert_eq!(keys_read(&rig).len(), 3, "one read at the bound");
-    let text = log.text();
-    let lines = late_lines(&text);
-    assert_eq!(lines.len(), 1, "{text}");
-    let key = &keys_read(&rig)[0];
-    let job = &rig.fake.jobs()[0].id;
-    for field in [
-        "WARN".to_owned(),
-        "run=".to_owned(),
-        format!("key={key}"),
-        format!("job={job}"),
-        "host=mac-1".to_owned(),
-        "waited_secs=60".to_owned(),
-    ] {
-        assert!(lines[0].contains(&field), "{field} in {}", lines[0]);
-    }
-    assert_eq!(rig.counted(LATE_COUNTED), 1);
-
-    for _ in 0..(4 * 60) {
-        rig.advance(Duration::from_secs(1)).await;
-    }
-    assert!(keys_read(&rig).len() >= 3 + 4 * 60, "read again every poll");
-    assert_eq!(late_lines(&log.text()).len(), 1, "{}", log.text());
-    assert_eq!(rig.counted(LATE_COUNTED), 1);
-
-    rig.ingest.script.lock().expect("script").clear();
-    let finished = rig.until_done(&caller).await;
-    assert!(matches!(finished, Finished::Ran(_)), "{finished:?}");
-    assert_eq!(rig.fake.jobs().len(), 1);
-    assert_eq!(rig.counted(LATE_COUNTED), 1);
-}
-
-/// Asserts that a Mac job whose pack the store has before [`PACK_LATE`] has passed is not warned
-/// of or counted, even after the bound: the caller is answered from the pack, and the minutes
-/// after it read nothing more. Catches a warning of a wait that had already ended well.
-#[tokio::test(start_paused = true)]
-async fn a_mac_pack_stored_within_a_minute_is_not_warned_of() {
-    let rig = rig(true).await;
-    let log = capture();
-    absent_for(&rig, 2);
-    let caller = rig.submit(1);
-    ends_well(&rig, &caller, 0, "mac-1").await;
-    let finished = rig.until_done(&caller).await;
-    assert!(matches!(finished, Finished::Ran(_)), "{finished:?}");
-    let reads = keys_read(&rig).len();
-    assert_eq!(reads, 3);
-    rig.advance(PACK_LATE * 2).await;
-    assert_eq!(keys_read(&rig).len(), reads, "no read after the pack");
-    assert!(late_lines(&log.text()).is_empty(), "{}", log.text());
-    assert_eq!(rig.counted(LATE_COUNTED), 0);
-}
-
 /// Asserts that a Mac job whose pack is still absent once [`PACK_WAIT`] has passed is the farm's
 /// failure: the action runs again as the next attempt, under a new key, and its caller is
 /// answered from that attempt. Catches a wait that never ends, holding the operation for a pack
@@ -250,12 +161,6 @@ async fn a_linux_jobs_absent_pack_is_read_once() {
     let keys = keys_read(&rig);
     assert_eq!(keys.len(), 2, "{keys:?}");
     assert_ne!(keys[0], keys[1]);
-    rig.advance(PACK_LATE * 2).await;
-    assert_eq!(
-        rig.counted(LATE_COUNTED),
-        0,
-        "a Linux pack is not waited on"
-    );
 }
 
 /// Asserts that a cancel while the frontend waits for a Mac job's pack answers the caller
