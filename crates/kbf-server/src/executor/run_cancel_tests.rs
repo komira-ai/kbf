@@ -15,7 +15,7 @@ use tonic::Code;
 use crate::executor::outcome::{Settled, Verdict, judge_after};
 use crate::executor::rows::{Look, OpRow, op_key};
 use crate::executor::task::RunId;
-use crate::executor::tests::{Caller, IMAGE, Rig, Setup, digest_of, locked, settle, until_now};
+use crate::executor::tests::{Caller, IMAGE, Rig, Setup, digest_of, locked};
 use crate::executor::{Running, job_id};
 
 /// The grace of these tests: shorter than a job's wall limit at the fake (six minutes).
@@ -86,27 +86,20 @@ async fn answered_or_run_again(rig: &Rig, operation: OperationId) {
 }
 
 /// Catches a cancel kbf made itself that the frontend taking the operation up runs again as the
-/// farm's failure: `p-main`'s grace runs out on its operation, whose job it records as
-/// cancelled and cancels; its answer's write fails, so the operation's row is left, as when a
-/// frontend stops between its cancel and its answer. `p-other` takes the operation up, reads
-/// the job ended cancelled, and answers the operation CANCELLED in the store; no job of a next
+/// farm's failure: a process recorded its cancel of its operation's job and cancelled it, then
+/// stopped before its answer, so the operation's row is left with the job ended cancelled. The
+/// frontend that takes the operation up answers it CANCELLED in the store, and no job of a next
 /// attempt is submitted.
 #[tokio::test(start_paused = true)]
 async fn a_job_kbf_cancelled_is_answered_cancelled_by_the_frontend_that_takes_it_up() {
     let rig = stored().await;
-    let caller = rig.submit(1);
-    let job = rig.submitted(&caller, 0).await;
-    rig.host_runs(&job);
-    let operation = caller.operation();
-    drop(caller);
-    settle().await;
-    let store = rig.store.as_ref().expect("a store");
-    rig.advance(GRACE - Duration::from_millis(1)).await;
-    // From here the first write is the record of the cancel, the second the answer.
-    store.fail_nth_write(2);
-    rig.advance(Duration::from_millis(1)).await;
-    until_now(|| rig.calls_of("CancelJob") == 1 && store.fail_write.load(Ordering::SeqCst) == 0)
-        .await;
+    let operation = OperationId(62);
+    let job = left_by_a_gone_process(&rig, 62);
+    let gone = rig.rows("gone");
+    gone.mark_cancelled(operation, &job, rig.cfg.finished_retention)
+        .expect("recorded");
+    let client = rig.fake.client().expect("a client");
+    client.cancel_job(&job).await.expect("cancelled");
     assert!(
         rig.fake.host_stopped(&job),
         "the host was not asked to stop the job"
@@ -114,19 +107,18 @@ async fn a_job_kbf_cancelled_is_answered_cancelled_by_the_frontend_that_takes_it
     assert_eq!(job_state(&rig, &job), JobState::Cancelled);
     let reader = rig.rows("reader");
     assert!(
-        matches!(reader.look(operation), Ok(Look::Open(row)) if row.owner == "p-main"),
+        matches!(reader.look(operation), Ok(Look::Open(row)) if row.owner == "gone"),
         "the operation's row is left"
     );
     assert_eq!(reader.cancelled_by_kbf(operation, &job), Ok(true));
 
-    let other = rig.executor("p-other");
-    let running = Running::spawn(&other);
+    let running = Running::spawn(&rig.exec);
     running.kept(1).await;
     assert_eq!(rig.counted("kbf_executor_operations_reattached_total "), 1);
     answered_or_run_again(&rig, operation).await;
     assert_eq!(
         rig.calls_of("SubmitJob"),
-        1,
+        0,
         "the cancelled job was run again as the farm's failure"
     );
     let Ok(Look::Done(_, finished)) = reader.look(operation) else {
