@@ -13,9 +13,9 @@ use kbf_types::OperationId;
 use tonic::Code;
 
 use crate::executor::outcome::{Settled, Verdict, judge_after};
-use crate::executor::rows::{Look, OpRow};
+use crate::executor::rows::{Look, OpRow, op_key};
 use crate::executor::task::RunId;
-use crate::executor::tests::{Caller, IMAGE, Rig, Setup, digest_of, settle, until_now};
+use crate::executor::tests::{Caller, IMAGE, Rig, Setup, digest_of, locked, settle, until_now};
 use crate::executor::{Running, job_id};
 
 /// The grace of these tests: shorter than a job's wall limit at the fake (six minutes).
@@ -107,6 +107,10 @@ async fn a_job_kbf_cancelled_is_answered_cancelled_by_the_frontend_that_takes_it
     rig.advance(Duration::from_millis(1)).await;
     until_now(|| rig.calls_of("CancelJob") == 1 && store.fail_write.load(Ordering::SeqCst) == 0)
         .await;
+    assert!(
+        rig.fake.host_stopped(&job),
+        "the host was not asked to stop the job"
+    );
     assert_eq!(job_state(&rig, &job), JobState::Cancelled);
     let reader = rig.rows("reader");
     assert!(
@@ -141,6 +145,10 @@ async fn a_job_cancelled_with_no_record_is_run_again_as_the_farms_failure() {
     let job = left_by_a_gone_process(&rig, 60);
     let operator = rig.fake.client().expect("a client");
     operator.cancel_job(&job).await.expect("cancelled");
+    assert!(
+        rig.fake.host_stopped(&job),
+        "the host was not asked to stop the job"
+    );
     assert_eq!(job_state(&rig, &job), JobState::Cancelled);
 
     let running = Running::spawn(&rig.exec);
@@ -167,6 +175,10 @@ async fn a_record_that_cannot_be_read_is_no_record() {
         .cancel_job(&job)
         .await
         .expect("cancelled");
+    assert!(
+        rig.fake.host_stopped(&job),
+        "the host was not asked to stop the job"
+    );
     let store = rig.store.as_ref().expect("a store");
     // The take-up reads the operation rows, then the gone process's liveness row; the third
     // read is the record's.
@@ -202,9 +214,39 @@ async fn a_record_that_cannot_be_written_still_cancels_the_job() {
     );
     assert_eq!(store.fail_write.load(Ordering::SeqCst), 0);
     assert_eq!(rig.calls_of("CancelJob"), 1);
+    assert!(
+        rig.fake.host_stopped(&job),
+        "the host was not asked to stop the job"
+    );
     assert_eq!(job_state(&rig, &job), JobState::Cancelled);
     let reader = rig.rows("reader");
     assert_eq!(reader.cancelled_by_kbf(operation, &job), Ok(false));
+}
+
+/// The same with a write of the record whose task breaks: the job is still cancelled.
+#[tokio::test(start_paused = true)]
+async fn a_record_whose_write_breaks_still_cancels_the_job() {
+    let rig = stored().await;
+    let caller = rig.submit(1);
+    let job = rig.submitted(&caller, 0).await;
+    rig.host_runs(&job);
+    let store = rig.store.as_ref().expect("a store");
+    *locked(&store.before_read) = Some((
+        op_key(caller.operation()),
+        Box::new(|| panic!("the store broke")),
+    ));
+    assert!(rig.exec.cancel(&caller.name));
+    assert_eq!(
+        code_of(&rig.until_done(&caller).await),
+        Code::Cancelled as i32
+    );
+    assert_eq!(rig.calls_of("CancelJob"), 1);
+    assert!(
+        locked(&store.before_read).is_none(),
+        "the record's read ran"
+    );
+    let reader = rig.rows("reader");
+    assert_eq!(reader.cancelled_by_kbf(caller.operation(), &job), Ok(false));
 }
 
 /// Catches a caller's CancelOperation that is not recorded: the record names the job it

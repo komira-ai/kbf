@@ -126,6 +126,10 @@ async fn a_failed_read_of_who_runs_the_operation_cancels_nothing_now() {
     rig.until("the job is cancelled", || rig.calls_of("CancelJob") == 1)
         .await;
     assert_eq!(rig.counted(CANCELLED), 1);
+    assert!(
+        rig.fake.host_stopped(&job),
+        "the host was not asked to stop the job"
+    );
     assert_eq!(job_state(&rig, &job), JobState::Cancelled);
     let kept = Caller::of(rig.exec.wait(&name).expect("kept by name"));
     match rig.until_done(&kept).await {

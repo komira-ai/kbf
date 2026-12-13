@@ -42,6 +42,10 @@ pub(super) async fn cancel_job(inner: &Arc<Inner>, op: &Op, job: &str) -> Ended 
         Some(Err(error)) => {
             tracing::warn!(%operation, job, %error, "the record of the cancel is not in the state store: the job is cancelled without it");
         }
+        // The record's task broke: as a store that failed.
+        None if inner.rows.is_some() => {
+            tracing::warn!(%operation, job, "the record of the cancel could not be written: the job is cancelled without it");
+        }
         Some(Ok(())) | None => {}
     }
     withdraw(inner, op.class, job).await;
