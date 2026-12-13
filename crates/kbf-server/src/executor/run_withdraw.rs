@@ -29,7 +29,25 @@ use super::{Ended, Op, on_rows};
 /// so its callers follow that process's answer. A record that could not be written is logged,
 /// and the job cancelled without it, as a release before this one did.
 pub(super) async fn cancel_job(inner: &Arc<Inner>, op: &Op, job: &str) -> Ended {
-    // Stub for one check run: as before this change, no record is written.
+    let (operation, named, retention) = (op.id, job.to_owned(), inner.cfg.finished_retention);
+    let marked = on_rows(inner, move |rows| {
+        rows.mark_cancelled(operation, &named, retention)
+    })
+    .await;
+    match marked {
+        Some(Err(RowsError::Conflict { .. })) => {
+            tracing::info!(%operation, job, "another frontend runs the operation now: its job is not cancelled from here");
+            return Ended::HandedOver;
+        }
+        Some(Err(error)) => {
+            tracing::warn!(%operation, job, %error, "the record of the cancel is not in the state store: the job is cancelled without it");
+        }
+        // The record's task broke: as a store that failed.
+        None if inner.rows.is_some() => {
+            tracing::warn!(%operation, job, "the record of the cancel could not be written: the job is cancelled without it");
+        }
+        Some(Ok(())) | None => {}
+    }
     withdraw(inner, op.class, job).await;
     Ended::Cancelled
 }
@@ -46,9 +64,18 @@ pub(super) async fn judged(
     read: &Job,
     result: &JobResult,
 ) -> Verdict {
-    // Stub for one check run: as before this change, no record is read.
-    let _ = (inner, operation, job);
-    judge_after(read, result, false)
+    let mut by_kbf = false;
+    if read.state() == JobState::Cancelled {
+        let id = job.to_owned();
+        match on_rows(inner, move |rows| rows.cancelled_by_kbf(operation, &id)).await {
+            Some(Ok(recorded)) => by_kbf = recorded,
+            Some(Err(error)) => {
+                tracing::warn!(%operation, job, %error, "whether a frontend cancelled the job could not be read: it is taken as the farm's");
+            }
+            None => {}
+        }
+    }
+    judge_after(read, result, by_kbf)
 }
 
 /// How many cancels of a job that failed for a reason other than a busy service are sent.

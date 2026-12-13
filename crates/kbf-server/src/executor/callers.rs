@@ -179,9 +179,15 @@ async fn watched_elsewhere(inner: &Arc<Inner>, operation: OperationId) -> bool {
 /// no state store, yes; a store that cannot be read says nothing (`None`): an operation is not
 /// cancelled on what is not known.
 async fn runs_here(inner: &Arc<Inner>, operation: OperationId) -> Option<bool> {
-    // Stub for one check run: as before this change, who runs the operation is not read.
-    let _ = (inner, operation);
-    Some(true)
+    match on_rows(inner, move |rows| rows.runs_here(operation)).await {
+        Some(Ok(here)) => Some(here),
+        Some(Err(error)) => {
+            tracing::warn!(%operation, %error, "who runs an operation could not be read: it is not cancelled now");
+            None
+        }
+        // No state store, no other frontend; with one, the read's task broke.
+        None => inner.rows.is_none().then_some(true),
+    }
 }
 
 /// One operation counted among those with no caller (`kbf_executor_operations_no_caller`) while
