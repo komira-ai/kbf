@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use kbf_state::ManualClock;
 
-use super::cancel::{CANCEL_PREFIX, cancel_key};
+use super::cancel::cancel_key;
 use super::*;
 use crate::executor::tests::{Faulty, locked};
 
@@ -135,7 +135,7 @@ fn the_owners_record_names_its_job_for_at_least_ten_minutes() {
     let mut value = vec![1];
     value.extend(JOB.as_bytes());
     assert_eq!(env.raw(&cancel_key(OP)), Some(value));
-    assert_eq!(cancel_key(OP), format!("{CANCEL_PREFIX}0000000000000007"));
+    assert_eq!(cancel_key(OP), "exec/cancel/0000000000000007");
     assert_eq!(b.cancelled_by_kbf(OP, JOB), Ok(true));
     assert_eq!(b.cancelled_by_kbf(OP, "k0-7-1"), Ok(false), "another job");
     assert_eq!(b.cancelled_by_kbf(OperationId(8), JOB), Ok(false));

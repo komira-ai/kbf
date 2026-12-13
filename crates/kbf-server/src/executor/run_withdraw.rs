@@ -120,3 +120,7 @@ async fn cancel_once(inner: &Inner, class: RunClass, job: &str, left: &mut u32) 
 #[cfg(test)]
 #[path = "run_cancel_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "run_cancel_taker_tests.rs"]
+mod taker_tests;
