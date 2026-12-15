@@ -108,7 +108,7 @@ async fn a_job_holds_no_image_port_file_network_or_secret() {
 async fn a_job_is_sent_its_history_key_from_the_client_else_from_its_paths() {
     let rig = Rig::start(&[HOST], |_| {}).await;
     let (_caller, job) = submitted(&rig).await;
-    assert_eq!(job.spec.history_key, "root//pkg:t cc");
+    assert_eq!(job.spec.history_key, "root//pkg:t cc o");
     assert_eq!(
         job.spec.labels.get("size-class").map(String::as_str),
         Some("root.pkg.t.cc.build")
