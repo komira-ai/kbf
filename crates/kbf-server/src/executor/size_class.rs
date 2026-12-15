@@ -73,17 +73,32 @@
 //! **The history key** ([`SizeClass::history_key`]), sent as the job's own field
 //! `JobSpec.history_key` (jobscheduler's `docs/design/sizing.md`, section 7.7): the key the job
 //! service keeps the action's usage history under, which it takes ahead of the `size-class` label.
-//! It is `<target> <action kind>` as they are (the target without its cargo unit hash, above),
-//! never lowered, cut or hashed, so a booking names the target it belongs to
-//! (`komira//src/json:json mojo_compile`). The target and the kind are the client's when its
-//! Execute's `RequestMetadata` names both (`target_id`, `action_mnemonic`); Buck2 names neither (it
-//! sends its build id and its own name and version alone), so for Buck2 they are always the
-//! action's own paths': the target's label as [`Shape::target`] reads it, the kind's words above,
-//! and `test` after them for a test run, so a target's test run is a key of its own. A key must be
-//! 1 to 512 bytes of printable ASCII (`js_types::HistoryKey`): a client's pair that is not one
-//! leaves the paths' key, and an action with no target, no program, or a target that is not
-//! printable ASCII has no key of its own (the job is sent none, and its `size-class` label sizes
-//! it). An operation taken up from the state store has no Execute, so its key is always the paths'.
+//! It names one action of one target: `<target> <action kind> <output path>`, as they are (the
+//! target without its cargo unit hash, above), never lowered, cut or hashed, so a booking names the
+//! action it belongs to (`komira//src/sdk_exec:sdk_exec mojo_compile
+//! cov/tests/test_run_sql_cte/test_run_sql_cte`). The target and the kind alone do not: one
+//! program runs every compile of a target (a Mojo library's and each of its test binaries'), and
+//! one key for them all books a test binary's compile of tens of GiB from runs of a few hundred
+//! MiB. The output path is the action's own: of its output patterns ([`Shape::outputs`], free of
+//! configuration and content hashes, in pattern order), the first under its target's directory
+//! (`<cell>/<package>/__<name>__/`), the part under that directory, with the target's name in it
+//! written without its cargo unit hash as the target is (a buildrules unit's
+//! `kbf-front-0.1.0_ef71487f6b/libkbf_front.rlib` is `kbf-front-0.1.0/libkbf_front.rlib`). buck2
+//! gives each output to one action, so two actions of one target never share a path, and one
+//! action writes the same path in every build, so its runs share one key. A test run has `test`
+//! after its kind and before the path: `<target> <kind words> test`, a key of its own; its
+//! outputs, under buck2's test execution root, are under no target's directory, so it has no path.
+//! An action with no output under its target's directory (its target read from its program), or
+//! whose key with the path would be no `js_types::HistoryKey` (1 to 512 bytes of printable ASCII),
+//! is `<target> <action kind>` alone.
+//!
+//! The target and the kind are the client's, and the key `<target_id> <action_mnemonic>`, when
+//! its Execute's `RequestMetadata` names both; Buck2 names neither (it sends its build id and its
+//! own name and version alone), so for Buck2 they are always the action's own paths'. A client's
+//! pair that is no `HistoryKey` leaves the paths' key, and an action with no target, no program,
+//! or a target that is not printable ASCII has no key of its own (the job is sent none, and its
+//! `size-class` label sizes it). An operation taken up from the state store has no Execute, so
+//! its key is always the paths'.
 //!
 //! The words are written as `js_types::SizeClass::of_target` writes them, byte for byte, by a
 //! copy of its rule here (`written`), which the tests hold to jobscheduler's own examples and
@@ -126,9 +141,9 @@ pub struct SizeClass {
     /// The kind: what runs, and whether it is a test; `None` for an action with no program.
     kind: Option<String>,
     /// The history key the action's own paths give ([`SizeClass::history_key`]): its target's
-    /// label (without a cargo unit hash) and the kind's words, as they are;
-    /// `None` for an action with no target or no
-    /// program, or whose key is no [`HistoryKey`].
+    /// label (without a cargo unit hash), the kind's words and its output path under the target,
+    /// as they are; `None` for an action with no target or no program, or whose key is no
+    /// [`HistoryKey`] even without the path.
     history_key: Option<String>,
 }
 
@@ -138,21 +153,22 @@ impl SizeClass {
     pub fn of_action(shape: &Shape) -> Self {
         let test = if shape.test { "test" } else { "build" };
         let words = kind_words(&shape.program);
-        let target = shape
-            .target
-            .as_ref()
-            .map(|target| unit_named(&target.label));
+        let label = shape.target.as_ref().map(|target| target.label.as_str());
+        let target = label.map(unit_named);
         let class = match (&target, &words) {
             // Never empty: the test-or-build word is a word.
             (Some(target), Some(words)) => written(&format!("{target} {words} {test}")),
             (Some(target), None) => written(&format!("{target} {test}")),
             (None, _) => format!("shape.{}", shape.key),
         };
-        let history_key = match (&target, &words) {
-            (Some(target), Some(words)) if shape.test => {
-                history_key(&format!("{target} {words} test"))
+        let history_key = match (label, &target, &words) {
+            (Some(label), Some(target), Some(words)) => {
+                let mode = if shape.test { " test" } else { "" };
+                let named = format!("{target} {words}{mode}");
+                output_under(&shape.outputs, label)
+                    .and_then(|path| history_key(&format!("{named} {path}")))
+                    .or_else(|| history_key(&named))
             }
-            (Some(target), Some(words)) => history_key(&format!("{target} {words}")),
             _ => None,
         };
         Self {
@@ -163,12 +179,12 @@ impl SizeClass {
     }
 
     /// The key the job service keeps the action's usage history under (its `JobSpec.history_key`,
-    /// jobscheduler's `docs/design/sizing.md`, section 7.7): `<target> <action kind>`, as they
-    /// are (the target without its cargo unit hash), never lowered, cut or hashed. The target and
-    /// the kind are the ones the client `sent` in the Execute's `RequestMetadata` (`target_id`,
-    /// `action_mnemonic`) when it sent both and they make a [`HistoryKey`], else the ones the
-    /// action's own paths give (its target's label, the kind's words, and `test` for a test run);
-    /// `None` when neither makes one (see the module docs).
+    /// jobscheduler's `docs/design/sizing.md`, section 7.7): `<target_id> <action_mnemonic>` as
+    /// the client `sent` them in the Execute's `RequestMetadata` when it sent both and they make a
+    /// [`HistoryKey`] (the target without its cargo unit hash), else the key the action's own paths
+    /// give, `<target> <kind words> <output path>` (`test` after the kind words for a test run;
+    /// no path when it has none, or when the key with it is no [`HistoryKey`]); never lowered, cut
+    /// or hashed. `None` when neither makes one (see the module docs).
     pub(crate) fn history_key(&self, sent: &ActionLabel) -> Option<String> {
         let from_client = match (&sent.target, &sent.mnemonic) {
             (Some(target), Some(mnemonic)) => {
@@ -198,6 +214,25 @@ fn history_key(text: &str) -> Option<String> {
     HistoryKey::parse(text)
         .ok()
         .map(|key| key.as_str().to_owned())
+}
+
+/// The part under the directory buck2 writes the target `label`'s outputs in
+/// (`<cell>/<package>/__<name>__/`, `<cell>/__<name>__/` in the cell's root package) of the first
+/// of `outputs` (output patterns, in pattern order) under it, with the target's name in it written
+/// without its cargo unit hash as [`unit_named`] writes the name; `None` when none is under it, or
+/// the first is the directory itself.
+/// `komira/src/sdk_exec/__sdk_exec__/cov/tests/t/t` of `komira//src/sdk_exec:sdk_exec` is
+/// `cov/tests/t/t`.
+fn output_under(outputs: &[String], label: &str) -> Option<String> {
+    // A label read from a path is `<cell>//<package>:<name>`, and no package holds a `:`.
+    let (package, name) = label.split_once(':').unwrap_or((label, ""));
+    let package = package.replacen("//", "/", 1);
+    let dir = format!("{}/__{name}__/", package.trim_end_matches('/'));
+    let path = outputs
+        .iter()
+        .find_map(|output| output.strip_prefix(&dir))
+        .filter(|path| !path.is_empty())?;
+    Some(path.replace(name, &unit_named(name)))
 }
 
 /// `label` without buildrules' cargo unit hash (see the module docs): the `_<10 lowercase hex>`

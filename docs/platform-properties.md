@@ -28,7 +28,7 @@ Any other value of `kbf-lease` is refused with `INVALID_ARGUMENT`. `kbf-book-cpu
 property (`gpu`, `Pool`, ...) is accepted and does nothing: kbf does not match an
 action to a worker by it and books no cores, GPUs or memory for it (any job but a VM's asks for no CPU
 and no memory; the job service sizes it from the
-history of the action's build target and kind, which kbf gives it as the job's `history_key` and its `size-class` label, and of
+history of the action (its build target, its kind and its output path under the target), which kbf gives it as the job's `history_key` (its build target and kind are its `size-class` label), and of
 its kind, the job's `size-fallback` label). Like
 every platform property they are part of the action digest, so changing one reruns the action
 once.

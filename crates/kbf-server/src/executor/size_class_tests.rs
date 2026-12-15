@@ -390,9 +390,9 @@ fn compile_of(program: &str, pkg: &str) -> SizeClass {
     SizeClass::of_action(&shape(&[program, "src/lib.rs", "-o", &out], &[&out]))
 }
 
-/// Asserts that with nothing sent, a build's history key is its target's label and the kind's
-/// words as they are (`root//crates/kbf-server:kbf-server rustc`, against the class
-/// `root.crates.kbf-server.kbf-server.rustc.build`), a target's test run is a key of its own
+/// Asserts that with nothing sent, a build's history key is its target's label, the kind's words
+/// and its output path as they are (`root//crates/kbf-server:kbf-server rustc lib.rlib`, against
+/// the class `root.crates.kbf-server.kbf-server.rustc.build`), a target's test run is a key of its own
 /// (`... test`), and two builds of the target (other configuration, other inputs) are one key.
 /// Catches a key written as a label value (lowered, dotted), one that holds a configuration
 /// hash and so never repeats, and a test run sharing its compile's history.
@@ -401,7 +401,7 @@ fn a_history_key_is_the_target_and_kind_as_they_are_and_a_test_is_its_own() {
     let built = compile_of("rustc", "kbf-server");
     assert_eq!(
         built.history_key(&none_sent()).as_deref(),
-        Some("root//crates/kbf-server:kbf-server rustc")
+        Some("root//crates/kbf-server:kbf-server rustc lib.rlib")
     );
     let out = "buck-out/v2/art/root/0123456789abcdef/crates/kbf-server/__kbf-server__/lib.rlib";
     let again = SizeClass::of_action(&shape(&["rustc", "src/other.rs", "-o", out], &[out]));
@@ -413,7 +413,7 @@ fn a_history_key_is_the_target_and_kind_as_they_are_and_a_test_is_its_own() {
     let compiled = SizeClass::of_action(&shape(&["mojo_compile", "a.mojo", "-o", &mojo], &[&mojo]));
     assert_eq!(
         compiled.history_key(&none_sent()).as_deref(),
-        Some("komira//src/json:json mojo_compile")
+        Some("komira//src/json:json mojo_compile json.mojoc")
     );
     let binary = format!("buck-out/v2/art/root/{CFG}/crates/kbf-server/__kbf-server__/test");
     let run = SizeClass::of_action(&shape(
@@ -438,7 +438,7 @@ fn a_long_targets_history_key_is_whole_where_its_class_is_cut() {
     assert_eq!(
         key,
         format!(
-            "root//komira/crates/{}:integration cc",
+            "root//komira/crates/{}:integration cc o",
             pkg.trim_end_matches('/')
         )
     );
@@ -589,7 +589,7 @@ fn a_targets_cargo_unit_hash_is_dropped_and_its_step_kept() {
 /// Asserts that two commits' builds of one buildrules Rust unit step, whose target names differ
 /// only in the cargo unit hash, have one history key, one class and one kind, the key the name
 /// without the hash (`kbf//crates/kbf-front:kbf-front-0.1.0_lint
-/// toolchains/__busybox_pin__/busybox`), and that the crate's lint, binary and plain unit stay
+/// toolchains/__busybox_pin__/busybox out/diag.json`), and that the crate's lint, binary and plain unit stay
 /// three keys. Catches the hash kept in the key or the class, which gave every commit's build a
 /// key of its own that never gathered the runs a curve needs.
 #[test]
@@ -598,7 +598,9 @@ fn two_commits_of_one_rust_unit_step_are_one_key_and_one_class() {
     let next = unit_step("kbf", "kbf-front", "kbf-front-0.1.0_d2ef34af02_lint");
     assert_eq!(
         lint.history_key(&none_sent()).as_deref(),
-        Some("kbf//crates/kbf-front:kbf-front-0.1.0_lint toolchains/__busybox_pin__/busybox")
+        Some(
+            "kbf//crates/kbf-front:kbf-front-0.1.0_lint toolchains/__busybox_pin__/busybox out/diag.json"
+        )
     );
     assert_eq!(next, lint);
     // `kbf.crates.kbf-front.kbf-front-0.1.0_lint.toolchains.__busybox_pin__.busybox.build`, cut.
@@ -619,9 +621,9 @@ fn two_commits_of_one_rust_unit_step_are_one_key_and_one_class() {
             .map(String::as_str)
             .collect::<Vec<_>>(),
         [
-            "kbf//crates/kbf-front:kbf-front-0.1.0_lint toolchains/__busybox_pin__/busybox",
-            "kbf//crates/kbf-front:kbf-front-0.1.0__bin toolchains/__busybox_pin__/busybox",
-            "kbf//crates/kbf-front:kbf-front-0.1.0 toolchains/__busybox_pin__/busybox",
+            "kbf//crates/kbf-front:kbf-front-0.1.0_lint toolchains/__busybox_pin__/busybox out/diag.json",
+            "kbf//crates/kbf-front:kbf-front-0.1.0__bin toolchains/__busybox_pin__/busybox out/diag.json",
+            "kbf//crates/kbf-front:kbf-front-0.1.0 toolchains/__busybox_pin__/busybox out/diag.json",
         ]
     );
     let test_run = SizeClass::of_action(&Shape {
@@ -637,7 +639,7 @@ fn two_commits_of_one_rust_unit_step_are_one_key_and_one_class() {
     });
     assert_eq!(
         test_run.history_key(&none_sent()).as_deref(),
-        Some("kbf//crates/kbf-front:kbf-front-0.1.0_cov toolchains/__busybox_pin__/busybox test")
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0_cov toolchains/__busybox_pin__/busybox test o")
     );
     let sent_unit = sent(
         Some("kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint"),
@@ -646,5 +648,181 @@ fn two_commits_of_one_rust_unit_step_are_one_key_and_one_class() {
     assert_eq!(
         unit.history_key(&sent_unit).as_deref(),
         Some("kbf//crates/kbf-front:kbf-front-0.1.0_lint clippy")
+    );
+}
+
+/// A Mojo compile of `komira//src/sdk_exec:sdk_exec` in configuration `cfg`, writing `out`
+/// under the target (`ungated/sdk_exec.mojoc`, `tests/<stem>/<stem>`), from `source`.
+fn sdk_exec_compile(cfg: &str, out: &str, source: &str) -> SizeClass {
+    let path = format!("buck-out/v2/art/komira/{cfg}/src/sdk_exec/__sdk_exec__/{out}");
+    SizeClass::of_action(&shape(&["mojo_compile", source, "-o", &path], &[&path]))
+}
+
+/// Asserts that the actions of one target that run one program, a Mojo library's compile, two
+/// of its test binaries' compiles and one test's coverage compile, have four history keys, each
+/// the target, the kind and the action's output path under the target
+/// (`komira//src/sdk_exec:sdk_exec mojo_compile cov/tests/test_run_sql_cte/test_run_sql_cte`),
+/// and that one action built in another configuration from other inputs, or with buck2's content
+/// hash in its path in place of the configuration hash, has the key it had. Catches every compile
+/// of a target sharing one history (a test binary's compile of 29 GiB booked as the library's of
+/// 300 MiB), and a key that holds a configuration or content hash and so never repeats.
+#[test]
+fn two_actions_of_one_target_are_two_keys_and_one_action_at_two_commits_is_one() {
+    let at = |out: &str| {
+        sdk_exec_compile(CFG, out, "a.mojo")
+            .history_key(&none_sent())
+            .expect("a key")
+    };
+    let keys = [
+        "ungated/sdk_exec.mojoc",
+        "tests/test_run_sql_cte/test_run_sql_cte",
+        "tests/test_run_sql_q6/test_run_sql_q6",
+        "cov/tests/test_run_sql_cte/test_run_sql_cte",
+    ]
+    .map(at);
+    assert_eq!(
+        keys,
+        [
+            "komira//src/sdk_exec:sdk_exec mojo_compile ungated/sdk_exec.mojoc",
+            "komira//src/sdk_exec:sdk_exec mojo_compile tests/test_run_sql_cte/test_run_sql_cte",
+            "komira//src/sdk_exec:sdk_exec mojo_compile tests/test_run_sql_q6/test_run_sql_q6",
+            "komira//src/sdk_exec:sdk_exec mojo_compile cov/tests/test_run_sql_cte/test_run_sql_cte",
+        ]
+    );
+    let out = "cov/tests/test_run_sql_cte/test_run_sql_cte";
+    let next_commit = sdk_exec_compile("0123456789abcdef", out, "b.mojo");
+    assert_eq!(
+        next_commit.history_key(&none_sent()).as_deref(),
+        Some(keys[3].as_str())
+    );
+    let content = "buck-out/v2/art/komira/src/sdk_exec/__sdk_exec__/fedcba9876543210/cov/tests/test_run_sql_cte/test_run_sql_cte";
+    let content_mode = SizeClass::of_action(&shape(&["mojo_compile", "-o", content], &[content]));
+    assert_eq!(
+        content_mode.history_key(&none_sent()).as_deref(),
+        Some(keys[3].as_str())
+    );
+    // The class and the kind are not split: only the key names the action.
+    let library = sdk_exec_compile(CFG, "ungated/sdk_exec.mojoc", "a.mojo");
+    assert_eq!(next_commit.as_str(), library.as_str());
+    assert_eq!(next_commit.kind(), library.kind());
+}
+
+/// Asserts that an action with several outputs is keyed by the first of its output paths under
+/// its target in path order, whatever order the Command lists them in and whatever it writes
+/// outside the target (scratch, another target's directory); that a path under a dynamic action's
+/// `__action__<k>__`, under a target in a cell's root package, under a name that holds a `/`, and
+/// under an anonymous target's or a BXL function's name is read the same way; and that a test run
+/// keeps `test` after its kind, with the path after it. Catches a key that changes with the
+/// Command's order of outputs (one action, two histories), one that takes another target's path,
+/// and an owner whose directory is not found, which would leave its actions sharing a key.
+#[test]
+fn an_action_is_keyed_by_its_first_output_under_its_target() {
+    let key = |argv: &[&str], outputs: &[&str]| {
+        SizeClass::of_action(&shape(argv, outputs)).history_key(&none_sent())
+    };
+    let own_o = format!("buck-out/v2/art/root/{CFG}/pkg/__t__/obj/b.o");
+    let own_d = format!("buck-out/v2/art/root/{CFG}/pkg/__t__/obj/a.d");
+    let other = format!("buck-out/v2/art/root/{CFG}/aaa/__u__/a");
+    let scratch = "buck-out/v2/tmp/root/pkg/__t__/x";
+    let want = Some("root//pkg:t cc obj/a.d".to_owned());
+    assert_eq!(key(&["cc"], &[&own_o, &own_d, scratch]), want);
+    assert_eq!(key(&["cc"], &[scratch, &own_d, &own_o]), want);
+    // The target is `root//aaa:u`, the first in path order: its own output names the key.
+    assert_eq!(
+        key(&["cc"], &[&own_o, &other]).as_deref(),
+        Some("root//aaa:u cc a")
+    );
+    let cases = [
+        (
+            format!("buck-out/v2/art/root/{CFG}/pkg/__t__/__action__3__/out.o"),
+            "root//pkg:t cc __action__3__/out.o",
+        ),
+        (
+            format!("buck-out/v2/art/root/{CFG}/__t__/o"),
+            "root//:t cc o",
+        ),
+        (
+            format!("buck-out/v2/art/root/{CFG}/pkg/__foo/bar__/o"),
+            "root//pkg:foo/bar cc o",
+        ),
+        (
+            format!("buck-out/v2/art-anon/root/{CFG}pkg/1a2b3c/__t__/o"),
+            "root//pkg:t cc o",
+        ),
+        (
+            format!("buck-out/v2/art-bxl/root/{CFG}/a/b.bxl/__f__/0123456789abc/o"),
+            "root//a/b.bxl:f cc o",
+        ),
+    ];
+    for (out, want) in cases {
+        assert_eq!(key(&["cc"], &[&out]).as_deref(), Some(want), "{out}");
+    }
+    let run = SizeClass::of_action(&Shape {
+        test: true,
+        ..shape(&["cc"], &[&own_o])
+    });
+    assert_eq!(
+        run.history_key(&none_sent()).as_deref(),
+        Some("root//pkg:t cc test obj/b.o")
+    );
+}
+
+/// Asserts that a key with its path that would pass 512 bytes, or hold a byte that is not
+/// printable ASCII, and that of an output that is the target's directory itself (no path under
+/// it), is the target and the kind alone, and that one of exactly 512 bytes is sent
+/// whole. Catches an action sent no key (sized by its kind) only because its path is long, and a
+/// key the job service would refuse, which would fail the action.
+#[test]
+fn a_key_too_long_or_unprintable_with_its_path_is_the_target_and_kind() {
+    let prefix = "root//pkg:t cc ";
+    let key = |file: &str| {
+        let out = format!("buck-out/v2/art/root/{CFG}/pkg/__t__/{file}");
+        SizeClass::of_action(&shape(&["cc"], &[&out])).history_key(&none_sent())
+    };
+    let longest = "p".repeat(512 - prefix.len());
+    assert_eq!(key(&longest), Some(format!("{prefix}{longest}")));
+    assert_eq!(
+        key(&format!("{longest}p")).as_deref(),
+        Some("root//pkg:t cc")
+    );
+    assert_eq!(key("été.o").as_deref(), Some("root//pkg:t cc"));
+    assert_eq!(key("a\nb").as_deref(), Some("root//pkg:t cc"));
+    assert_eq!(key("").as_deref(), Some("root//pkg:t cc"));
+}
+
+/// Asserts that a buildrules Rust unit's output paths, which repeat its target's name, lose the
+/// cargo unit hash with the name (`kbf-front-0.1.0_ef71487f6b/libkbf_front.rlib` is
+/// `kbf-front-0.1.0/libkbf_front.rlib`, `kbf-front-0.1.0_ef71487f6b_lint.passed` is
+/// `kbf-front-0.1.0_lint.passed`), so two commits' builds of one unit are one key, and that a hex
+/// word in a path that is not the target's name is kept. Catches the unit hash kept in the path, which would give every commit's
+/// build of a crate a key of its own that never gathers runs.
+#[test]
+fn a_rust_units_paths_lose_the_cargo_unit_hash_with_its_name() {
+    let key = |name: &str, out: &str| {
+        let path = format!("buck-out/v2/art/kbf/{CFG}/crates/kbf-front/__{name}__/{out}");
+        SizeClass::of_action(&shape(&["rustc"], &[&path])).history_key(&none_sent())
+    };
+    let rlib = |hash: &str| {
+        key(
+            &format!("kbf-front-0.1.0_{hash}"),
+            &format!("kbf-front-0.1.0_{hash}/libkbf_front.rlib"),
+        )
+    };
+    assert_eq!(
+        rlib("ef71487f6b").as_deref(),
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0 rustc kbf-front-0.1.0/libkbf_front.rlib")
+    );
+    assert_eq!(rlib("d2ef34af02"), rlib("ef71487f6b"));
+    assert_eq!(
+        key(
+            "kbf-front-0.1.0_ef71487f6b_lint",
+            "kbf-front-0.1.0_ef71487f6b_lint.passed"
+        )
+        .as_deref(),
+        Some("kbf//crates/kbf-front:kbf-front-0.1.0_lint rustc kbf-front-0.1.0_lint.passed")
+    );
+    assert_eq!(
+        key("t", "ef71487f6b/o").as_deref(),
+        Some("kbf//crates/kbf-front:t rustc ef71487f6b/o")
     );
 }

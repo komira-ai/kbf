@@ -230,7 +230,7 @@ async fn a_komira_darwin_action_is_a_job_of_os_and_arch_only_with_the_tree_and_t
     assert!(spec.labels.contains_key(INSTANCE_LABEL));
     assert_eq!(spec.labels["size-class"], "root.pkg.t.cc.build");
     assert_eq!(spec.labels["size-fallback"], "cc.build.kind");
-    assert_eq!(spec.history_key, "root//pkg:t cc");
+    assert_eq!(spec.history_key, "root//pkg:t cc o");
     assert_eq!(
         spec.needs,
         Some(js_proto::v1::Needs::default()),
