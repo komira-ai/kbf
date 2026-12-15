@@ -390,9 +390,9 @@ fn compile_of(program: &str, pkg: &str) -> SizeClass {
     SizeClass::of_action(&shape(&[program, "src/lib.rs", "-o", &out], &[&out]))
 }
 
-/// Asserts that with nothing sent, a build's history key is its target's label and the kind's
-/// words as they are (`root//crates/kbf-server:kbf-server rustc`, against the class
-/// `root.crates.kbf-server.kbf-server.rustc.build`), a target's test run is a key of its own
+/// Asserts that with nothing sent, a build's history key is its target's label, the kind's words
+/// and its output path as they are (`root//crates/kbf-server:kbf-server rustc lib.rlib`, against
+/// the class `root.crates.kbf-server.kbf-server.rustc.build`), a target's test run is a key of its own
 /// (`... test`), and two builds of the target (other configuration, other inputs) are one key.
 /// Catches a key written as a label value (lowered, dotted), one that holds a configuration
 /// hash and so never repeats, and a test run sharing its compile's history.
@@ -589,7 +589,7 @@ fn a_targets_cargo_unit_hash_is_dropped_and_its_step_kept() {
 /// Asserts that two commits' builds of one buildrules Rust unit step, whose target names differ
 /// only in the cargo unit hash, have one history key, one class and one kind, the key the name
 /// without the hash (`kbf//crates/kbf-front:kbf-front-0.1.0_lint
-/// toolchains/__busybox_pin__/busybox`), and that the crate's lint, binary and plain unit stay
+/// toolchains/__busybox_pin__/busybox out/diag.json`), and that the crate's lint, binary and plain unit stay
 /// three keys. Catches the hash kept in the key or the class, which gave every commit's build a
 /// key of its own that never gathered the runs a curve needs.
 #[test]
@@ -768,7 +768,8 @@ fn an_action_is_keyed_by_its_first_output_under_its_target() {
 }
 
 /// Asserts that a key with its path that would pass 512 bytes, or hold a byte that is not
-/// printable ASCII, is the target and the kind alone, and that one of exactly 512 bytes is sent
+/// printable ASCII, and that of an output that is the target's directory itself (no path under
+/// it), is the target and the kind alone, and that one of exactly 512 bytes is sent
 /// whole. Catches an action sent no key (sized by its kind) only because its path is long, and a
 /// key the job service would refuse, which would fail the action.
 #[test]
@@ -786,6 +787,7 @@ fn a_key_too_long_or_unprintable_with_its_path_is_the_target_and_kind() {
     );
     assert_eq!(key("été.o").as_deref(), Some("root//pkg:t cc"));
     assert_eq!(key("a\nb").as_deref(), Some("root//pkg:t cc"));
+    assert_eq!(key("").as_deref(), Some("root//pkg:t cc"));
 }
 
 /// Asserts that a buildrules Rust unit's output paths, which repeat its target's name, lose the

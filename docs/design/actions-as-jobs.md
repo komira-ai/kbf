@@ -260,7 +260,7 @@ init-script helpers, the libraries only those use, and util-linux's `su`, so the
 | `network` | `none` (3.6) | the operator's level, default allow-list |
 | host ports passed through | one: the node's tierstore loopback port, at the same port on the job's loopback (5.2) | none |
 | `files` | the output write grant (5.2; no read grant: nothing is read over the network) | the read grant and the PUT URLs |
-| `history_key` | `<target> <action kind>` as they are, less a Rust unit's cargo unit hash (3.5) | the same |
+| `history_key` | `<target> <action kind> <output path>` as they are, less a Rust unit's cargo unit hash (3.5) | the same |
 | `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5) | the same |
 
 **The tree is fixed in the prepared spec.** It is built once, in the executor's `prepare`, from the base tree of the
@@ -277,14 +277,21 @@ start is a question for jobscheduler (section 13).
 target, read from its own `buck-out` paths, the words of its kind (what runs: the program and a subcommand or flag of
 it) and its mode, a test run or a build: `<target> <kind words> build` or `<target> <kind words> test` (`<target> build`
 or `<target> test` for an action with no program) written as a label value (`crates/kbf-server/src/executor/size_class.rs`), or `shape.<key>` for an action whose paths
-name no target. The job's `history_key`, which the job service keeps the class's history under ahead of the label, is
-the same class written as it is, never lowered, cut or hashed: `<target> <action kind>` (`komira//src/json:json
-mojo_compile`; a test run's kind ends in `test`). The target and the kind are the client's when its Execute's
+name no target. The job's `history_key`, which the job service keeps the job's history under ahead of the label, names
+the action, written as it is, never lowered, cut or hashed: `<target> <action kind> <output path>`
+(`komira//src/sdk_exec:sdk_exec mojo_compile cov/tests/test_run_sql_cte/test_run_sql_cte`; a test run's kind ends in
+`test`). The output path is the first of the action's output paths under its target's directory, the part under it, free
+of configuration and content hashes as the action's shape reads them: one program runs every compile of a target (a Mojo
+library's and each of its test binaries'), and the class alone would book a test binary's compile of tens of GiB from
+the library's few hundred MiB. buck2 gives each output to one action, so no two actions of a target share a key, and an
+action writes the same path in every build, so its runs share one. An action with no output under its target's
+directory, or whose key with the path would be no key, is `<target> <action kind>`. The target and the kind are the client's when its Execute's
 `RequestMetadata` names both (`target_id`, `action_mnemonic`); Buck2 names neither, so for Buck2 they are the action's own
 paths'. One hash a target's name can hold is dropped from the target of both the class and the key: buildrules names a
 Rust unit after its cargo unit id (`kbf//crates/kbf-front:kbf-front-0.1.0_ef71487f6b_lint`), whose 10 hex digits change
 with every change to the unit or what it depends on, so the target is read as `kbf//crates/kbf-front:kbf-front-0.1.0_lint`,
-the step after the hex kept, and one crate's compiles share a history across commits. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
+the step after the hex kept (in the output path too, which repeats the name), and one crate's compiles share a history
+across commits. A key that is not 1 to 512 bytes of printable ASCII is not sent, and an action with no target or no program has
 none. A `whole_machine` job books a whole host and carries no class and no key. A `vm` job books the CPUs and memory
 its platform names (`kbf-book-cpus`, `kbf-book-mem-gib`) and carries no class and no key either. A Mac job names the farm's booking (the
 hard cap a daemon would set) beside its class: the cold size of a class is taken from the largest host the job service
