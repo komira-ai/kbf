@@ -148,7 +148,8 @@ is answered `FAILED_PRECONDITION`: running actions is the frontend's (`kbf --mod
 the jobscheduler's job service, submitted at once by the frontend's executor (`--executor
 js-agent`, the only value) with no CPU or memory, the build target, what runs and its output path as its history key
 (`<target> <action kind> <output path>` as they are, less a Rust unit's cargo hash, the job's `history_key`: each
-action of a target its own history) and as its size-class label, and
+action of a target its own history), the target, what runs and its output path's first
+directory as its size-class label (the target's actions of that kind under that directory), and
 the action's kind (what runs) as its size-fallback label.
 kbf does not schedule: how many jobs run, where and when is the job service's. The executor
 reads each job back at once, then while it has not started at waits from 10 ms doubling up to

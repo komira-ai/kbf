@@ -276,7 +276,9 @@ start is a question for jobscheduler (section 13).
 (jobscheduler's `docs/design/sizing.md`, section 7.7). The class, the job's `size-class` label, is the action's build
 target, read from its own `buck-out` paths, the words of its kind (what runs: the program and a subcommand or flag of
 it) and its mode, a test run or a build: `<target> <kind words> build` or `<target> <kind words> test` (`<target> build`
-or `<target> test` for an action with no program) written as a label value (`crates/kbf-server/src/executor/size_class.rs`), or `shape.<key>` for an action whose paths
+or `<target> test` for an action with no program; `<target> <kind words> <first directory> build` for one whose history key
+holds an output path with a directory under the target, `cov` of `cov/tests/t/t`, so that the target's actions of a kind
+that write under one directory, its siblings, are one class, which the job service keeps as the job's target class) written as a label value (`crates/kbf-server/src/executor/size_class.rs`), or `shape.<key>` for an action whose paths
 name no target. The job's `history_key`, which the job service keeps the job's history under ahead of the label, names
 the action, written as it is, never lowered, cut or hashed: `<target> <action kind> <output path>`
 (`komira//src/sdk_exec:sdk_exec mojo_compile cov/tests/test_run_sql_cte/test_run_sql_cte`; a test run's kind ends in
