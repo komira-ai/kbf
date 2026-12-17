@@ -203,8 +203,8 @@ client of that class. This is optional, and it is a held step: the owner takes i
 code does. A frontend without the class flags below submits every job as kbf's client above, as
 before.
 
-1. **Make two more tokens** on the job service's host, as for kbf's own, and add two clients
-   beside `kbf`, then restart the lease server:
+1. **Make one more token per class** on the job service's host, as for kbf's own, and add a
+   client for each beside `kbf`, then restart the lease server:
 
    ```toml
    [[client]]
@@ -216,11 +216,13 @@ before.
    name       = "kbf-pr-check"
    token_file = "/run/credentials/js/kbf-pr-check-token"
    class      = "pr-check"
-   ```
 
-   A merge queue's builds have a class of their own, `merge-queue`, once the job service runs a
-   release that has it: a third client `kbf-merge-queue`, its token at
-   `/run/credentials/js/kbf-merge-queue-token`, with `class = "merge-queue"`.
+   # Only on a job service release that has the merge-queue class.
+   [[client]]
+   name       = "kbf-merge-queue"
+   token_file = "/run/credentials/js/kbf-merge-queue-token"
+   class      = "merge-queue"
+   ```
 
    The `kbf` client keeps the `default` class. The server chooses the class from the client's
    token; no request names one.
