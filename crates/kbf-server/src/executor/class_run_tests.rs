@@ -9,7 +9,10 @@ use kbf_front::{Dispatch, Finished, RunToken, Submission};
 use kbf_job_client::fake::CLIENT;
 use kbf_types::OperationId;
 
-use super::class::tests::{RELEASE_TOKEN, clients_of, pull_request_claiming_release, run_token};
+use super::class::tests::{
+    MERGE_QUEUE_TOKEN, RELEASE_TOKEN, clients_of, merge_group_run, pull_request_claiming_release,
+    run_token,
+};
 use super::rows::OpRow;
 use super::task::RunId;
 use super::tests::{Caller, IMAGE, Rig, call_name, digest_of, no_jitter, submission_of};
@@ -23,6 +26,7 @@ async fn classed(classes: &[RunClass]) -> Rig {
     rig.fake.add_client("release", RELEASE_TOKEN);
     rig.fake
         .add_client("pr-check", super::class::tests::PR_CHECK_TOKEN);
+    rig.fake.add_client("merge-queue", MERGE_QUEUE_TOKEN);
     rig.exec = executor_of(&rig, "p-main", classes);
     rig
 }
@@ -234,4 +238,61 @@ async fn a_cancel_is_sent_by_the_client_of_the_operations_class() {
     })
     .await;
     assert_eq!(callers_of(&rig, "CancelJob"), ["release"]);
+}
+
+/// The brief's merge-queue case through the fake job service: a merge group's build has its job
+/// submitted by the merge-queue class's client, its row names `merge-queue`, and the job is
+/// read and its result taken by that client to the end; a cancel of another such operation is
+/// sent by that client too.
+#[tokio::test(start_paused = true)]
+async fn a_merge_group_runs_job_is_submitted_read_and_cancelled_by_the_merge_queue_client() {
+    let all = [RunClass::PrCheck, RunClass::MergeQueue, RunClass::Release];
+    let rig = classed(&all).await;
+    let caller = submit_with(&rig, 1, Some(run_token(merge_group_run)));
+    let job = rig.submitted(&caller, 0).await;
+    assert_eq!(rig.fake.submitter(&job).as_deref(), Some("merge-queue"));
+    assert_eq!(row_class(&rig, &caller).as_deref(), Some("merge-queue"));
+    rig.host_finishes(&job, 0);
+    let finished = rig.until_done(&caller).await;
+    assert!(matches!(finished, Finished::Ran(_)), "{finished:?}");
+    let reads = callers_of(&rig, "GetJob");
+    assert!(
+        !reads.is_empty() && reads.iter().all(|c| c == "merge-queue"),
+        "{reads:?}"
+    );
+    let callers = rig.fake.callers();
+    assert!(callers.iter().all(|c| c == "merge-queue"), "{callers:?}");
+
+    let cancelled = submit_with(&rig, 2, Some(run_token(merge_group_run)));
+    rig.submitted(&cancelled, 0).await;
+    assert!(rig.exec.cancel(&cancelled.name));
+    rig.until("the cancel reaches the service", || {
+        !callers_of(&rig, "CancelJob").is_empty()
+    })
+    .await;
+    assert_eq!(callers_of(&rig, "CancelJob"), ["merge-queue"]);
+}
+
+/// A merge group's build on a frontend with no merge-queue client is taken and submitted by the
+/// default client, and its row names no class; the readiness probe of a frontend with one asks
+/// with it.
+#[tokio::test(start_paused = true)]
+async fn a_merge_group_run_with_no_merge_queue_client_is_submitted_as_the_default() {
+    let rig = classed(&[RunClass::PrCheck, RunClass::Release]).await;
+    let caller = submit_with(&rig, 1, Some(run_token(merge_group_run)));
+    let job = rig.submitted(&caller, 0).await;
+    assert_eq!(rig.fake.submitter(&job).as_deref(), Some(CLIENT));
+    assert_eq!(row_class(&rig, &caller), None);
+    rig.host_finishes(&job, 0);
+    let finished = rig.until_done(&caller).await;
+    assert!(matches!(finished, Finished::Ran(_)), "{finished:?}");
+
+    let queued = classed(&[RunClass::MergeQueue]).await;
+    queued
+        .exec
+        .probe(Duration::from_secs(5))
+        .probe()
+        .await
+        .expect("ready");
+    assert_eq!(callers_of(&queued, "GetJob"), [CLIENT, "merge-queue"]);
 }

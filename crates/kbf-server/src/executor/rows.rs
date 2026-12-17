@@ -181,7 +181,7 @@ pub struct OpRow {
     /// tree lists keeps every list an open operation's row names ([`Rows::named_lists`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
-    /// The class of the operation's jobs (`release`, `pr-check`): the class whose client of the
+    /// The class of the operation's jobs (`release`, `merge-queue`, `pr-check`): the class whose client of the
     /// job service submitted them, and so the one any frontend reads and cancels them with
     /// ([`super::class`]). Left out of the row for the default class, so such a row has the
     /// bytes an earlier release wrote, and an earlier release (whose one client is the default
