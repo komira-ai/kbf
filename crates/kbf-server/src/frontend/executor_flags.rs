@@ -50,9 +50,10 @@
 //! Every secret is a file: the job service's tokens (mode 0600 or 0400) and its CA certificate.
 //!
 //! The job service classes a job by the client that submitted it. `--executor-job-token-file` is
-//! the default class's client; `--executor-job-release-token-file` and
-//! `--executor-job-pr-check-token-file`, each optional, are the clients of the release and the
-//! pull-request-check classes. With either given, the executor verifies the CI run token a build
+//! the default class's client; `--executor-job-release-token-file`,
+//! `--executor-job-merge-queue-token-file` and `--executor-job-pr-check-token-file`, each
+//! optional, are the clients of the release, the merge-queue and the pull-request-check classes.
+//! With any of them given, the executor verifies the CI run token a build
 //! sends and submits its jobs with the client of the run's class (`crate::executor::class`).
 
 use std::collections::BTreeMap;
@@ -83,12 +84,18 @@ const TOKEN_FILE: &str = "executor_job_token_file";
 const CA_FILE: &str = "executor_job_ca_file";
 const RELEASE_TOKEN_FILE: &str = "executor_job_release_token_file";
 const PR_CHECK_TOKEN_FILE: &str = "executor_job_pr_check_token_file";
+const MERGE_QUEUE_TOKEN_FILE: &str = "executor_job_merge_queue_token_file";
 /// The class tokens' flags: argument id, flag and class.
-const CLASS_TOKEN_FILES: [(&str, &str, RunClass); 2] = [
+const CLASS_TOKEN_FILES: [(&str, &str, RunClass); 3] = [
     (
         PR_CHECK_TOKEN_FILE,
         "--executor-job-pr-check-token-file",
         RunClass::PrCheck,
+    ),
+    (
+        MERGE_QUEUE_TOKEN_FILE,
+        "--executor-job-merge-queue-token-file",
+        RunClass::MergeQueue,
     ),
     (
         RELEASE_TOKEN_FILE,
@@ -292,6 +299,16 @@ pub(super) fn args() -> Vec<Arg> {
              whose CI run token GitHub signed for a `pull_request` run of a `komira-ai` \
              repository are submitted, read and cancelled with it. Left out, such jobs are the \
              default class's. Used only with `--executor js-agent`",
+        ),
+        path(
+            MERGE_QUEUE_TOKEN_FILE,
+            "executor-job-merge-queue-token-file",
+            "A file with the bearer token of the job service's client of the merge-queue class, \
+             readable by its owner alone (mode 0600 or 0400). Given, the jobs of a build whose CI \
+             run token GitHub signed for a `merge_group` run of a `komira-ai` repository, on a \
+             merge queue's `gh-readonly-queue/` branch and a GitHub-hosted runner, are \
+             submitted, read and cancelled with it. Left out, such jobs are the default class's. \
+             Used only with `--executor js-agent`",
         ),
         path(
             CA_FILE,
@@ -554,7 +571,8 @@ pub struct JsAgentFlags {
     pub job_url: String,
     /// `--executor-job-token-file`.
     pub token_file: PathBuf,
-    /// `--executor-job-release-token-file` and `--executor-job-pr-check-token-file`, by class.
+    /// `--executor-job-release-token-file`, `--executor-job-merge-queue-token-file` and
+    /// `--executor-job-pr-check-token-file`, by class.
     pub class_token_files: BTreeMap<RunClass, PathBuf>,
     /// `--executor-job-ca-file`.
     pub ca_file: Option<PathBuf>,

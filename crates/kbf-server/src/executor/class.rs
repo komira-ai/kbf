@@ -18,6 +18,9 @@
 //! - The class is written to the operation's row ([`OpRow::class`](super::rows::OpRow::class)),
 //!   so a frontend that takes the operation up reads, cancels and lists its jobs with the
 //!   client that owns them: the service shows a client only its own jobs.
+//! - The class is not part of the join key (the instance and the action): an Execute that joins
+//!   an operation already open for its action, from a build of another class, follows that
+//!   operation's job, which keeps the class it was submitted with.
 
 use std::sync::Arc;
 
@@ -38,6 +41,10 @@ pub const RELEASE_OWNER: &str = "komira-ai";
 /// The workflow file a release run runs.
 pub const RELEASE_WORKFLOW: &str = "release.yml";
 
+/// What the `ref` of a merge group's run starts with: GitHub's merge queue tests each group on a
+/// temporary branch `gh-readonly-queue/<base branch>/...` of the repository.
+pub const MERGE_QUEUE_REF_PREFIX: &str = "refs/heads/gh-readonly-queue/";
+
 /// The class of an operation's jobs, from the least urgent. The names are the job service's
 /// own (`class` of a `[[client]]` entry).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,13 +54,20 @@ pub enum RunClass {
     Default,
     /// A pull request's check.
     PrCheck,
+    /// A merge queue's check of a group of pull requests.
+    MergeQueue,
     /// A release build.
     Release,
 }
 
 impl RunClass {
     /// Every class.
-    pub const ALL: [Self; 3] = [Self::Default, Self::PrCheck, Self::Release];
+    pub const ALL: [Self; 4] = [
+        Self::Default,
+        Self::PrCheck,
+        Self::MergeQueue,
+        Self::Release,
+    ];
 
     /// The class's name, as the job service and an operation's row spell it.
     #[must_use]
@@ -61,6 +75,7 @@ impl RunClass {
         match self {
             Self::Default => "default",
             Self::PrCheck => "pr-check",
+            Self::MergeQueue => "merge-queue",
             Self::Release => "release",
         }
     }
@@ -77,6 +92,9 @@ impl RunClass {
 /// - **release**: a run of `.github/workflows/release.yml` (the run's own workflow,
 ///   `workflow_ref`) of a repository of [`RELEASE_OWNER`], on `refs/heads/main` or a tag,
 ///   started by `push`, `workflow_dispatch` or `release`, on a GitHub-hosted runner;
+/// - **merge-queue**: a run of any workflow of a repository of [`RELEASE_OWNER`] started by
+///   `merge_group`, on a merge queue's branch (`ref` under [`MERGE_QUEUE_REF_PREFIX`]), on a
+///   GitHub-hosted runner;
 /// - **pr-check**: a run of a repository of [`RELEASE_OWNER`] started by `pull_request` or
 ///   `pull_request_target`;
 /// - **default**: anything else.
@@ -107,6 +125,12 @@ pub fn class_of(claims: &RunClaims) -> RunClass {
     {
         return RunClass::Release;
     }
+    let queue_ref = git_ref
+        .strip_prefix(MERGE_QUEUE_REF_PREFIX)
+        .is_some_and(|rest| !rest.is_empty());
+    if event == "merge_group" && queue_ref && claims.runner_environment == "github-hosted" {
+        return RunClass::MergeQueue;
+    }
     if matches!(event, "pull_request" | "pull_request_target") {
         return RunClass::PrCheck;
     }
@@ -119,6 +143,7 @@ pub fn class_of(claims: &RunClaims) -> RunClass {
 pub struct JobClients {
     default: Client,
     pr_check: Option<Client>,
+    merge_queue: Option<Client>,
     release: Option<Client>,
     verifier: Option<Arc<RunVerifier>>,
 }
@@ -130,6 +155,7 @@ impl From<Client> for JobClients {
         Self {
             default,
             pr_check: None,
+            merge_queue: None,
             release: None,
             verifier: None,
         }
@@ -144,6 +170,7 @@ impl JobClients {
         match class {
             RunClass::Default => self.default = client,
             RunClass::PrCheck => self.pr_check = Some(client),
+            RunClass::MergeQueue => self.merge_queue = Some(client),
             RunClass::Release => self.release = Some(client),
         }
         self
@@ -161,6 +188,7 @@ impl JobClients {
         let own = match class {
             RunClass::Default => None,
             RunClass::PrCheck => self.pr_check.as_ref(),
+            RunClass::MergeQueue => self.merge_queue.as_ref(),
             RunClass::Release => self.release.as_ref(),
         };
         own.unwrap_or(&self.default)
@@ -170,6 +198,7 @@ impl JobClients {
     pub(crate) fn classes(&self) -> Vec<RunClass> {
         let own = [
             (RunClass::PrCheck, self.pr_check.is_some()),
+            (RunClass::MergeQueue, self.merge_queue.is_some()),
             (RunClass::Release, self.release.is_some()),
         ];
         let others = own.into_iter().filter(|(_, has)| *has).map(|(c, _)| c);

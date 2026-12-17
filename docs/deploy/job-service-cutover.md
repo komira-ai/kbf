@@ -200,7 +200,7 @@ The job service orders its queue by a job's class, and it reads the class from t
 token submitted the job. kbf gives a build's jobs a class when the build sends its CI run's
 token ([direct-js.md](../design/direct-js.md), "Job classes"), and then submits them with the
 client of that class. This is optional, and it is a held step: the owner takes it by hand, and no
-code does. A frontend without the two flags below submits every job as kbf's client above, as
+code does. A frontend without the class flags below submits every job as kbf's client above, as
 before.
 
 1. **Make two more tokens** on the job service's host, as for kbf's own, and add two clients
@@ -218,24 +218,34 @@ before.
    class      = "pr-check"
    ```
 
+   A merge queue's builds have a class of their own, `merge-queue`, once the job service runs a
+   release that has it: a third client `kbf-merge-queue`, its token at
+   `/run/credentials/js/kbf-merge-queue-token`, with `class = "merge-queue"`.
+
    The `kbf` client keeps the `default` class. The server chooses the class from the client's
    token; no request names one.
 2. **Deliver each token to the frontend's host** as in step 3 above, to
    `/etc/kbf/job-service-release.token` and `/etc/kbf/job-service-pr-check.token`, each with mode
-   0600 or 0400 and owned by the user the frontend runs as.
+   0600 or 0400 and owned by the user the frontend runs as; for the merge queue,
+   `/etc/kbf/job-service-merge-queue.token` alike.
 3. **Set the flags**, `--executor-job-release-token-file` and `--executor-job-pr-check-token-file`
    (the keys `executor-job-release-token-file` and `executor-job-pr-check-token-file` of
-   `[executor]`). Each is optional and is read like `--executor-job-token-file`, which stays
-   required. With either given, the frontend verifies run tokens; a class with no file is
-   submitted as `default`.
+   `[executor]`), and for the merge queue `--executor-job-merge-queue-token-file` (the key
+   `executor-job-merge-queue-token-file`). Each is optional and is read like
+   `--executor-job-token-file`, which stays required. With any of them given, the frontend
+   verifies run tokens; a class with no file is submitted as `default`.
 
 **The order.** The service first, then the frontends. Give the flags only when every frontend
 runs a release that knows them: an earlier release reads a classed job with its one `default`
 client, gets "unknown" from the service and runs the action again.
 
-**Back out.** Remove the two flags. The frontends then submit every job as the `default` client.
-A job a class client submitted stays readable only by that client, so keep the two token files
-(and the service's two entries) until those operations have ended.
+The merge-queue flag has an order of its own: set it only after every frontend runs a release
+that knows `merge-queue`, and the job service runs one that has the class (direct-js.md,
+"Rolling out `merge-queue`").
+
+**Back out.** Remove the class flags. The frontends then submit every job as the `default` client.
+A job a class client submitted stays readable only by that client, so keep the class token files
+(and the service's class entries) until those operations have ended.
 
 ## The check
 
