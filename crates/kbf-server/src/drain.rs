@@ -277,9 +277,10 @@ impl Drain {
     }
 
     /// Ends the load balancer wait of the drain sequence ([`crate::sequence`]) now, as
-    /// `--drain-lb-wait` running out does: the sequence goes on to refuse new Execute calls
-    /// and send every listener GOAWAY. Given before the sequence reaches its wait, the wait
-    /// is skipped. It ends only that wait; the deadline has [`Drain::pass_deadline`].
+    /// `--drain-lb-wait` running out does: the sequence goes on to close the listeners and
+    /// send each REAPI connection GOAWAY once quiet. Given before the sequence reaches its
+    /// wait, the wait is skipped. It ends only that wait; the deadline has
+    /// [`Drain::pass_deadline`].
     pub fn end_lb_wait(&self) {
         self.lb_wait_over.fire();
     }

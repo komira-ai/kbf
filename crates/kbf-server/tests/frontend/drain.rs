@@ -151,10 +151,40 @@ async fn assert_served_after_the_wait(client: &Client, job: &Job) {
     );
 }
 
+/// A ByteStream write on `client`'s connection with its first chunk sent and the rest held back:
+/// a call kept open on the connection, as a client in the middle of a build keeps one, so the
+/// drain does not send the connection GOAWAY while it is held. Dropping the sender ends it.
+async fn hold_a_call(
+    client: &Client,
+) -> (
+    futures::channel::mpsc::Sender<kbf_proto::google::bytestream::WriteRequest>,
+    tokio::task::JoinHandle<()>,
+) {
+    use futures::SinkExt as _;
+    use kbf_proto::google::bytestream::WriteRequest;
+    use kbf_proto::google::bytestream::byte_stream_client::ByteStreamClient;
+
+    let held = support::Blob::new(vec![3_u8; 1024]);
+    let (mut chunks, sent) = futures::channel::mpsc::channel::<WriteRequest>(2);
+    let mut bytestream = ByteStreamClient::new(client.channel());
+    let writing = tokio::spawn(async move {
+        let _ = bytestream.write(sent).await;
+    });
+    let resource = format!("uploads/held/blobs/{}/1024", held.digest.hash_hex());
+    let first = WriteRequest {
+        resource_name: resource,
+        data: held.data[..512].to_vec(),
+        ..Default::default()
+    };
+    chunks.send(first).await.expect("the first chunk is sent");
+    (chunks, writing)
+}
+
 /// Asserts that in the wait the frontend answers `/readyz` 503 at once and serves on (a unary
 /// call is answered), that when the wait is ended a new Execute on the connection the client
-/// holds is still served, and that the frontend, with nothing open, exits 0 while the client
-/// still holds its connection (sent GOAWAY once quiet).
+/// holds, with an upload of its still open, is served, and that the frontend, once the upload
+/// has ended and nothing is open, exits 0 while the client still holds its connection (sent
+/// GOAWAY once quiet).
 ///
 /// Catches a drain that refuses the new work of a client whose connection stays with it after
 /// the wait: the action fails as an internal error in Buck2.
@@ -182,9 +212,15 @@ async fn the_wait_serves_unary_calls_and_its_end_still_serves_held_connections()
         "a unary call in the wait"
     );
 
+    let (held, writing) = hold_a_call(&client).await;
     a.drain.end_lb_wait();
     leaves_the_wait(a).await;
     assert_served_after_the_wait(&client, &second).await;
+    drop(held);
+    tokio::time::timeout(SAFETY, writing)
+        .await
+        .expect("the held write ends")
+        .expect("its task");
     a.exits().await;
     drop(client);
     pair.stop().await;
@@ -192,7 +228,8 @@ async fn the_wait_serves_unary_calls_and_its_end_still_serves_held_connections()
 
 /// Asserts that a stop signal runs the same sequence: `/readyz` answers 503 once the phase
 /// is `lb_wait` while a unary call is answered, a new Execute on the connection the client
-/// holds is served after the wait is ended, and the frontend exits 0 once it has nothing open.
+/// holds, with an upload of its still open, is served after the wait is ended, and the
+/// frontend exits 0 once it has nothing open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_signal_runs_the_same_sequence() {
     let mut pair = Pair::start_with("drain-signal", &HELD).await;
@@ -217,9 +254,15 @@ async fn a_stop_signal_runs_the_same_sequence() {
         "a unary call in the wait"
     );
 
+    let (held, writing) = hold_a_call(&client).await;
     a.drain.end_lb_wait();
     leaves_the_wait(a).await;
     assert_served_after_the_wait(&client, &second).await;
+    drop(held);
+    tokio::time::timeout(SAFETY, writing)
+        .await
+        .expect("the held write ends")
+        .expect("its task");
     a.exits().await;
     drop(client);
     pair.stop().await;

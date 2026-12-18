@@ -75,11 +75,11 @@ const OPEN_LOOK: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainTiming {
     /// How long `/readyz` answers 503 while everything is still served, so that a load
-    /// balancer's health check sees it before anything is refused: at least its check
+    /// balancer's health check sees it before the listeners close: at least its check
     /// interval times its unhealthy threshold, and the time its routes take to change. 0
     /// goes on at once.
     pub lb_wait: Duration,
-    /// When set, how long after the drain refuses new executions it reports the executions and
+    /// When set, how long after the drain closes its listeners it reports the executions and
     /// calls still open (a WARN, and `deadline_passed` in the drain status). It only stops the waiting
     /// there: nothing is ended, and the drain goes on until they are done. `None`, the
     /// default, reports nothing.

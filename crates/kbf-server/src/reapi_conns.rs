@@ -75,6 +75,17 @@ pub(crate) struct Goaway {
     pub quiet: Duration,
 }
 
+impl Goaway {
+    /// GOAWAY to every connection on `all`, and to each once quiet for [`QUIET`] from `idle`.
+    pub(crate) const fn new(all: oneshot::Receiver<()>, idle: Stop) -> Self {
+        Self {
+            all,
+            idle,
+            quiet: QUIET,
+        }
+    }
+}
+
 /// Serves `routes` with `server` on each connection of `incoming`, each on its own, until
 /// `incoming` ends (the listener is closed) and every connection has closed. A connection is
 /// sent GOAWAY when `goaway` says, and closes once it has answered its calls; nothing else
@@ -199,9 +210,12 @@ impl Calls {
                 .wait_for(|now| now.open == 0)
                 .await
                 .map_or(0, |now| now.begun);
+            // A call that began is looked at first: the quiet time and a call that begins as
+            // it runs out may both be ready at one poll, and the call wins.
             tokio::select! {
-                () = tokio::time::sleep(quiet) => return,
+                biased;
                 _ = census.wait_for(|now| now.begun != begun) => {}
+                () = tokio::time::sleep(quiet) => return,
             }
         }
     }
@@ -259,7 +273,7 @@ where
         let this = self.get_mut();
         let answered = std::task::ready!(this.future.as_mut().poll(cx));
         let call = this.call.take();
-        Poll::Ready(answered.map(|response| response.map(|body| Counted { body, call })))
+        Poll::Ready(answered.map(|response| response.map(|body| Counted { body, _call: call })))
     }
 }
 
@@ -268,7 +282,8 @@ where
 #[derive(Default)]
 pub(crate) struct Counted {
     body: Body,
-    call: Option<Call>,
+    /// Held only to be dropped with the answer.
+    _call: Option<Call>,
 }
 
 impl HttpBody for Counted {

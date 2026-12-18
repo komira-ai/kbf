@@ -115,8 +115,8 @@
 //! **Draining.** A frontend over a state store is taken out of any load balancer by the
 //! drain sequence of [`crate::sequence`], which `POST /v1/frontend/drain` and a stop signal
 //! begin alike: `/readyz` answers 503 at once while everything is still served,
-//! `--drain-lb-wait` later new Execute calls are refused and every listener is sent GOAWAY,
-//! the open executions run until they are done or `--drain-deadline`, and the process exits
+//! `--drain-lb-wait` later the listeners close and each REAPI connection is sent GOAWAY once
+//! quiet, the open executions run until they are done or `--drain-deadline`, and the process exits
 //! 0. Without a state store (tests) the drain is the plain one of [`crate::drain`].
 //!
 //! **Not served here:** the build pages and the blob route of the operator API (they read a
@@ -1245,11 +1245,7 @@ impl<'a> Prepared<'a> {
             let history = crate::history::spawn(history);
             let _recording = AbortOnDrop(tokio::spawn(recording.run()).abort_handle());
             // Each connection is sent GOAWAY on its own once quiet, or all at once by a stop.
-            let goaways = crate::reapi_conns::Goaway {
-                all: goaway,
-                idle: stopper.quiet().clone(),
-                quiet: crate::reapi_conns::QUIET,
-            };
+            let goaways = crate::reapi_conns::Goaway::new(goaway, stopper.quiet().clone());
             let reapi_incoming = Box::pin(reapi_incoming);
             let reapi_listening =
                 crate::reapi_conns::serve(reapi_server, reapi_routes, reapi_incoming, goaways);

@@ -67,7 +67,7 @@ async fn a_connection_is_quiet_once_no_call_has_been_open_for_the_quiet_time() {
     tokio::time::advance(QUIET_TEST - Duration::from_millis(1)).await;
     assert!(
         !done(&mut quiet),
-        "the quiet time ran from the first call's end, not the second's"
+        "quiet before the quiet time had passed since the second call's end"
     );
     tokio::time::advance(Duration::from_millis(1)).await;
     assert!(done(&mut quiet), "not quiet once the quiet time passed");
@@ -339,11 +339,10 @@ async fn a_held_connection_is_its_socket_and_tells_its_drop() {
 }
 
 /// Asserts that a counted answer with no body (what the proxy check answers a call it refuses
-/// with) is at its end, sized empty and counts no call.
+/// with) is at its end and sized empty.
 #[test]
 fn an_empty_counted_answer_is_at_its_end() {
     let empty = Counted::default();
     assert!(empty.is_end_stream());
     assert_eq!(empty.size_hint().exact(), Some(0));
-    assert!(empty.call.is_none());
 }
