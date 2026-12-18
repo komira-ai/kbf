@@ -1,13 +1,15 @@
 //! What a submitted job holds: its network, labels, constraints, needs and the task tool's
 //! flags, and what the executor refuses to submit at all.
 
+use std::time::Duration;
+
 use js_proto::v1::{ExecMode, NetworkLevel, Shape};
 use kbf_front::{ActionLabel, Finished};
 use kbf_job_client::fake::{Fault, Machine};
-use kbf_server::executor::{MintError, TASK_IN_TREE};
+use kbf_server::executor::{ActionFacts, MintError, SizeClass, System, TASK_IN_TREE};
 use tonic::Code;
 
-use crate::rig::{Caller, HOST, Posted, Rig, machine, submits};
+use crate::rig::{Caller, HOST, IMAGE, Posted, Rig, locked, machine, submits};
 
 fn code(finished: &Finished) -> Code {
     match finished {
@@ -120,6 +122,63 @@ async fn a_job_is_sent_its_history_key_from_the_client_else_from_its_paths() {
     rig.submit_sent(4, sent);
     let job = rig.first_job(4).await;
     assert_eq!(job.spec.history_key, "//app/Server:server CppCompile");
+}
+
+/// The facts of a Mojo compile of `komira//src/sdk_exec:sdk_exec` writing `out` under the target.
+fn sdk_exec_compile(out: &str) -> ActionFacts {
+    let path = format!("buck-out/v2/art/komira/7a3c1e9f0b2d4c68/src/sdk_exec/__sdk_exec__/{out}");
+    let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let shape = kbf_server::action_usage::Shape::of(
+        &words(&["mojo_compile", "a.mojo", "-o", &path]),
+        &words(&[&path]),
+    );
+    ActionFacts {
+        image: IMAGE.to_owned(),
+        timeout: Some(Duration::from_secs(60)),
+        system: System::Linux,
+        arch: None,
+        vm: None,
+        fuse_device: false,
+        size_class: SizeClass::of_action(&shape),
+    }
+}
+
+/// Asserts that the jobs of two coverage compiles of one target, one of them new, are sent one
+/// `size-class` label, the target, the kind and the outputs' first directory
+/// (`komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build`), which the job service keeps their
+/// runs under as each job's target class, each its own history key, and the kind as their
+/// `size-fallback`. Catches a new coverage compile whose jobs name no class its siblings teach,
+/// so that with no history of its own the only history it has is its kind's.
+#[tokio::test]
+async fn a_new_compile_is_sent_the_class_of_its_targets_compiles_under_its_first_directory() {
+    let rig = Rig::start(&[HOST], |_| {}).await;
+    let mut jobs = Vec::new();
+    for (tag, out) in [
+        (3, "cov/tests/test_run_sql_cte/test_run_sql_cte"),
+        (5, "cov/tests/test_run_plan_control/test_run_plan_control"),
+    ] {
+        *locked(&rig.inputs.facts) = Ok(sdk_exec_compile(out));
+        let _caller = rig.submit(tag);
+        jobs.push(rig.first_job(tag).await);
+    }
+    for (job, out) in jobs.iter().zip([
+        "cov/tests/test_run_sql_cte/test_run_sql_cte",
+        "cov/tests/test_run_plan_control/test_run_plan_control",
+    ]) {
+        let labels = &job.spec.labels;
+        assert_eq!(
+            labels.get("size-class").map(String::as_str),
+            Some("komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build")
+        );
+        assert_eq!(
+            labels.get("size-fallback").map(String::as_str),
+            Some("mojo_compile.build.kind")
+        );
+        assert_eq!(
+            job.spec.history_key,
+            format!("komira//src/sdk_exec:sdk_exec mojo_compile {out}")
+        );
+    }
 }
 
 /// Catches a job the preparation refuses (an input not held, a tree over budget) being run

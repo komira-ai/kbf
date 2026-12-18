@@ -826,3 +826,53 @@ fn a_rust_units_paths_lose_the_cargo_unit_hash_with_its_name() {
         Some("kbf//crates/kbf-front:t rustc ef71487f6b/o")
     );
 }
+
+/// Asserts that a new coverage compile of a target (`cov/tests/test_run_plan_control/...`, never
+/// run) is the class of the target's other coverage compiles (`cov/tests/test_run_sql_cte/...`),
+/// `komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build`, while each keeps a history key of its
+/// own; that the same target's compiles under another first directory (`tests/`, `ungated/`) are
+/// classes of their own, and another target's coverage compile another class; and that all of
+/// them name the one kind, `mojo_compile.build.kind`, as their fallback. The job service keeps
+/// that class's runs as the job's target class, its siblings' history. Catches a new coverage
+/// compile whose only history but its own is its kind's (the kind's mostly small compiles, a few
+/// GiB, where its siblings hold 16 to 25 GiB), siblings split by their file name, a
+/// library compile pooled with its target's test binaries, and the kind dropped as the last
+/// fallback.
+#[test]
+fn a_compile_is_classed_with_its_targets_compiles_under_its_first_directory() {
+    let new = sdk_exec_compile(
+        CFG,
+        "cov/tests/test_run_plan_control/test_run_plan_control",
+        "a.mojo",
+    );
+    let ran = sdk_exec_compile(
+        "0123456789abcdef",
+        "cov/tests/test_run_sql_cte/test_run_sql_cte",
+        "b.mojo",
+    );
+    assert_eq!(
+        new.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build"
+    );
+    assert_eq!(new.as_str(), ran.as_str());
+    assert_ne!(new.history_key(&none_sent()), ran.history_key(&none_sent()));
+    let tests = sdk_exec_compile(CFG, "tests/test_run_sql_cte/test_run_sql_cte", "a.mojo");
+    let library = sdk_exec_compile(CFG, "ungated/sdk_exec.mojoc", "a.mojo");
+    assert_eq!(
+        tests.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.tests.build"
+    );
+    assert_eq!(
+        library.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.ungated.build"
+    );
+    let other = format!("buck-out/v2/art/komira/{CFG}/src/json/__json__/cov/tests/t/t");
+    let other = SizeClass::of_action(&shape(&["mojo_compile", "a.mojo", "-o", &other], &[&other]));
+    assert_eq!(
+        other.as_str(),
+        "komira.src.json.json.mojo_compile.cov.build"
+    );
+    for class in [&new, &ran, &tests, &library, &other] {
+        assert_eq!(class.kind(), Some("mojo_compile.build.kind"), "{class:?}");
+    }
+}
