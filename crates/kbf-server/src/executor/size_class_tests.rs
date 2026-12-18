@@ -1,6 +1,6 @@
 use kbf_front::ActionLabel;
 
-use super::{SizeClass, fnv1a, unit_named, written};
+use super::{SizeClass, first_dir, fnv1a, unit_named, written};
 use crate::action_usage::Shape;
 
 /// A configuration hash buck2 puts after the cell.
@@ -603,10 +603,11 @@ fn two_commits_of_one_rust_unit_step_are_one_key_and_one_class() {
         )
     );
     assert_eq!(next, lint);
-    // `kbf.crates.kbf-front.kbf-front-0.1.0_lint.toolchains.__busybox_pin__.busybox.build`, cut.
+    // `kbf.crates.kbf-front.kbf-front-0.1.0_lint.toolchains.__busybox_pin__.busybox.out.build`,
+    // cut: its output's first directory, `out`, is a word of it.
     assert_eq!(
         lint.as_str(),
-        "toolchains.__busybox_pin__.busybox.build-4557f0c7a9c0a22e"
+        "toolchains.__busybox_pin__.busybox.out.build-7d84faee5e680dfc"
     );
     assert_eq!(
         lint.kind(),
@@ -701,10 +702,128 @@ fn two_actions_of_one_target_are_two_keys_and_one_action_at_two_commits_is_one()
         content_mode.history_key(&none_sent()).as_deref(),
         Some(keys[3].as_str())
     );
-    // The class and the kind are not split: only the key names the action.
+    // The class is the target, the kind and the first directory, the kind the kind alone: the
+    // key names the action.
+    let cov = sdk_exec_compile(CFG, out, "a.mojo");
+    assert_eq!(next_commit.as_str(), cov.as_str());
+    assert_eq!(
+        next_commit.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build"
+    );
     let library = sdk_exec_compile(CFG, "ungated/sdk_exec.mojoc", "a.mojo");
-    assert_eq!(next_commit.as_str(), library.as_str());
     assert_eq!(next_commit.kind(), library.kind());
+}
+
+/// Asserts that a new coverage compile of a target (`cov/tests/test_run_plan_control/...`, never
+/// run) is the class of the target's other coverage compiles (`cov/tests/test_run_sql_cte/...`),
+/// `komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build`, while each keeps a history key of its
+/// own; that the same target's compiles under another first directory (`tests/`, `ungated/`) are
+/// classes of their own, and another target's coverage compile another class; and that all of
+/// them name the one kind, `mojo_compile.build.kind`, as their fallback. The job service keeps
+/// that class's runs as the job's target class, its siblings' history. Catches a new coverage
+/// compile whose only history but its own is its kind's (the kind's mostly small compiles, a few
+/// GiB, where its siblings hold 16 to 25 GiB), siblings split by their file name, a
+/// library compile pooled with its target's test binaries, and the kind dropped as the last
+/// fallback.
+#[test]
+fn a_compile_is_classed_with_its_targets_compiles_under_its_first_directory() {
+    let new = sdk_exec_compile(
+        CFG,
+        "cov/tests/test_run_plan_control/test_run_plan_control",
+        "a.mojo",
+    );
+    let ran = sdk_exec_compile(
+        "0123456789abcdef",
+        "cov/tests/test_run_sql_cte/test_run_sql_cte",
+        "b.mojo",
+    );
+    assert_eq!(
+        new.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build"
+    );
+    assert_eq!(new.as_str(), ran.as_str());
+    assert_ne!(new.history_key(&none_sent()), ran.history_key(&none_sent()));
+    let tests = sdk_exec_compile(CFG, "tests/test_run_sql_cte/test_run_sql_cte", "a.mojo");
+    let library = sdk_exec_compile(CFG, "ungated/sdk_exec.mojoc", "a.mojo");
+    assert_eq!(
+        tests.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.tests.build"
+    );
+    assert_eq!(
+        library.as_str(),
+        "komira.src.sdk_exec.sdk_exec.mojo_compile.ungated.build"
+    );
+    let other = format!("buck-out/v2/art/komira/{CFG}/src/json/__json__/cov/tests/t/t");
+    let other = SizeClass::of_action(&shape(&["mojo_compile", "a.mojo", "-o", &other], &[&other]));
+    assert_eq!(
+        other.as_str(),
+        "komira.src.json.json.mojo_compile.cov.build"
+    );
+    for class in [&new, &ran, &tests, &library, &other] {
+        assert_eq!(class.kind(), Some("mojo_compile.build.kind"), "{class:?}");
+    }
+}
+
+/// Asserts that a path's first directory is the part before its first `/` when that part is not
+/// empty and something follows it, and that a file directly under the target's directory, a path
+/// that starts with `/`, a directory with nothing under it and an empty path have none. Catches an
+/// empty word in a class, and a file's own name taken as its directory (each file a class).
+#[test]
+fn a_paths_first_directory_is_a_word_before_more_of_the_path() {
+    assert_eq!(first_dir("cov/tests/t/t"), Some("cov"));
+    assert_eq!(first_dir("obj/a.o"), Some("obj"));
+    for none in ["o", "/o", "obj/", ""] {
+        assert_eq!(first_dir(none), None, "{none:?}");
+    }
+}
+
+/// Asserts that an action with no first directory under its target keeps the class of its target
+/// and kind (an output written directly under the target's directory), that one with a first
+/// directory names it after the kind, that an action with no program keeps `<target> build`
+/// whatever its path, and that one whose target makes no history key (not printable ASCII), whose
+/// class is then its own, keeps the class it had. Catches a class split by a file name, the class
+/// of a job with no key of its own renamed (its history lost), and a directory word for an action
+/// the job service sizes by its label alone.
+#[test]
+fn an_action_with_no_first_directory_or_no_key_keeps_its_target_and_kind_class() {
+    let class = |argv: &[&str], file: &str| {
+        let out = format!("buck-out/v2/art/root/{CFG}/pkg/__t__/{file}");
+        SizeClass::of_action(&shape(argv, &[&out]))
+    };
+    assert_eq!(class(&["cc"], "o").as_str(), "root.pkg.t.cc.build");
+    assert_eq!(
+        class(&["cc"], "obj/a.o").as_str(),
+        "root.pkg.t.cc.obj.build"
+    );
+    assert_eq!(class(&[], "obj/a.o").as_str(), "root.pkg.t.build");
+    assert_eq!(class(&[], "obj/a.o").kind(), None);
+    let accented = format!("buck-out/v2/art/root/{CFG}/pkg/__été__/obj/a.o");
+    let unprintable = SizeClass::of_action(&shape(&["cc"], &[&accented]));
+    assert_eq!(unprintable.history_key(&none_sent()), None);
+    assert_eq!(unprintable.as_str(), "root.pkg.t.cc.build");
+}
+
+/// Asserts that a long target's compiles under two first directories and with none are three
+/// classes, each a label value cut to its last words with the hash of its whole name, the first
+/// directory and the test-or-build word kept in the cut. Catches a cut that drops the directory,
+/// which would pool a long target's coverage compiles with its library's.
+#[test]
+fn a_long_targets_first_directory_is_kept_where_its_class_is_cut() {
+    let pkg = "very_long_package_name/".repeat(3);
+    let class = |file: &str| {
+        let out = format!("buck-out/v2/art/root/{CFG}/komira/crates/{pkg}__integration__/{file}");
+        SizeClass::of_action(&shape(&["cc"], &[&out]))
+    };
+    let (cov, tests, none) = (class("cov/a/a"), class("tests/a/a"), class("o"));
+    assert!(cov.as_str().contains(".cc.cov.build-"), "{cov:?}");
+    assert!(tests.as_str().contains(".cc.tests.build-"), "{tests:?}");
+    assert!(none.as_str().contains(".cc.build-"), "{none:?}");
+    for one in [&cov, &tests, &none] {
+        assert!(is_label_value(one.as_str()), "{one:?}");
+    }
+    assert_eq!(class("cov/b/b").as_str(), cov.as_str());
+    assert_ne!(cov.as_str(), tests.as_str());
+    assert_ne!(cov.as_str(), none.as_str());
 }
 
 /// Asserts that an action with several outputs is keyed by the first of its output paths under

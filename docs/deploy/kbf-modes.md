@@ -216,8 +216,11 @@ cargo unit hash, `kbf-front-0.1.0_lint` for `kbf-front-0.1.0_ef71487f6b_lint`, i
 and `action_mnemonic` when it sends both, which Buck2 does not), under which the job service keeps its history, and a `size-class` label, the action's build target, the words of its
 kind (below) and whether it is a test run (`rustc` building `root//crates/kbf-server:kbf-server` is
 `root.crates.kbf-server.kbf-server.rustc.build`, so one target's compile, link, gate and coverage
-actions are each their own class; an action whose output paths name no target is `shape.` and its
-shape key),
+actions are each their own class; with the first directory of its output path under the target
+before the test-or-build word when it has one, so a target's compiles that write under `cov/` are
+one class and those under `tests/` another, `komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build`,
+which the job service keeps as the job's target class, its sibling actions' runs; an action whose
+output paths name no target is `shape.` and its shape key),
 and a `size-fallback` label, the action's kind: what runs, its program and a subcommand or flag
 of it, and whether it is a test run (`zig cc …` built is `zig.cc.build.kind`, `env bash
 <genrule.sh>` is `env.bash.build.kind`; an action with no arguments has none). The job service

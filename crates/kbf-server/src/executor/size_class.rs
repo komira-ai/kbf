@@ -24,6 +24,23 @@
 //! kind words, which repeat the target, so its class is nearly always cut
 //! (`crates.kbf-server.__kbf-server__.test.test-<16 hex>`).
 //!
+//! **The first directory.** An action whose history key (below) holds its output path, and whose
+//! path has a directory under its target's (`cov/` of `cov/tests/test_run_sql_cte/
+//! test_run_sql_cte`), has that directory's name after its kind words:
+//! `<target> <kind words> <first directory> build`
+//! (`komira.src.sdk_exec.sdk_exec.mojo_compile.cov.build`). Its class is then its siblings':
+//! the target's actions of its kind that write under the same directory, a Mojo target's coverage
+//! compiles of its test binaries (`cov/`), its test binaries' compiles (`tests/`) or its library's
+//! (`ungated/`), each group alike in size where the target's compiles together are not. The job
+//! service keeps the class's runs, when the job also sends a history key, as the job's target
+//! class (jobscheduler's `docs/design/sizing.md`, section 7.8): a new action, whose history key
+//! has no run, has its siblings' runs there and the kind's in its fallback class. The service's
+//! mean memory charge reads the target class before the kind; its booking reads the kind. An output
+//! written directly under the target's directory has no first directory, and an action with no
+//! history key of its paths keeps the class without one: its label is then the class the job
+//! service keeps its own history under, and keeps that history.
+//!
+//!
 //! **The cargo unit hash.** buildrules names a Rust unit's target after its cargo unit id,
 //! `<crate>-<version>:<10 hex>` with `_` for `:`, the hex the hash of the unit's body, and adds
 //! the step after it (`_lint`, `_typecheck`, `_flycheck`, `_cov`, and `__bin` for a binary):
@@ -41,7 +58,9 @@
 //! The words are joined as written, so a target whose name ends in what reads as a kind word
 //! (`root//a:b.cc` built by a program with no kind words) writes the class of another target's
 //! kind (`root//a:b` built by `cc`); the same holds of target names alone (`cell//a:b` and
-//! `cell//:a.b`) under jobscheduler's rule. Such targets share a history.
+//! `cell//:a.b`) under jobscheduler's rule, and of a first directory and a kind's second word
+//! (`cc` writing under `obj/` and `cc obj` writing a file directly under the target). Such
+//! actions share a history.
 //!
 //! An action whose paths name no target has the class of its shape's key
 //! ([`crate::action_usage::ShapeKey`], `shape.<16 hex digits>`): what stays the same across builds of one action, so its runs
@@ -136,7 +155,8 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// and ends with a letter or a digit.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SizeClass {
-    /// The class: the target, the kind's words and whether it is a test, or the shape's key.
+    /// The class: the target, the kind's words, the first directory of its output path under the
+    /// target when it has one and a history key, and whether it is a test; or the shape's key.
     class: String,
     /// The kind: what runs, and whether it is a test; `None` for an action with no program.
     kind: Option<String>,
@@ -155,21 +175,31 @@ impl SizeClass {
         let words = kind_words(&shape.program);
         let label = shape.target.as_ref().map(|target| target.label.as_str());
         let target = label.map(unit_named);
-        let class = match (&target, &words) {
-            // Never empty: the test-or-build word is a word.
-            (Some(target), Some(words)) => written(&format!("{target} {words} {test}")),
-            (Some(target), None) => written(&format!("{target} {test}")),
-            (None, _) => format!("shape.{}", shape.key),
-        };
-        let history_key = match (label, &target, &words) {
-            (Some(label), Some(target), Some(words)) => {
+        let path = label.and_then(|label| output_under(&shape.outputs, label));
+        let history_key = match (&target, &words) {
+            (Some(target), Some(words)) => {
                 let mode = if shape.test { " test" } else { "" };
                 let named = format!("{target} {words}{mode}");
-                output_under(&shape.outputs, label)
+                path.as_ref()
                     .and_then(|path| history_key(&format!("{named} {path}")))
                     .or_else(|| history_key(&named))
             }
             _ => None,
+        };
+        // The siblings' directory, only for a job its history key names: without a key the
+        // class is the job's own, and stays what it was.
+        let dir = path
+            .as_deref()
+            .and_then(first_dir)
+            .filter(|_| history_key.is_some());
+        let class = match (&target, &words, dir) {
+            // Never empty: the test-or-build word is a word.
+            (Some(target), Some(words), Some(dir)) => {
+                written(&format!("{target} {words} {dir} {test}"))
+            }
+            (Some(target), Some(words), None) => written(&format!("{target} {words} {test}")),
+            (Some(target), None, _) => written(&format!("{target} {test}")),
+            (None, _, _) => format!("shape.{}", shape.key),
         };
         Self {
             class,
@@ -233,6 +263,15 @@ fn output_under(outputs: &[String], label: &str) -> Option<String> {
         .find_map(|output| output.strip_prefix(&dir))
         .filter(|path| !path.is_empty())?;
     Some(path.replace(name, &unit_named(name)))
+}
+
+/// The first directory of `path`, an output path under its target's directory: the part before
+/// its first `/`, when that part is not empty and something follows the `/`; `None` for a file
+/// directly under the target's directory. `cov/tests/t/t` is `cov`; `sdk_exec.mojoc` has none.
+fn first_dir(path: &str) -> Option<&str> {
+    path.split_once('/')
+        .filter(|(dir, rest)| !dir.is_empty() && !rest.is_empty())
+        .map(|(dir, _)| dir)
 }
 
 /// `label` without buildrules' cargo unit hash (see the module docs): the `_<10 lowercase hex>`
