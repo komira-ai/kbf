@@ -88,11 +88,16 @@ impl Rig {
 
 /// Asserts that `begin` says it was the first (a second call is not) and answers not ready
 /// before it returns; that in the wait the frontend refuses nothing and sends no GOAWAY; that
-/// when the wait is over new Execute calls are refused and the REAPI, worker and operator
-/// listeners are sent GOAWAY; and that an open execution keeps the drain going until it is gone, when the drain
-/// ends, closing.
+/// when the wait is over new Execute calls are still taken, the REAPI connections are not all
+/// sent GOAWAY at once but each is to be sent it once quiet, and the worker and operator
+/// listeners are sent GOAWAY; and that an open execution keeps the drain going until it is
+/// gone, when the drain ends, closing.
+///
+/// Catches a drain that refuses a new Execute on a connection its client still holds, or
+/// sends GOAWAY to a connection with a call open, when the load balancer wait ends: a client
+/// whose connections all stay with this frontend fails the action it starts then.
 #[tokio::test(start_paused = true)]
-async fn the_wait_serves_everything_and_the_end_of_it_refuses_and_sends_goaway() {
+async fn the_wait_serves_everything_and_the_end_of_it_sends_goaway_once_quiet() {
     let mut rig = Rig::new(timing(10, 900));
     let open = rig.backend.metrics().execute.open_executions.raise();
 
@@ -109,8 +114,12 @@ async fn the_wait_serves_everything_and_the_end_of_it_refuses_and_sends_goaway()
 
     tokio::time::sleep(Duration::from_millis(2)).await;
     assert_eq!(rig.drain.phase(), Phase::Draining);
-    assert!(rig.closing.draining(), "new calls taken after the wait");
-    assert_eq!(rig.goaway.try_recv(), Ok(()));
+    assert!(!rig.closing.draining(), "new calls refused after the wait");
+    assert!(
+        rig.goaway.try_recv().is_err(),
+        "every connection sent GOAWAY at once"
+    );
+    assert!(rig.drain.quiet().fired().now_or_never().is_some());
     assert!(rig.worker.fired().now_or_never().is_some());
     assert!(rig.api.fired().now_or_never().is_some());
 

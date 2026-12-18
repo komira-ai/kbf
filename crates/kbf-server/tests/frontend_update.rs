@@ -18,11 +18,15 @@ mod support;
 #[path = "frontend_update/rig.rs"]
 mod rig;
 
+use std::time::Duration;
+
 use kbf_proto::google::longrunning::Operation;
+use kbf_proto::reapi::content_addressable_storage_client::ContentAddressableStorageClient;
 use kbf_proto::reapi::execution_stage::Value as ExecStage;
+use kbf_proto::reapi::{BatchUpdateBlobsRequest, batch_update_blobs_request};
 use kbf_server::drain::Phase;
 use rig::{Farm, Front};
-use support::{Job, done, response, stage};
+use support::{Client, Job, done, response, stage};
 use tonic::Streaming;
 
 /// Reads `ops` until the update that says the action is executing.
@@ -53,8 +57,9 @@ async fn succeeds(ops: &mut Streaming<Operation>, what: &str) {
     );
 }
 
-/// Gives the old frontend its stop signal and ends its load balancer wait: from then on it
-/// refuses new Execute calls and its listeners are sent GOAWAY, and it waits for its streams.
+/// Gives the old frontend its stop signal and ends its load balancer wait: from then on its
+/// listeners take no new connection, each connection it has is sent GOAWAY once it has had no
+/// call open for a moment, and it waits for its streams.
 async fn update(old: &mut Front) {
     old.signal();
     old.reaches(Phase::LbWait).await;
@@ -167,4 +172,159 @@ async fn an_action_queued_before_an_update_runs_after_it_and_succeeds() {
         .await
         .expect("the old frontend ends without an error");
     assert_eq!(farm.jobs.jobs().len(), 2, "an action was run twice");
+}
+
+/// How many connections the client holds to the old frontend, as Buck2 keeps a pool of them:
+/// each has an action of its own running on it when the update comes, so none is quiet.
+const POOL: usize = 3;
+
+/// How many times the client starts an action on each of its connections once the old
+/// frontend's load balancer wait is over.
+const ROUNDS: usize = 2;
+
+/// A bound on the old frontend's stand-down once its last call has ended, which only a hang
+/// reaches: its connections are sent GOAWAY once each has been quiet for a moment.
+const STAND_DOWN: Duration = Duration::from_secs(60);
+
+/// Uploads the blobs of `job` on `client`'s connection, and returns the status of a call that
+/// is refused or whose connection closed.
+async fn try_upload(client: &Client, job: &Job) -> Result<(), tonic::Status> {
+    let requests = job
+        .blobs()
+        .iter()
+        .map(|blob| batch_update_blobs_request::Request {
+            digest: Some(blob.proto.clone()),
+            data: blob.data.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let request = BatchUpdateBlobsRequest {
+        requests,
+        ..Default::default()
+    };
+    let answer = ContentAddressableStorageClient::new(client.channel())
+        .batch_update_blobs(request)
+        .await?;
+    for blob in answer.into_inner().responses {
+        assert_eq!(blob.status.expect("a status").code, 0, "{:?}", blob.digest);
+    }
+    Ok(())
+}
+
+/// Starts `job` on `client`'s connection, as a build starts an action: its inputs uploaded,
+/// then its Execute, whose stream has said it executes once the farm runs its job. Fails,
+/// naming `what`, when the upload or the Execute is refused or its connection closed.
+async fn starts(
+    farm: &Farm,
+    client: &Client,
+    job: &Job,
+    what: &str,
+) -> (String, Streaming<Operation>) {
+    if let Err(status) = try_upload(client, job).await {
+        panic!("{what}: the upload was refused or its connection closed: {status:?}");
+    }
+    let started = client.execute_with(&job.action, false).await;
+    let mut ops = started.unwrap_or_else(|status| {
+        panic!("{what}: the Execute was refused or its connection closed: {status:?}")
+    });
+    let id = farm.job_of(&job.action).await;
+    farm.runs(&id);
+    executing(&mut ops).await;
+    (id, ops)
+}
+
+/// Asserts that a client which holds its connections to the old frontend through an update, as
+/// Buck2 holds its pool through a load balancer that moves only new connections, has every
+/// action it starts on them served: before the stop signal, in the load balancer wait, and
+/// once the wait is over, while each connection still has an action running. Every action
+/// succeeds on its stream, the old frontend stays `draining` while any call of the client is
+/// open, and stands down and exits once they have ended and the connections the client still
+/// holds have been quiet. No action runs twice.
+///
+/// Catches an update that fails the actions a build starts during the hand-over: a drain that
+/// refuses a new Execute on a connection its client holds, or sends that connection GOAWAY with
+/// a call open, which loses the client's next call on it (Buck2 then makes the start again on
+/// the next connection of its pool, which is the old frontend's too, and fails the action).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_action_started_on_the_old_frontends_connections_during_an_update_is_served() {
+    let farm = Farm::start("pool").await;
+    let mut old = farm.front("front-old");
+    let mut pool = Vec::new();
+    let mut running = Vec::new();
+    for n in 0..POOL {
+        let client = old.client().await;
+        let job = Job::new(&format!("running on connection {n} across the update"), &[]);
+        let (id, ops) = starts(
+            &farm,
+            &client,
+            &job,
+            &format!("connection {n}, before the update"),
+        )
+        .await;
+        running.push((job, id, ops));
+        pool.push(client);
+    }
+    let new = farm.front("front-new");
+
+    old.signal();
+    old.reaches(Phase::LbWait).await;
+    let mut started = Vec::new();
+    for (n, client) in pool.iter().enumerate() {
+        let job = Job::new(&format!("started in the wait on connection {n}"), &[]);
+        let what = format!("connection {n}, in the load balancer wait");
+        let (id, ops) = starts(&farm, client, &job, &what).await;
+        started.push((job, id, ops, what));
+    }
+    old.drain.end_lb_wait();
+    old.reaches(Phase::Draining).await;
+    for round in 0..ROUNDS {
+        for (n, client) in pool.iter().enumerate() {
+            let job = Job::new(
+                &format!("started after the wait, round {round}, connection {n}"),
+                &[],
+            );
+            let what = format!("connection {n}, round {round} after the wait");
+            let (id, ops) = starts(&farm, client, &job, &what).await;
+            started.push((job, id, ops, what));
+        }
+    }
+    // A connection the client opens now is the load balancer's to place: on the new frontend.
+    let fresh = new.client().await;
+    let moved = Job::new("started on a new connection", &[]);
+    let (moved_id, mut moved_ops) = starts(&farm, &fresh, &moved, "a new connection").await;
+
+    for (job, id, ops, what) in &mut started {
+        farm.finishes(id, &job.action).await;
+        succeeds(ops, what).await;
+    }
+    farm.finishes(&moved_id, &moved.action).await;
+    succeeds(&mut moved_ops, "the action on a new connection").await;
+    for (n, (job, id, ops)) in running.iter_mut().enumerate() {
+        assert_eq!(
+            old.drain.phase(),
+            Phase::Draining,
+            "{} actions open",
+            POOL - n
+        );
+        assert!(
+            !old.has_ended(),
+            "the old frontend stopped with an action open"
+        );
+        farm.finishes(id, &job.action).await;
+        succeeds(ops, &format!("the action running on connection {n}")).await;
+    }
+
+    // The client still holds its connections: the old frontend closes them once quiet.
+    let mut phases = old.drain.phases();
+    let closing = tokio::time::timeout(STAND_DOWN, phases.wait_for(|now| *now == Phase::Closing));
+    closing
+        .await
+        .expect("the old frontend stands down in time")
+        .expect("its drain is alive");
+    old.exits()
+        .await
+        .expect("the old frontend ends without an error");
+    drop(pool);
+    let all = POOL + POOL + POOL * ROUNDS + 1;
+    assert_eq!(farm.jobs.jobs().len(), all, "an action was run twice");
 }

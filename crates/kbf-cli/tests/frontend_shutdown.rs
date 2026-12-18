@@ -90,8 +90,8 @@ async fn sigterm_keeps_a_running_stream_when_there_is_no_deadline() {
 
 /// What a rolling update relies on (`docs/deploy/swarm-frontend.md`): an Execute open when the
 /// stop signal comes is followed to its answer while the frontend drains, and the client gets
-/// that answer on the same stream. The drain is past its load balancer wait (new executions
-/// refused, every listener sent GOAWAY) before the job ends. The job is then lost by its host
+/// that answer on the same stream. The drain is past its load balancer wait (its listeners
+/// closed) before the job ends. The job is then lost by its host
 /// three times: the executor submits the operation's second and third attempt during the drain,
 /// and at the third ending it answers the client with a done operation, UNAVAILABLE, its last
 /// attempt spent. Then the frontend, with nothing left to answer, exits 0 by itself while the
@@ -211,40 +211,38 @@ async fn a_second_sigterm_ends_the_drain() {
 }
 
 /// Catches a drain endpoint that does not drain the process: `POST /v1/frontend/drain` takes it
-/// out of `/readyz`, refuses a new Execute, and keeps the open stream; the process then exits 0
-/// by itself when the stream is gone, with no signal (so the run writes its coverage). The
-/// defect it catches is the endpoint answering 200 and doing nothing.
+/// out of `/readyz` and keeps the open stream; a new Execute on the connection the client holds
+/// is still taken, as a load balancer moves only new connections and the client has no other
+/// frontend to send it to; the process then exits 0 by itself when the streams are gone, with
+/// no signal (so the run writes its coverage). The defect it catches is the endpoint answering
+/// 200 and doing nothing, or a drain that fails the new work of a client it still holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_drain_endpoint_drains_the_process_and_it_exits_when_the_streams_are_done() {
     let mut rig = Rig::start("endpoint", &[]).await;
     let (executed, _) = rig.run_on_a_host("drained in the process").await;
-    // The second action's inputs are uploaded before the drain: once the drain has sent the
-    // connection GOAWAY, an upload on it fails too, and the test is about the Execute.
     let again = rig.action("a second action during the drain").await;
 
     let (code, body) = rig.api("POST", "/v1/frontend/drain").await;
     assert_eq!(code, 200, "{body}");
     rig.not_ready().await;
     rig.draining().await;
-    // UNAVAILABLE from the service, or a transport error once the connection has been sent
-    // GOAWAY, as the answer to the call or as the first message of its stream: either way the
-    // call is not taken (the drain below still counts one open execution).
-    if let Ok(mut stream) = rig.execute(&again).await {
-        let first = tokio::time::timeout(PROMPT, stream.message())
-            .await
-            .expect("an answer in time");
-        first.expect_err("a new Execute during the drain");
-    }
+    let taken = rig.execute(&again).await;
+    let mut taken = taken.expect("a new Execute during the drain is taken");
+    let first = tokio::time::timeout(PROMPT, taken.message())
+        .await
+        .expect("an answer in time");
+    let first = first.expect("a new Execute during the drain is served");
+    assert!(first.is_some(), "the stream of a new Execute ended at once");
     let drain = rig.drain().await;
     assert_eq!(drain["draining"], true, "{drain}");
-    assert_eq!(drain["open_executions"], 1, "{drain}");
+    assert_eq!(drain["open_executions"], 2, "{drain}");
     assert!(
         rig.frontend.child.try_wait().expect("try_wait").is_none(),
         "the frontend exited with a stream open"
     );
 
     // The client goes away; the frontend has nothing left to wait for and exits 0.
-    drop(executed);
+    drop((executed, taken));
     let status = rig.frontend.exited(PROMPT).await;
     assert!(status.success(), "kbf exited with {status}");
 }
