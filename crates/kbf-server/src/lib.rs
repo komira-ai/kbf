@@ -109,7 +109,6 @@ pub mod raft_log;
 mod ram_drain;
 pub mod read_limit;
 mod ready;
-mod reapi_conns;
 mod rebuild;
 pub mod release;
 pub mod replication;

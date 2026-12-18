@@ -94,7 +94,7 @@ An update cuts no build that is in flight on the old task. From the stop signal 
 
 The test `sigterm_answers_an_open_execute_whose_job_ends_during_the_drain`
 (`crates/kbf-cli/tests/frontend_shutdown.rs`) holds a real frontend to this. It sends SIGTERM
-to a frontend with a running action and lets the drain close its listeners.
+to a frontend with a running action and lets the drain refuse new executions and send GOAWAY.
 Then the fake job service loses the action's job three times, so its last attempt is spent. The
 test expects the UNAVAILABLE answer on the original stream, followed by the process exiting 0 by
 itself.
@@ -108,24 +108,16 @@ Only these end a stream that is still open:
 | a load balancer in front that closes a draining task's connections | it must stop sending new connections to a task whose `/readyz` answers 503, and leave its open ones to end. A TCP proxy needs no idle timeout and must not close connections when a health check fails |
 | a connection that moves nothing either way for `--http2-keepalive-interval-secs` plus `--http2-keepalive-timeout-secs` (30 + 120 s by default) | the frontend closes it, draining or not, since its client is taken for gone |
 
-An update fails no Execute that starts during the hand-over either. A load balancer that
-passes TCP through (Envoy here) moves only new connections, so a client's connections to the
-old task stay with it, and a call made on one of them can go nowhere else: the old task serves
-every call on them, a new Execute included, for the whole drain. It sends a REAPI connection
-GOAWAY only once the connection has had no call open for 2 seconds, so that the client's next
-call opens a new connection, which goes to the new task. The test
-`every_action_started_on_the_old_frontends_connections_during_an_update_is_served`
-(`crates/kbf-server/tests/frontend_update.rs`) holds two frontends in one farm to this.
-
-A connection is never sent GOAWAY with a call open, because an HTTP/2 client built on hyper
-(Buck2's, through tonic) learns of a GOAWAY only when it next hands the connection a call. When
-the connection still has a stream open, that call is dropped in the client, never sent, and
-fails with `hyper::Error(Canceled, "connection closed")` (gRPC CANCELLED, `operation was
-canceled`). Buck2 keeps a pool of connections and opens each attempt of an Execute on the next
-one, so a drain that sent every connection of its pool GOAWAY at once, each with an action
-running on it, failed the action: its five attempts met five such connections within seconds.
-What is left is a call that races the GOAWAY on a connection quiet for 2 seconds: the frontend
-has no record of it, and it costs its client one attempt, which goes to a new connection.
+A call the client never sent is not the frontend's to answer. The drain's GOAWAY tells a
+client to open no new call on the connection, and an HTTP/2 client built on hyper (Buck2's,
+through tonic) learns that only when it next hands the connection a call: that call is
+dropped in the client, never sent, and fails with `hyper::Error(Canceled, "connection
+closed")` (gRPC CANCELLED, `operation was canceled`). The connection stays open after the
+GOAWAY for as long as a stream on it runs, so the dropped call can come minutes into the
+drain, when the first call after a long action is made (the download of its outputs). The
+frontend has no record of such a call, and it is not a cut: a cut is the WARN below, or a
+closed-call line of `kbf_reapi_calls_closed_total` for the call. hyper returns the call
+unsent so that its caller can send it again on a new connection, which the client must do.
 
 The last row has nothing to do with an update. When the network path between clients and the
 frontends drops established connections, every stream on them fails, whichever task they reach,

@@ -543,9 +543,9 @@ impl Rig {
         }
     }
 
-    /// Waits until the drain reports the phase `draining`: its listeners take no new connection
-    /// from then on, while a connection it has still serves new calls. `/readyz` turns 503
-    /// earlier, at the start of the load balancer's wait (`lb_wait`).
+    /// Waits until the drain reports the phase `draining`: new Execute calls are refused from
+    /// then on. `/readyz` turns 503 earlier, at the start of the load balancer's wait
+    /// (`lb_wait`), while new calls are still taken.
     pub async fn draining(&self) {
         let deadline = Instant::now() + PROMPT;
         while self.drain().await["phase"] != "draining" {

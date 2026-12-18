@@ -196,7 +196,7 @@ sequenceDiagram
     E->>E: add B to kbf_reapi
     W->>A: SIGTERM
     A-->>E: /readyz 503 (new connections go to B)
-    Note over A: lb_wait, close listeners, GOAWAY each connection once quiet
+    Note over A: lb_wait, refuse new Execute, close intake (the queue goes to B)
     A->>S: workers js:g.A-n draining
     loop until no open execution
         A->>A: poll own jobs, ingest, report, delete rows
@@ -436,8 +436,7 @@ per-stream routing, `docs/deploy/kbf-modes.md`, "The one-port proxy"); the Swarm
 does that passthrough does not is balance per stream: a Buck2 connection stays on the frontend it landed on, so after an update a
 long-lived Buck2 daemon keeps using the old (draining) frontend until it reconnects, and the old frontend lives that long
 (`stop_grace_period` is a year, so nothing cuts it). That is the cost of never failing a build; it is bounded by the clients' own
-connection life, and the drain's GOAWAY (step 3, sent to each connection once it has had no call open for 2 s) tells a client to
-reconnect for its next call.
+connection life, and the drain's GOAWAY (step 3) tells a client to reconnect for its next call.
 
 ### 6.8 Other work that runs on every frontend
 

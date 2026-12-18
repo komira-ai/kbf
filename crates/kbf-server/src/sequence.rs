@@ -10,14 +10,9 @@
 //! 2. The frontend waits [`DrainTiming::lb_wait`] (`--drain-lb-wait`, 10 s by default, 0
 //!    allowed) so that the load balancer's health check sees the 503. Unary calls have no
 //!    client retry, so they must still be served in this wait.
-//! 3. The REAPI and worker listeners stop accepting, and the worker listener and the operator
-//!    API are sent GOAWAY; the operator API goes on answering so that the drain can be read.
-//!    No call is refused: each REAPI connection goes on serving every call, a new Execute
-//!    included, and is sent GOAWAY once it has had no call open for a moment
-//!    ([`Drain::goaway_when_quiet`]). A load balancer moves only new connections, so a
-//!    client's calls on a connection it already holds can go to no other frontend, and a
-//!    GOAWAY on a connection with a call open loses the client's next call on it
-//!    ([`crate::reapi_conns`]).
+//! 3. It refuses new Execute calls UNAVAILABLE ([`Drain::begin`]) and sends GOAWAY on every
+//!    listener: REAPI, worker and operator API. The REAPI and worker listeners stop
+//!    accepting; the operator API goes on answering so that the drain can be read.
 //! 4. It waits until no execution is open and no call is being answered, however long that
 //!    takes: every operation this frontend runs goes on until its job ends and its callers
 //!    are answered ([`crate::executor`]), and a ByteStream write or read, a cache call or an
@@ -26,11 +21,9 @@
 //!    ([`Drain::reapi_closed`]): a call leaves the count once the last frame of its answer is
 //!    handed to the connection, which may still hold bytes of it for a client that reads
 //!    slowly (a large `BatchReadBlobs`), and a connection sent GOAWAY closes only once all it
-//!    holds is written. A call a client makes in this wait on a connection not yet sent
-//!    GOAWAY is served and waited for in the same way. A client that answers nothing is
-//!    closed by the keep-alive (`--http2-keepalive-interval-secs`,
-//!    `--http2-keepalive-timeout-secs`); with the keep-alive off, it holds the drain until
-//!    the operator's hard stop.
+//!    holds is written. A client that answers nothing is closed by the keep-alive
+//!    (`--http2-keepalive-interval-secs`, `--http2-keepalive-timeout-secs`); with the keep-alive
+//!    off, it holds the drain until the operator's hard stop.
 //!    A [`DrainTiming::deadline`] (`--drain-deadline`, none by default)
 //!    that passes with executions or calls open does not end the wait or any stream: it logs a
 //!    WARN with the counts and sets `deadline_passed` in the drain status, and the wait goes on.
@@ -75,11 +68,11 @@ const OPEN_LOOK: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainTiming {
     /// How long `/readyz` answers 503 while everything is still served, so that a load
-    /// balancer's health check sees it before the listeners close: at least its check
+    /// balancer's health check sees it before anything is refused: at least its check
     /// interval times its unhealthy threshold, and the time its routes take to change. 0
     /// goes on at once.
     pub lb_wait: Duration,
-    /// When set, how long after the drain closes its listeners it reports the executions and
+    /// When set, how long after the drain refuses new executions it reports the executions and
     /// calls still open (a WARN, and `deadline_passed` in the drain status). It only stops the waiting
     /// there: nothing is ended, and the drain goes on until they are done. `None`, the
     /// default, reports nothing.
@@ -149,12 +142,8 @@ impl Sequence {
             () = drain.lb_wait_ended() => {}
         }
 
-        tracing::info!(
-            quiet = ?crate::reapi_conns::QUIET,
-            "draining: the listeners take no new connection; each REAPI connection serves on \
-             and is sent GOAWAY once it has had no call open for the quiet time"
-        );
-        drain.goaway_when_quiet();
+        tracing::info!("draining: refusing new executions, sending GOAWAY");
+        drain.begin();
         self.stand.worker.fire();
         self.api.fire();
         let idle = async {

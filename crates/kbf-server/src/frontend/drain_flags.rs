@@ -29,12 +29,11 @@ pub(super) fn args() -> [Arg; 2] {
             .help(
                 "How long, in seconds, a drain (a stop signal or `POST /v1/frontend/drain`) \
                  keeps serving everything after `/readyz` has begun to answer 503, so that \
-                 the load balancer's health check sees it before the listeners close: at \
+                 the load balancer's health check sees it before any call is refused: at \
                  least its check interval times its unhealthy threshold, and the time its \
-                 routes take to change. Then the listeners take no new connection, and each \
-                 REAPI connection, still served, is sent GOAWAY once it has had no call open \
-                 for 2 seconds. 0 goes on at once. The container's stop timeout must exceed \
-                 this and the longest action to be waited for.",
+                 routes take to change. Then new Execute calls are refused UNAVAILABLE and \
+                 every listener is sent GOAWAY. 0 goes on at once. The container's stop \
+                 timeout must exceed this and the longest action to be waited for.",
             ),
         Arg::new(DEADLINE)
             .long("drain-deadline")
@@ -42,7 +41,7 @@ pub(super) fn args() -> [Arg; 2] {
             .value_parser(clap::value_parser!(u64).range(1..))
             .help(
                 "When set, how long, in seconds, after a drain (a stop signal or `POST \
-                 /v1/frontend/drain`) has closed its listeners it reports the executions still \
+                 /v1/frontend/drain`) has refused new executions it reports the ones still \
                  open: a WARN with their count, and `deadline_passed` in `GET \
                  /v1/frontend/drain`. It never ends a stream or stops the drain: absent, \
                  the default, and set alike, the drain waits for the open executions for \

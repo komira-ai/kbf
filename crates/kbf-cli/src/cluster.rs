@@ -6,7 +6,7 @@
 //! - `kbf cluster status`: `GET /v1/frontend/drain`, `{draining, phase, open_executions,
 //!   queued_operations}`. `--frontend` is accepted and means the same.
 //! - `kbf cluster drain --frontend`: `POST /v1/frontend/drain`, the frontend goes out of
-//!   `/readyz` at once, takes no new connection after `--drain-lb-wait`, and exits once
+//!   `/readyz` at once, refuses new Execute calls after `--drain-lb-wait`, and exits once
 //!   its open executions are done (at most `--drain-deadline`). A frontend drain is not
 //!   undone (the process exits): start a new one.
 //! - `kbf cluster member <id> --state active|draining`: `POST /v1/members/<id>`, sets a

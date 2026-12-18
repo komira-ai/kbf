@@ -115,8 +115,8 @@
 //! **Draining.** A frontend over a state store is taken out of any load balancer by the
 //! drain sequence of [`crate::sequence`], which `POST /v1/frontend/drain` and a stop signal
 //! begin alike: `/readyz` answers 503 at once while everything is still served,
-//! `--drain-lb-wait` later the listeners close and each REAPI connection is sent GOAWAY once
-//! quiet, the open executions run until they are done or `--drain-deadline`, and the process exits
+//! `--drain-lb-wait` later new Execute calls are refused and every listener is sent GOAWAY,
+//! the open executions run until they are done or `--drain-deadline`, and the process exits
 //! 0. Without a state store (tests) the drain is the plain one of [`crate::drain`].
 //!
 //! **Not served here:** the build pages and the blob route of the operator API (they read a
@@ -1036,8 +1036,8 @@ impl<'a> Prepared<'a> {
         let drain = Arc::new(drain);
         drain.counts_with(Arc::clone(&backend.metrics().execute));
         let worker_stop = Stop::new();
-        // Sends the operator API's connections GOAWAY when the drain sequence ends its load
-        // balancer wait; the listener goes on accepting ([`serve_api_goaway`]).
+        // Sends the operator API's connections GOAWAY when the drain sequence refuses new
+        // work; the listener goes on accepting ([`serve_api_goaway`]).
         let api_stop = Stop::new();
         let Bound {
             reapi,
@@ -1161,7 +1161,7 @@ impl<'a> Prepared<'a> {
         });
 
         let proxy_secret = proxy.as_ref().map(|behind| Arc::clone(&behind.secret));
-        let reapi_server = keepalive(
+        let mut reapi_server = keepalive(
             flow_control(Server::builder(), listeners.stream_limits.reapi),
             listeners.streams,
         )
@@ -1244,19 +1244,20 @@ impl<'a> Prepared<'a> {
         let serving = async move {
             let history = crate::history::spawn(history);
             let _recording = AbortOnDrop(tokio::spawn(recording.run()).abort_handle());
-            // Each connection is sent GOAWAY on its own once quiet, or all at once by a stop.
-            let goaways = crate::reapi_conns::Goaway::new(goaway, stopper.quiet().clone());
-            let reapi_incoming = Box::pin(reapi_incoming);
-            let reapi_listening =
-                crate::reapi_conns::serve(reapi_server, reapi_routes, reapi_incoming, goaways);
+            let reapi_listening = reapi_server
+                .add_routes(reapi_routes)
+                .serve_with_incoming_shutdown(reapi_incoming, async {
+                    let _ = goaway.await;
+                });
             // A drain sequence ends with its own last step (the worker streams end
             // UNAVAILABLE), not when the REAPI listener has nothing left to answer.
             let reapi_serve = async {
-                reapi_listening.await;
+                let served = reapi_listening.await;
                 reapi_closed.fire();
                 if stopper.is_sequenced() {
                     stopper.sequence_finished().await;
                 }
+                served
             };
             let worker_stopped = worker_stop.fired();
             // Without `--worker-listen` there is no worker listener and nothing here ends.
@@ -1301,9 +1302,9 @@ impl<'a> Prepared<'a> {
             // callers it kept.
             let mut enroll_serve = enroll_serve;
             let outcome = tokio::select! {
-                () = reapi_serve => {
+                served = reapi_serve => {
                     reapi_done = true;
-                    Ok(())
+                    served.map_err(ServeError::from)
                 }
                 Err(e) = worker_serve => Err(ServeError::from(e)),
                 Err(e) = &mut api_serve => Err(ServeError::Api(e)),
