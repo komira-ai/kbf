@@ -28,8 +28,9 @@
 //!   Execute and WaitExecution streams open ([`DrainStatus`]).
 //!   `POST /v1/frontend/drain` begins the drain and answers the same status. A frontend over
 //!   a state store runs the drain sequence ([`crate::sequence`]): `/readyz` goes false at
-//!   once while everything is still served, new Execute calls are refused after
-//!   `--drain-lb-wait`, every listener is sent GOAWAY, open executions and calls run until
+//!   once while everything is still served, the listeners take no new connection after
+//!   `--drain-lb-wait` (each REAPI connection, still served, is sent GOAWAY once quiet,
+//!   [`crate::reapi_conns`]), open executions and calls run until
 //!   they are done and the REAPI connections have closed, however long (`--drain-deadline`,
 //!   if set, only reports when it passes), and the process exits 0. Any other server drains at
 //!   once ([`crate::drain`]): new Execute calls are refused, `/readyz` goes false, the REAPI

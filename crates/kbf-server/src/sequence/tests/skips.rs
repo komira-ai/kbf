@@ -24,11 +24,11 @@ async fn fires(stop: &Stop) {
 /// Asserts that `Drain::end_lb_wait` ends the load balancer wait whatever its length: with
 /// waits no test lives to see run out, the sequence stays in `lb_wait`, serving everything
 /// (no call is refused and no listener is sent GOAWAY), until the call; after it the phase is
-/// `draining`, new Execute calls are refused, the REAPI listener, the worker listener and the
-/// operator API are sent GOAWAY, and the sequence goes on waiting for the open execution
-/// instead of ending.
+/// `draining`, new Execute calls are still taken, each REAPI connection is to be sent GOAWAY
+/// once quiet (and none at once), the worker listener and the operator API are sent GOAWAY,
+/// and the sequence goes on waiting for the open execution instead of ending.
 #[tokio::test]
-async fn ending_the_wait_by_hand_refuses_new_calls_and_sends_goaway() {
+async fn ending_the_wait_by_hand_sends_goaway_once_quiet_and_refuses_nothing() {
     let timing = DrainTiming {
         lb_wait: Duration::MAX,
         deadline: Some(Duration::MAX),
@@ -43,12 +43,12 @@ async fn ending_the_wait_by_hand_refuses_new_calls_and_sends_goaway() {
 
     rig.drain.end_lb_wait();
     reaches(&rig.drain, Phase::Draining).await;
-    assert!(rig.closing.draining(), "new calls taken after the wait");
-    let goaway = tokio::time::timeout(SAFETY, &mut rig.goaway);
-    goaway
-        .await
-        .expect("GOAWAY is sent in time")
-        .expect("the REAPI listener is told");
+    assert!(!rig.closing.draining(), "new calls refused after the wait");
+    fires(rig.drain.quiet()).await;
+    assert!(
+        rig.goaway.try_recv().is_err(),
+        "every connection sent GOAWAY at once"
+    );
     fires(&rig.worker).await;
     fires(&rig.api).await;
     assert_eq!(rig.drain.phase(), Phase::Draining, "ended while open");

@@ -475,8 +475,9 @@ Once a configured `--drain-deadline` has passed with executions or calls open, t
 - `draining`: a drain has begun, by this endpoint or by SIGTERM or SIGINT: the phase is any
   but `serving`. It is not undone.
 - `phase`: where the drain is. `serving`: none has begun. `lb_wait`: `/readyz` answers `503`
-  and everything is still served. `draining`: new Execute calls are refused and every
-  listener has been sent GOAWAY; the open executions run on, however long that takes.
+  and everything is still served. `draining`: the listeners take no new connection, the
+  connections the frontend has are sent GOAWAY once each is quiet, and every call on them is
+  still served; the open executions run on, however long that takes.
   `closing`: the streams that are left are being closed, and the process exits within a few
   seconds.
 - `open_executions`: Execute and WaitExecution operation streams open now
@@ -504,17 +505,25 @@ over a state store (`kbf frontend` requires one):
    take to change (for a Kubernetes pod, the readiness probe's period times its failure
    threshold, plus the endpoints' propagation). Unary calls carry no client retry, which is
    why they are served here.
-3. **Refuse, GOAWAY.** New Execute calls are refused `UNAVAILABLE`, which
-   Buck2 retries when it opens a call. The REAPI listener, the
-   worker listener and the operator API are sent HTTP/2 GOAWAY, so a load balancer
-   drains their connections: calls in flight on a connection finish and new ones open
-   elsewhere. The REAPI and worker listeners stop accepting; this API goes on answering, so
-   the drain can be read. Phase `draining`.
+3. **Close the listeners, GOAWAY once quiet.** The REAPI and worker listeners stop
+   accepting; this API goes on answering, so the drain can be read. Nothing is refused: a
+   load balancer that passes TCP through moves only new connections, so a client's
+   connections to this frontend stay with it, and a new Execute on one of them has no other
+   frontend to go to. Each REAPI connection is sent HTTP/2 GOAWAY once it has had no call
+   open for 2 seconds, so its client opens its next calls on a new connection, which the
+   load balancer gives another frontend. A connection with a call open is not sent GOAWAY:
+   a client that opens a call on a connection sent GOAWAY while other calls are still open
+   on it can lose that call before it is sent (hyper answers it `CANCELLED`, "connection
+   closed"), and Buck2, which keeps a pool of connections and opens each attempt on the next
+   one, can lose every attempt of an Execute that way. The worker listener and the operator
+   API are sent GOAWAY at once. Phase `draining`.
 4. **Wait for the executions and the calls.** The wait lasts until `open_executions` is 0
    and no REAPI call is being answered (`kbf_front_open_calls`: a ByteStream write or read, a
    cache call, an Execute still being prepared, from its arrival until its answer has been
-   sent), however long that takes, so the exit cuts no upload. Then it waits until every
-   REAPI connection has closed: a call stops counting once the last frame of its answer is
+   sent), however long that takes, so the exit cuts no upload. New calls on the connections
+   the frontend has are served and counted the same way. Then it waits until every
+   REAPI connection has closed (one its client still holds is sent GOAWAY 2 seconds after
+   its last call ended): a call stops counting once the last frame of its answer is
    handed to its connection, which may still hold part of a large answer (a `BatchReadBlobs`,
    a ByteStream read) for a client that reads it slowly, and a connection sent GOAWAY closes
    only once everything it holds is written. A client that answers nothing at all is closed

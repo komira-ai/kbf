@@ -165,11 +165,12 @@ action cache `FAILED_PRECONDITION`, so the check keeps those calls off it. The e
 
 **Readiness drops during a drain.** From the moment a frontend receives SIGTERM or
 SIGINT, or `POST /v1/frontend/drain` is called, `/readyz` answers `503` (`stopping`) and
-stays so until the process exits. At the same time the frontend refuses new Execute
-calls, sends GOAWAY on the REAPI listener, and keeps every open Execute and
-WaitExecution stream until its action is done. The load balancer's active health check
-sees the `503` and stops sending it new connections; connections already open are not
-cut by the check.
+stays so until the process exits. The frontend keeps every open Execute and
+WaitExecution stream until its action is done, and once `--drain-lb-wait` is over its
+listeners take no new connection; it goes on serving every call of the connections it has,
+and sends each REAPI connection GOAWAY once it has had no call open for 2 seconds. The load
+balancer's active health check sees the `503` and stops sending it new connections;
+connections already open are not cut by the check.
 
 `/healthz` answers `200` for as long as the process runs, a stop included. It tells a
 liveness probe that the process is up, not that it should receive traffic; do not use it
@@ -248,9 +249,9 @@ orchestrator's, or an operator's.
 
 One frontend works: run it with `--state-store` and without a load balancer, or with
 one in front. It has no live update. A restart is a stop, a gap, and a start; the stop
-drains, so open streams finish, but from the first SIGTERM the frontend refuses new
-Execute calls (Buck2 retries those when it opens a call), and once it exits nothing
-listens until the new process is up: a client that connects in that gap is refused.
+drains, so open streams finish, but once its load balancer wait is over the frontend takes
+no new connection, and once it exits nothing listens until the new process is up: a client
+that connects in that gap is refused.
 Nodes reconnect and lose no state, because it is in Postgres. Pick a quiet time,
 drain first, and keep the gap short. A single frontend is also a scheduling single point
 of failure: running actions finish, but nothing new is scheduled while it is down.
