@@ -1,7 +1,7 @@
 //! A unit that runs a frontend must not be killed by systemd while it drains.
 //!
-//! SIGTERM (SIGINT for the pilot unit) begins a drain: new Execute calls are refused and
-//! the open streams run until their action is done, which Buck2 needs because it does not
+//! SIGTERM (SIGINT for the pilot unit) begins a drain: the frontend takes no new connection
+//! and the open streams run until their action is done, which Buck2 needs because it does not
 //! recover a stream that breaks. A stop timeout (systemd's default is 90 s, the pilot
 //! template had 20) SIGKILLs the process in the middle and fails every action in flight.
 //! So every unit template that starts a frontend carries `TimeoutStopSec=infinity`, and

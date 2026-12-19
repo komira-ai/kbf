@@ -48,9 +48,9 @@ async fn reaches(member: &Member, phase: Phase) {
 }
 
 /// Waits until `member`'s drain has left the wait: the sequence publishes `draining` only once
-/// it refuses new Execute calls and has sent GOAWAY, so an Execute sent after this is one the
-/// drain has had the chance to refuse (`Drain::end_lb_wait` only fires the event the
-/// sequence acts on).
+/// it has closed its listeners and told each REAPI connection to go once quiet, so an Execute
+/// sent after this is one the drain has had the chance to act on (`Drain::end_lb_wait` only
+/// fires the event the sequence acts on).
 async fn leaves_the_wait(member: &Member) {
     let mut phases = member.drain.phases();
     let waiting = phases.wait_for(|now| !matches!(now, Phase::Serving | Phase::LbWait));
@@ -130,65 +130,72 @@ const SETTINGS: u8 = 4;
 /// The type of a GOAWAY frame.
 const GOAWAY: u8 = 7;
 
-/// Asserts that a new Execute of `job` on `client` is not taken once the wait is over. The
-/// frontend refuses it UNAVAILABLE and sends the REAPI listener GOAWAY in the same step, so
-/// on the connection `client` already holds it surfaces as UNAVAILABLE from the service or
-/// as CANCELLED when the GOAWAY got there first (as in
-/// an open execute surviving a stop), or as INTERNAL when the
-/// frontend's GOAWAY (NO_ERROR) ended the call on that connection ([`GOAWAY_NO_ERROR`]). Any
-/// other code, any other INTERNAL (a GOAWAY with an error, a connection that failed), or an
-/// Execute that is answered, fails, and the whole status is printed.
-async fn assert_refused_after_the_wait(client: &Client, job: &Job) {
-    let refused = execute_refusal(client, job).await;
-    let refused = refused.expect("a new Execute is refused after the wait");
+/// Asserts that a new Execute of `job` on `client`, sent once the wait is over on the
+/// connection `client` already holds, reaches the frontend's Execution service and is answered
+/// by it: these frontends run no executor, so the service answers FAILED_PRECONDITION naming
+/// that. A drain that refused it (UNAVAILABLE, `the server is draining`), or a GOAWAY on the
+/// connection that lost it in the client (CANCELLED) or ended it (INTERNAL), fails, and the
+/// whole status is printed. A load balancer moves only new connections, so the call can reach
+/// no other frontend.
+async fn assert_served_after_the_wait(client: &Client, job: &Job) {
+    let answered = execute_refusal(client, job).await;
+    let answered = answered.expect("an Execute answered with no executor to run it");
+    assert_eq!(
+        answered.code(),
+        Code::FailedPrecondition,
+        "a new Execute on a connection held through the drain was not served: {answered:?}"
+    );
     assert!(
-        is_a_refusal(&refused),
-        "a new Execute was not refused after the wait: {refused:?}"
+        answered.message().contains("runs no executor"),
+        "{answered:?}"
     );
 }
 
-/// How h2 words the error of a call ended by the peer's GOAWAY with NO_ERROR, the code the
-/// frontend's drain sends: the only INTERNAL that is a refusal after the wait. hyper wraps that
-/// error, so it is in the status's chain of sources, not in its message ("h2 protocol error:
-/// http2 error", as CI showed).
-const GOAWAY_NO_ERROR: &str = "connection error received: not a result of an error";
+/// A ByteStream write on `client`'s connection with its first chunk sent and the rest held back:
+/// a call kept open on the connection, as a client in the middle of a build keeps one, so the
+/// drain does not send the connection GOAWAY while it is held. Dropping the sender ends it.
+async fn hold_a_call(
+    client: &Client,
+) -> (
+    futures::channel::mpsc::Sender<kbf_proto::google::bytestream::WriteRequest>,
+    tokio::task::JoinHandle<()>,
+) {
+    use futures::SinkExt as _;
+    use kbf_proto::google::bytestream::WriteRequest;
+    use kbf_proto::google::bytestream::byte_stream_client::ByteStreamClient;
 
-/// Whether an error in the chain of sources of `status` is the peer's GOAWAY with NO_ERROR. A
-/// GOAWAY with an error code, a local protocol error and an INTERNAL from the service carry no
-/// such source.
-fn ended_by_goaway_no_error(status: &tonic::Status) -> bool {
-    let mut next = std::error::Error::source(status);
-    while let Some(error) = next {
-        if error.to_string().contains(GOAWAY_NO_ERROR) {
-            return true;
-        }
-        next = error.source();
-    }
-    false
-}
-
-/// Whether `status` is how the frontend's refusal of new work after the wait reaches a client:
-/// UNAVAILABLE from the service, CANCELLED by the GOAWAY, or a call the GOAWAY (NO_ERROR)
-/// ended.
-fn is_a_refusal(status: &tonic::Status) -> bool {
-    match status.code() {
-        Code::Unavailable | Code::Cancelled => true,
-        Code::Internal => ended_by_goaway_no_error(status),
-        _ => false,
-    }
+    let held = support::Blob::new(vec![3_u8; 1024]);
+    let (mut chunks, sent) = futures::channel::mpsc::channel::<WriteRequest>(2);
+    let mut bytestream = ByteStreamClient::new(client.channel());
+    let writing = tokio::spawn(async move {
+        let _ = bytestream.write(sent).await;
+    });
+    let resource = format!("uploads/held/blobs/{}/1024", held.digest.hash_hex());
+    let first = WriteRequest {
+        resource_name: resource,
+        data: held.data[..512].to_vec(),
+        ..Default::default()
+    };
+    chunks.send(first).await.expect("the first chunk is sent");
+    (chunks, writing)
 }
 
 /// Asserts that in the wait the frontend answers `/readyz` 503 at once and serves on (a unary
-/// call is answered), that when the wait is ended a new Execute is refused UNAVAILABLE, and
-/// that the frontend, with nothing open, exits 0.
+/// call is answered), that when the wait is ended a new Execute on the connection the client
+/// holds, with an upload of its still open, is served, and that the frontend, once the upload
+/// has ended and nothing is open, exits 0 while the client still holds its connection (sent
+/// GOAWAY once quiet).
+///
+/// Catches a drain that refuses the new work of a client whose connection stays with it after
+/// the wait: the action fails as an internal error in Buck2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_wait_serves_unary_calls_and_its_end_refuses_new_work() {
+async fn the_wait_serves_unary_calls_and_its_end_still_serves_held_connections() {
     let pair = Pair::start_with("drain-wait", &HELD).await;
     let a = &pair.a;
     let client = a.client().await;
     let (first, second) = (
         Job::new("asked in the wait", &[]),
-        Job::new("refused after the wait", &[]),
+        Job::new("sent after the wait", &[]),
     );
     for job in [&first, &second] {
         client.upload(&job.blobs()).await;
@@ -205,17 +212,24 @@ async fn the_wait_serves_unary_calls_and_its_end_refuses_new_work() {
         "a unary call in the wait"
     );
 
+    let (held, writing) = hold_a_call(&client).await;
     a.drain.end_lb_wait();
     leaves_the_wait(a).await;
-    assert_refused_after_the_wait(&client, &second).await;
+    assert_served_after_the_wait(&client, &second).await;
+    drop(held);
+    tokio::time::timeout(SAFETY, writing)
+        .await
+        .expect("the held write ends")
+        .expect("its task");
     a.exits().await;
     drop(client);
     pair.stop().await;
 }
 
 /// Asserts that a stop signal runs the same sequence: `/readyz` answers 503 once the phase
-/// is `lb_wait` while a unary call is answered, a new Execute is refused after the wait is
-/// ended, and the frontend exits 0 once it has nothing open.
+/// is `lb_wait` while a unary call is answered, a new Execute on the connection the client
+/// holds, with an upload of its still open, is served after the wait is ended, and the
+/// frontend exits 0 once it has nothing open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_signal_runs_the_same_sequence() {
     let mut pair = Pair::start_with("drain-signal", &HELD).await;
@@ -223,7 +237,7 @@ async fn a_stop_signal_runs_the_same_sequence() {
     let client = a.client().await;
     let (first, second) = (
         Job::new("asked in the wait", &[]),
-        Job::new("refused after the wait", &[]),
+        Job::new("sent after the wait", &[]),
     );
     for job in [&first, &second] {
         client.upload(&job.blobs()).await;
@@ -240,9 +254,15 @@ async fn a_stop_signal_runs_the_same_sequence() {
         "a unary call in the wait"
     );
 
+    let (held, writing) = hold_a_call(&client).await;
     a.drain.end_lb_wait();
     leaves_the_wait(a).await;
-    assert_refused_after_the_wait(&client, &second).await;
+    assert_served_after_the_wait(&client, &second).await;
+    drop(held);
+    tokio::time::timeout(SAFETY, writing)
+        .await
+        .expect("the held write ends")
+        .expect("its task");
     a.exits().await;
     drop(client);
     pair.stop().await;
@@ -251,7 +271,8 @@ async fn a_stop_signal_runs_the_same_sequence() {
 /// Asserts that every listener is sent GOAWAY, and none before the wait is over: an HTTP/2
 /// client on the REAPI listener, one on the worker listener and one on the operator API have
 /// been sent no GOAWAY in the wait, whose phase is `lb_wait` and whose listeners all still
-/// accept; and each is sent one when the wait is ended.
+/// accept; and each is sent one once the wait is ended (the REAPI connection, which has no
+/// call open, once it has been quiet for a moment).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_listener_is_sent_goaway_when_the_wait_ends() {
     let pair = Pair::start_with("drain-goaway", &HELD).await;

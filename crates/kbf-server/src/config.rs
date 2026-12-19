@@ -303,10 +303,11 @@ pub struct Args {
     /// held in memory.
     #[arg(long, default_value_t = crate::executor::FINISHED_RETENTION.as_secs())]
     pub finished_retention_secs: u64,
-    /// The operator's hard stop, in seconds, for a stop (SIGINT or SIGTERM). A stop refuses
-    /// new Execute calls (UNAVAILABLE, which Buck2 retries) and sends GOAWAY, and every open
-    /// Execute and WaitExecution stream stays open until its action is done, however long
-    /// that takes. The default, 0, is no deadline: the
+    /// The operator's hard stop, in seconds, for a stop (SIGINT or SIGTERM). A stop of a server
+    /// with no state store refuses new Execute calls (UNAVAILABLE, which Buck2 retries) and
+    /// sends GOAWAY; a frontend over a state store refuses nothing and sends each REAPI
+    /// connection GOAWAY once it is quiet. Every open Execute and WaitExecution stream stays
+    /// open until its action is done, however long that takes. The default, 0, is no deadline: the
     /// stop waits indefinitely, and a second signal is the other way to end it at once.
     /// Buck2 never recovers a stream that breaks mid-action, so set one only to force a stop:
     /// when it runs out, the open streams end UNAVAILABLE (a client still uploading is cut

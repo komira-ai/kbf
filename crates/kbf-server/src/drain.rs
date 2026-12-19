@@ -8,6 +8,11 @@
 //! `/readyz` and the health service, and sends GOAWAY to the REAPI listener's connections,
 //! which then stop accepting. The serving future returns once the REAPI connections have closed.
 //!
+//! The drain of a frontend over a state store refuses nothing instead
+//! ([`Drain::goaway_when_quiet`]): its listeners stop accepting, and each REAPI connection
+//! serves every call, a new Execute included, until it has had no call open for a moment and
+//! is sent GOAWAY on its own ([`crate::reapi_conns`] says why).
+//!
 //! The effects are stages, each idempotent, so an update can take them apart:
 //!
 //! | stage | effect | undone by |
@@ -16,6 +21,7 @@
 //! | [`Drain::hand_over`] | the server has given its roles away; readiness stays ready and stops asking its probes ([`Readiness::set_handed_over`]) | nothing |
 //! | [`Drain::unready`] | `/readyz` and the health service answer not ready | nothing |
 //! | [`Drain::goaway`] | the REAPI listener is sent GOAWAY and stops accepting | nothing |
+//! | [`Drain::goaway_when_quiet`] | the listeners stop accepting; each REAPI connection is sent GOAWAY once it has had no call open for a moment ([`crate::reapi_conns::QUIET`]) | nothing |
 //! | [`Drain::announce`] | `/readyz` and the health service answer not ready; everything is still served ([`Phase::LbWait`]) | nothing |
 //!
 //! [`Drain::begin`] is the stop signal's path: `unready`, `refuse` and `goaway`, once.
@@ -54,9 +60,11 @@ pub enum Phase {
     /// `/readyz` answers 503 and everything is still served: calls, uploads, open streams
     /// and new Execute calls, until the load balancer's health check has seen the 503.
     LbWait,
-    /// New Execute calls are refused, the frontend takes no more work, and every listener
-    /// has been sent GOAWAY; open executions run on until they are done, however long that
-    /// takes.
+    /// The listeners take no new connection. A frontend over a state store goes on serving
+    /// every call of the REAPI connections it has, a new Execute included, and sends each of
+    /// them GOAWAY once it has had no call open for a moment; any other frontend refuses new
+    /// Execute calls and has sent every connection GOAWAY. Open executions run on until they
+    /// are done, however long that takes.
     Draining,
     /// The streams that are left are being closed UNAVAILABLE; the process exits next.
     Closing,
@@ -105,9 +113,13 @@ pub struct Drain {
     sequenced: AtomicBool,
     /// Given when the drain sequence is over ([`Drain::sequence_ended`]).
     finished: Stop,
-    /// Given by the first [`Drain::goaway`]: [`Drain::begun`] completes on it, and the
-    /// listeners registered with [`Drain::begins`] are closed by it.
+    /// Given by the first [`Drain::goaway`] or [`Drain::goaway_when_quiet`]:
+    /// [`Drain::begun`] completes on it, and the listeners registered with [`Drain::begins`]
+    /// are closed by it.
     started: Stop,
+    /// Given by [`Drain::goaway_when_quiet`]: from then on each REAPI connection is sent
+    /// GOAWAY once it has had no call open for a moment ([`crate::reapi_conns`]).
+    quiet: Stop,
     closed: watch::Sender<bool>,
     /// The phase now, told to every receiver of [`Drain::phases`] when it changes.
     phases: watch::Sender<Phase>,
@@ -147,6 +159,7 @@ impl Drain {
             sequenced: AtomicBool::new(false),
             finished: Stop::new(),
             started: Stop::new(),
+            quiet: Stop::new(),
             closed: watch::Sender::new(false),
             phases: watch::Sender::new(Phase::Serving),
             lb_wait_over: Stop::new(),
@@ -264,9 +277,10 @@ impl Drain {
     }
 
     /// Ends the load balancer wait of the drain sequence ([`crate::sequence`]) now, as
-    /// `--drain-lb-wait` running out does: the sequence goes on to refuse new Execute calls
-    /// and send every listener GOAWAY. Given before the sequence reaches its wait, the wait
-    /// is skipped. It ends only that wait; the deadline has [`Drain::pass_deadline`].
+    /// `--drain-lb-wait` running out does: the sequence goes on to close the listeners and
+    /// send each REAPI connection GOAWAY once quiet. Given before the sequence reaches its
+    /// wait, the wait is skipped. It ends only that wait; the deadline has
+    /// [`Drain::pass_deadline`].
     pub fn end_lb_wait(&self) {
         self.lb_wait_over.fire();
     }
@@ -348,15 +362,39 @@ impl Drain {
     }
 
     fn send_goaway(&self, stages: &mut Stages) -> bool {
-        if self.began.swap(true, Ordering::SeqCst) {
-            return false;
-        }
+        let first = self.close_listeners();
+        // Taken once, by the first call to come this far, which may follow a
+        // [`Drain::goaway_when_quiet`]. The listener is gone only if the server already
+        // stopped, and the send then has no one to tell.
+        let _ = stages.goaway.take().map(|goaway| goaway.send(()));
+        first
+    }
+
+    /// Closes the listeners registered with [`Drain::begins`] and makes the drain begun.
+    /// Returns whether this call began it.
+    fn close_listeners(&self) -> bool {
+        let first = !self.began.swap(true, Ordering::SeqCst);
         self.started.fire();
         self.publish();
-        // Taken once: the `began` swap above lets one call this far. The listener is gone
-        // only if the server already stopped, and the send then has no one to tell.
-        let _ = stages.goaway.take().map(|goaway| goaway.send(()));
-        true
+        first
+    }
+
+    /// The step of the drain sequence ([`crate::sequence`]) that ends its load balancer wait,
+    /// in place of [`Drain::begin`]: the listeners stop accepting and the drain is begun
+    /// ([`Phase::Draining`]), and from now on each REAPI connection is sent GOAWAY once it has
+    /// had no call open for a moment ([`crate::reapi_conns`]). Nothing is refused: a client's
+    /// connections stay with this frontend however the load balancer routes, so a call it
+    /// makes on one, a new Execute included, can go nowhere else and is served. Returns
+    /// whether this call began the drain.
+    pub(crate) fn goaway_when_quiet(&self) -> bool {
+        let _stages = self.stages();
+        self.quiet.fire();
+        self.close_listeners()
+    }
+
+    /// The signal [`Drain::goaway_when_quiet`] gives, for the REAPI listener's connections.
+    pub(crate) const fn quiet(&self) -> &Stop {
+        &self.quiet
     }
 
     /// Begins the drain as a stop signal does: every stage, each idempotent, so a drain
@@ -486,6 +524,42 @@ mod tests {
         assert!(closing.draining(), "new Execute calls are still taken");
         assert!(readiness.is_stopping(), "/readyz still ready");
         assert_eq!(goaway.try_recv(), Ok(()), "no GOAWAY sent");
+    }
+
+    /// Asserts that the drain sequence's step ([`Drain::goaway_when_quiet`]) begins the drain
+    /// (the phase is `draining` and the listeners are closed) and says it was the first, while
+    /// it refuses no new Execute, sends no connection GOAWAY at once and gives the signal
+    /// that sends each one GOAWAY once quiet; a second call is not a first. A hard stop after
+    /// it ([`Drain::begin`], which [`Drain::close`] calls) still refuses new Execute calls and
+    /// sends every connection GOAWAY at once, though the drain had begun.
+    ///
+    /// Catches a sequence step that refuses the Execute calls of the connections a client
+    /// still holds, or sends them GOAWAY with calls open; and a hard stop that no longer
+    /// reaches the connections because the drain had begun before it.
+    #[test]
+    fn goaway_when_quiet_refuses_nothing_and_a_hard_stop_after_it_sends_goaway_to_all() {
+        let (drain, closing, _readiness, mut goaway) = fresh();
+        assert!(drain.quiet().fired().now_or_never().is_none());
+        assert!(drain.begun().now_or_never().is_none());
+
+        assert!(drain.goaway_when_quiet(), "the first call begins the drain");
+        assert!(!drain.goaway_when_quiet(), "a second call began it again");
+        assert!(drain.is_draining());
+        assert_eq!(drain.phase(), Phase::Draining);
+        assert!(
+            drain.begun().now_or_never().is_some(),
+            "listeners still open"
+        );
+        assert!(drain.quiet().fired().now_or_never().is_some());
+        assert!(!closing.draining(), "new Execute calls refused");
+        assert!(goaway.try_recv().is_err(), "every connection sent GOAWAY");
+
+        assert!(!drain.begin(), "the hard stop began a begun drain");
+        assert!(
+            closing.draining(),
+            "new Execute calls taken after a hard stop"
+        );
+        assert_eq!(goaway.try_recv(), Ok(()), "no GOAWAY at the hard stop");
     }
 
     /// Catches a second trigger (the signal after the endpoint, or the endpoint twice)

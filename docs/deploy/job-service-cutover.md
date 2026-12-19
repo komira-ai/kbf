@@ -403,8 +403,8 @@ and stops at the first that fails:
 3. **The switch**: the staged file is renamed over `kbf.toml`. From here on, a failure says
    that the switch is in place.
 4. **The drain and the restart**, the way a roll takes a frontend: `kbf cluster drain
-   --frontend` (`POST /v1/frontend/drain`: the frontend goes out of `/readyz`, refuses new
-   Execute calls and exits when its open executions are done), a wait until its operator API
+   --frontend` (`POST /v1/frontend/drain`: the frontend goes out of `/readyz`, takes no new
+   connection after its load balancer wait and exits when its open executions are done), a wait until its operator API
    refuses the connection (it has exited), then `restart frontend=<instance>` to the host's
    `kbf-host-install` over ssh, with the updater's key and the updater's own argument vector
    (`ssh -F /dev/null -i KEY -o BatchMode=yes ... -T -- USER@ADDRESS 'restart frontend=NAME'`;

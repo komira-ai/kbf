@@ -274,9 +274,9 @@ fn resource(blob: &Blob) -> String {
 
 /// Asserts what a frontend that is stopped owes the calls it took, whatever their kind: a large
 /// `BatchReadBlobs` and a large ByteStream read, made by a client that then stops reading, and an
-/// Execute stream whose job runs. SIGTERM comes while all three are in flight; the drain sends
-/// GOAWAY and waits. The job then ends (lost by its host three times, the last attempt spent) and
-/// the Execute stream gets the done operation that says so, on the stream it began on. Only the
+/// Execute stream whose job runs. SIGTERM comes while all three are in flight; the drain closes
+/// its listeners and waits. The job then ends (lost by its host three times, the last attempt
+/// spent) and the Execute stream gets the done operation that says so, on the stream it began on. Only the
 /// two reads are left, both still being written: the client reads them on, the end of the
 /// connection slowly, and each answer comes to its end, every byte of the blob and an OK status.
 /// The frontend then exits 0 by itself.

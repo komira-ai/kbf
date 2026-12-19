@@ -84,7 +84,7 @@ fn run(rig: &Rig, job: &str) -> Outcome {
     )
 }
 
-/// Waits until the drain reports the phase `draining`, from which new calls are refused.
+/// Waits until the drain reports the phase `draining`, from which its listeners are closed.
 async fn draining(running: &Running) -> Outcome<serde_json::Value> {
     until(PROMPT, "the drain's phase `draining`", async || {
         let answer = running.get("/v1/frontend/drain").await?;

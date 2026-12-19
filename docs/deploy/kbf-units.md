@@ -295,9 +295,13 @@ it out on its own health check and its connections' GOAWAY (the order and each p
    second or two (1 s times 2, so 10 s has margin); for a pod, the readiness probe's
    `periodSeconds` times `failureThreshold` plus the endpoints' propagation. Unary calls
    have no client retry, which is why they are served here.
-3. New Execute calls are refused `UNAVAILABLE` (Buck2 retries them), the frontend takes no
-   more work from the state store, and the REAPI,
-   worker and operator API listeners are sent GOAWAY.
+3. The REAPI and worker listeners take no new connection, and the worker and operator API
+   connections are sent GOAWAY. Nothing is refused: a load balancer that passes TCP through
+   moves only new connections, so a new Execute on a connection a client still holds is
+   served here. Each REAPI connection is sent GOAWAY once it has had no call open for
+   2 seconds, never with a call open (a call opened on a connection sent GOAWAY with others
+   still open on it can be lost in the client, and Buck2 opens each retry on the next
+   connection of its pool, which is this frontend's too).
 4. The frontend waits until no execution is open and no REAPI call is being answered (a
    ByteStream write or read, a cache call, an Execute still being prepared:
    `kbf_front_open_calls`), however long that takes, so the exit cuts no upload. There is no
