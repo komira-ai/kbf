@@ -79,7 +79,8 @@ sequenceDiagram
 
 ## 2. Endings, retries and cancel
 
-`executor/outcome.rs` keeps the table of how a job ends. A clean result (succeeded, exit 0) is ingested and answers the callers.
+`executor/outcome.rs` keeps the table of how a job ends. A clean result (succeeded, exit 0; or failed, exit 16, the task tool's
+code for an action that SIGKILL ended, its object committed) is ingested and answers the callers.
 An ending of the farm's (the host lost, the job unknown to the service, failed at its start, the task tool failing, a pack the
 ingest refuses) runs the operation again as its next attempt, a new job and a new key, at most
 **2** times (`RESUBMITS`), each after a wait that grows from 8 polls (2 s at the default), doubling, at most 80 polls, jittered up by up to half,
@@ -103,7 +104,7 @@ A job whose inputs its host could not provide or read is the farm's too, never t
 failure (`input_failure`, reason input-failed) whatever the job's state and exit, and, as a stopgap, a clean result whose
 action exited nonzero with the compiler's own `fatal error: cannot open file '<path>': I/O error` (or `Input/output
 error`) for a file of the action's input root (`executor/front_unreadable.rs`; the agent sets `input_failure` only on a job
-that did not succeed, and the task tool exits 0 whenever the action ran). It is run again as above, counted
+that did not succeed, and the task tool exits 0 whenever the action ran and was not killed). It is run again as above, counted
 `kbf_executor_runs_total{outcome="input_failed"}`, and at the last attempt answered `UNAVAILABLE` with a message that names
 the input (the agent's code or the path) and the host. The service at the pin cannot be asked to avoid a host, so the next
 job goes where it places it.

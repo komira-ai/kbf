@@ -3,10 +3,12 @@
 //! ([`Ingest::unreadable_input`](crate::executor::Ingest::unreadable_input)).
 //!
 //! The job service's result names a job's input failure (`input_failure`) only for a job that did
-//! not succeed, and the task tool exits 0 whenever the action ran. So when the file system under
-//! the job's tree answers EIO to the compiler opening one of its inputs, the compiler exits 1,
-//! the job succeeds, and its result is the action's. This module tells that case apart from a
-//! compile that failed, and only when it can do so exactly; anything else is the action's:
+//! not succeed, and the task tool exits 0 whenever the action ran and was not killed (a killed
+//! action's job fails with exit 16, and its pack is read as a clean result's is). So when the
+//! file system under the job's tree answers EIO to the compiler opening one of its inputs, the
+//! compiler exits 1, the job succeeds, and its result is the action's. This module tells that
+//! case apart from a compile that failed, and only when it can do so exactly; anything else is
+//! the action's:
 //!
 //! - the action exited with a code other than 0;
 //! - a line of its standard error is the compiler's own could-not-open diagnostic,

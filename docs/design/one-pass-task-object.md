@@ -234,6 +234,7 @@ Additive: a new object kind under the same key, a new flag, no field of any ship
 | A file cannot be read or the object cannot be written | task exit 12/13 as today; the `.part` file is removed; nothing committed |
 | Commit rename fails | the retries of today's `commit` |
 | A task is killed mid-write | a `.part` file the store's sweep removes; no `pack`, so ingest answers `Missing` |
+| The action is killed (its deadline, or a SIGKILL the task did not send) | the object is committed as for any run, with exit code 137 in its manifest; task exit 16, which the frontend ingests as it does exit 0 |
 | A duplicate large file | dead bytes in the object (4), not an error |
 | A lying object (a directory that claims bytes that are not the digest, overlapping entries, entries past the manifest, an entry of method 8) | refused by the rules of 3 as `Malformed`, or served until the first read hashes the record, as for any put-directory pack |
 | A directory with more than `max_object_entries` entries | `TooLarge` before it is read |

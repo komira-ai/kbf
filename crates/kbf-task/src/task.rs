@@ -10,11 +10,15 @@
 //! # Exit codes
 //!
 //! The exit code says whether the farm did its part, not whether the action succeeded: the
-//! action's own exit code is in the manifest.
+//! action's own exit code is in the manifest. A run whose object was committed exits 0, unless
+//! SIGKILL ended the action: then it exits 16, so that the job service, which learns how much CPU
+//! and memory a class of jobs uses only from the jobs that exited 0, does not learn from a run an
+//! outside cause cut short. The action's own failures (a nonzero exit, death on any other
+//! signal) exit 0: they are the action's, and are counted as any run is.
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the action ran (whatever its exit code, a timeout included) and its object was committed |
+//! | 0 | the action ran (whatever its exit code, or the signal other than SIGKILL that ended it) and its object was committed |
 //! | 2 | the flags are wrong (clap) |
 //! | 10 | `.kbf/action` or `.kbf/command` could not be read, is not the blob its digest names (the Action's is `--action`) or does not decode, or `work` is not a directory; with `--materialize-work`, also `work` could not be copied into the job (it exists, or a file in the tree cannot be read or is not a regular file, directory or symlink) |
 //! | 11 | run-start: the Command could not be started (bad paths, no program, a `kbf-network` property other than `allow` and `loopback`), or the run's `private/` home, tmp and cache directories, or its run directory `.kbf-run` (an existing one is refused), could not be made or opened |
@@ -22,6 +26,7 @@
 //! | 13 | put: an object could not be written to the put directory or its commit `rename` failed |
 //! | 14 | setup: `--lease` is not a build id, `--out-dir` is not a directory, or the runtime did not start |
 //! | 15 | no confine: the Command is to be denied the network and this system cannot deny it (neither Linux nor macOS); nothing was run |
+//! | 16 | the action ran and was killed (its deadline, or a SIGKILL from outside this tool: the kernel's out-of-memory killer, an operator, the action itself); its object was committed, with exit code 137 in its manifest |
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -57,6 +62,19 @@ pub const EXIT_PUT: u8 = 13;
 pub const EXIT_SETUP: u8 = 14;
 /// Exit code: the Command is to be denied the network and this system (neither Linux nor macOS) has no confine that can.
 pub const EXIT_NO_CONFINE: u8 = 15;
+/// Exit code: the Command ran and SIGKILL ended it (its deadline, or a kill from outside this
+/// tool); its object was committed. Not a failure of the farm's: the frontend reads the object
+/// as it reads one of exit 0.
+pub const EXIT_KILLED: u8 = 16;
+
+/// A run whose object was committed.
+#[derive(Debug)]
+pub struct Committed {
+    /// The manifest committed with the object.
+    pub manifest: TaskManifest,
+    /// SIGKILL ended the Command ([`crate::run::Ran::killed`]): the task exits [`EXIT_KILLED`].
+    pub killed: bool,
+}
 
 /// `kbf-task`: runs one build action inside a job and commits its one object into the put
 /// directory.
@@ -225,12 +243,13 @@ pub(crate) fn job_of(cli: &Cli) -> Job {
 }
 
 /// Runs the Command and collects its outputs into `spool`: the manifest (`pack_ms` the time the
-/// outputs took to collect, one pack and no large object) for the object to end with.
+/// outputs took to collect, one pack and no large object) for the object to end with, and whether
+/// SIGKILL ended the Command.
 pub(crate) async fn collected(
     cli: &Cli,
     inputs: Inputs,
     spool: &Arc<Spool>,
-) -> Result<TaskManifest, Failure> {
+) -> Result<Committed, Failure> {
     let Inputs {
         action,
         command,
@@ -324,7 +343,10 @@ pub(crate) async fn collected(
             target: link.target.clone(),
         });
     }
-    Ok(manifest)
+    Ok(Committed {
+        manifest,
+        killed: ran.killed,
+    })
 }
 
 pub(crate) use crate::task_util::{deadline, digest_of, millis, named, stdio};
@@ -338,10 +360,18 @@ pub async fn main_with(cli: &Cli) -> ExitCode {
     }
 }
 
-/// The exit code of a run's outcome; a failure is written to standard error first.
-pub(crate) fn exit_code(outcome: Result<TaskManifest, Failure>) -> ExitCode {
+/// The exit code of a run's outcome; a failure, and a Command SIGKILL ended, is written to
+/// standard error first.
+pub(crate) fn exit_code(outcome: Result<Committed, Failure>) -> ExitCode {
     match outcome {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(Committed { killed: true, .. }) => {
+            eprintln!(
+                "kbf-task: the Command was killed (SIGKILL: its deadline, or a kill from outside \
+                 this tool); its object was committed"
+            );
+            ExitCode::from(EXIT_KILLED)
+        }
+        Ok(Committed { killed: false, .. }) => ExitCode::SUCCESS,
         Err(failure) => {
             eprintln!("kbf-task: {failure}");
             ExitCode::from(failure.exit_code())

@@ -3,10 +3,7 @@
 //! or ended on its own.
 
 use super::*;
-use crate::task::main_with;
-
-/// The exit code of a run whose Command was killed and whose object was committed.
-const KILLED: u8 = 16;
+use crate::task::{EXIT_KILLED, main_with};
 
 /// Lays out a tree for `argv` under a fresh scratch directory `name`, runs it through the
 /// binary's entry point with `extra` flags into a put directory beside it, and returns the exit
@@ -30,9 +27,13 @@ async fn run_to_end(name: &str, argv: &[&str], extra: &[&str]) -> (ExitCode, Tas
 /// exits 16, not 0: the job did not end cleanly, so the job service learns nothing from it.
 #[tokio::test]
 async fn a_command_killed_at_its_deadline_is_committed_and_exits_16() {
-    let (code, manifest) =
-        run_to_end("killed-deadline", &["/bin/sleep", "600"], &["--deadline-ms=0"]).await;
-    assert_eq!(code, ExitCode::from(KILLED));
+    let (code, manifest) = run_to_end(
+        "killed-deadline",
+        &["/bin/sleep", "600"],
+        &["--deadline-ms=0"],
+    )
+    .await;
+    assert_eq!(code, ExitCode::from(EXIT_KILLED));
     assert_eq!(manifest.exit_code, 137);
 }
 
@@ -42,7 +43,7 @@ async fn a_command_killed_at_its_deadline_is_committed_and_exits_16() {
 #[tokio::test]
 async fn a_command_a_sigkill_from_outside_ended_is_committed_and_exits_16() {
     let (code, manifest) = run_to_end("killed-outside", &["/bin/kill", "-KILL", "0"], &[]).await;
-    assert_eq!(code, ExitCode::from(KILLED));
+    assert_eq!(code, ExitCode::from(EXIT_KILLED));
     assert_eq!(manifest.exit_code, 137);
 }
 
@@ -66,8 +67,7 @@ async fn a_command_that_fails_or_dies_on_another_signal_exits_0() {
 /// Asserts that a Command that ends cleanly before its deadline exits 0.
 #[tokio::test]
 async fn a_command_that_ends_before_its_deadline_exits_0() {
-    let (code, manifest) =
-        run_to_end("clean", &["/usr/bin/true"], &["--deadline-ms=600000"]).await;
+    let (code, manifest) = run_to_end("clean", &["/usr/bin/true"], &["--deadline-ms=600000"]).await;
     assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(manifest.exit_code, 0);
 }

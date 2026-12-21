@@ -41,12 +41,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use kbf_task_pack::{InputStats, InputsFrom, TaskManifest};
+use kbf_task_pack::{InputStats, InputsFrom};
 
 use crate::inputs::Inputs;
 use crate::message::FetchError;
 use crate::out_dir::OutDir;
-use crate::task::{Cli, Failure, check_lease, collected, exit_code, millis};
+use crate::task::{Cli, Committed, Failure, check_lease, collected, exit_code, millis};
 use crate::tree::{input_root, input_root_name, make_run_dir, read_tree};
 
 /// What a copy of the tree's `kbf-work` counted.
@@ -149,7 +149,8 @@ fn read(cli: &Cli, tree: &Path, root: &Path) -> Result<Inputs, Failure> {
 }
 
 /// Runs the materialized job `cli` names, over the tree at `tree`, in the job root `root`,
-/// writing its one object into the put directory `out`, and returns the manifest committed.
+/// writing its one object into the put directory `out`, and returns the manifest committed and
+/// whether SIGKILL ended the Command.
 ///
 /// # Errors
 /// A [`Failure`], whose [`Failure::exit_code`] names the step that failed.
@@ -158,12 +159,12 @@ pub async fn execute(
     tree: &Path,
     root: &Path,
     out: &OutDir,
-) -> Result<TaskManifest, Failure> {
+) -> Result<Committed, Failure> {
     let inputs = read(cli, tree, root)?;
     let object = out.object()?;
-    let mut manifest = collected(cli, inputs, object.spool()).await?;
-    object.finish(&mut manifest).await?;
-    Ok(manifest)
+    let mut committed = collected(cli, inputs, object.spool()).await?;
+    object.finish(&mut committed.manifest).await?;
+    Ok(committed)
 }
 
 /// The end of [`crate::task::main_with`] for `--materialize-work`: checks the lease, then makes

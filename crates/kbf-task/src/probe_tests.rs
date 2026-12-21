@@ -290,6 +290,7 @@ fn the_probe_says_how_the_sandbox_came_out() {
         let ran = Ran {
             exit_code: 0,
             timed_out: false,
+            killed: false,
             wall_ms: 0,
             cpu_us: 0,
             peak_rss_bytes: 0,

@@ -30,10 +30,7 @@ fn exited(state: JobState, exit_code: Option<i32>) -> JobResult {
 /// failed, for its exit, with the task tool's exit 16, has its pack ingested.
 #[test]
 fn a_job_the_task_tool_ended_with_exit_16_is_ingested() {
-    let verdict = judge(
-        &job(JobState::Failed),
-        &exited(JobState::Failed, Some(16)),
-    );
+    let verdict = judge(&job(JobState::Failed), &exited(JobState::Failed, Some(16)));
     assert_eq!(verdict, Verdict::Ingest);
 }
 

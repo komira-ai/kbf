@@ -234,7 +234,10 @@ async fn a_job_the_task_tool_ended_with_exit_16_is_ingested_once_and_answered_it
     assert_eq!(rig.ingest.ingested.lock().unwrap().len(), 1);
     assert_eq!(rig.fake.jobs().len(), 1);
     assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"ran\"} "), 1);
-    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"infra\"} "), 0);
+    assert_eq!(
+        rig.counted("kbf_executor_runs_total{outcome=\"infra\"} "),
+        0
+    );
     assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
 }
 

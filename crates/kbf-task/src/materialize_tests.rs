@@ -6,13 +6,14 @@ use clap::Parser as _;
 use clap::error::ErrorKind as ClapKind;
 use kbf_proto::reapi;
 use kbf_segments::sha256;
+use kbf_task_pack::TaskManifest;
 use kbf_testkit::dir::TestDir;
 use kbf_types::Digest;
 use prost::Message as _;
 
 use super::*;
 use crate::digest;
-use crate::task::{EXIT_FETCH, EXIT_PUT, EXIT_RUN, EXIT_SETUP};
+use crate::task::{EXIT_FETCH, EXIT_KILLED, EXIT_PUT, EXIT_RUN, EXIT_SETUP};
 use crate::tree::tests::{command, out_dir::read_one_pass, scratch};
 use crate::tree::{ACTION_FILE, COMMAND_FILE, RUN_DIR};
 
@@ -64,7 +65,9 @@ impl Job {
     /// Runs the job into the put directory.
     async fn run(&self) -> Result<TaskManifest, Failure> {
         let out = OutDir::open(&self.put).expect("put directory");
-        execute(&self.cli(), &self.tree, &self.root, &out).await
+        execute(&self.cli(), &self.tree, &self.root, &out)
+            .await
+            .map(|committed| committed.manifest)
     }
 
     /// Runs the job and expects it to be refused with exit code `code`.
@@ -646,9 +649,13 @@ async fn finished(name: &str, argv: &[&str], extra: &[&str]) -> (ExitCode, TaskM
 /// cleanly, so the job service learns nothing from it.
 #[tokio::test]
 async fn a_command_killed_at_its_deadline_is_committed_and_exits_16() {
-    let (code, manifest) =
-        finished("killed-deadline", &["/bin/sleep", "600"], &["--deadline-ms=0"]).await;
-    assert_eq!(code, ExitCode::from(16));
+    let (code, manifest) = finished(
+        "killed-deadline",
+        &["/bin/sleep", "600"],
+        &["--deadline-ms=0"],
+    )
+    .await;
+    assert_eq!(code, ExitCode::from(EXIT_KILLED));
     assert_eq!(manifest.exit_code, 137);
 }
 
@@ -657,7 +664,7 @@ async fn a_command_killed_at_its_deadline_is_committed_and_exits_16() {
 #[tokio::test]
 async fn a_command_a_sigkill_from_outside_ended_is_committed_and_exits_16() {
     let (code, manifest) = finished("killed-outside", &["/bin/kill", "-KILL", "0"], &[]).await;
-    assert_eq!(code, ExitCode::from(16));
+    assert_eq!(code, ExitCode::from(EXIT_KILLED));
     assert_eq!(manifest.exit_code, 137);
 }
 

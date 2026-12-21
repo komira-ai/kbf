@@ -147,8 +147,8 @@ fn a_size_cap_is_exit_12_with_output_too_large() {
     );
 }
 
-/// Catches an outcome that is not turned into its exit code: success is 0, and a failure is its
-/// class's code.
+/// Catches an outcome that is not turned into its exit code: a committed run is 0, a committed
+/// run whose Command SIGKILL ended is 16, and a failure is its class's code.
 #[test]
 fn an_outcome_is_its_exit_code() {
     let failed = Err(Failure::Setup("no".to_owned()));
@@ -169,7 +169,30 @@ fn an_outcome_is_its_exit_code() {
         inputs: None,
         objects: None,
     };
-    assert_eq!(exit_code(Ok(manifest)), ExitCode::SUCCESS);
+    let ran = |killed| {
+        Ok(Committed {
+            manifest: manifest.clone(),
+            killed,
+        })
+    };
+    assert_eq!(exit_code(ran(false)), ExitCode::SUCCESS);
+    assert_eq!(exit_code(ran(true)), ExitCode::from(EXIT_KILLED));
+}
+
+/// Catches the killed code taken by, or taking, another: it is 16, after the failures' 10 to 15,
+/// and none of them.
+#[test]
+fn a_killed_command_has_its_own_exit_code() {
+    assert_eq!(EXIT_KILLED, 16);
+    let failures = [
+        EXIT_FETCH,
+        EXIT_RUN,
+        EXIT_PACK,
+        EXIT_PUT,
+        EXIT_SETUP,
+        EXIT_NO_CONFINE,
+    ];
+    assert!(!failures.contains(&EXIT_KILLED), "{failures:?}");
 }
 
 /// Catches: `run_cli` not building a runtime and running the task on it: a bad lease ends the

@@ -6,9 +6,9 @@
 //! an object under the key prefix the frontend chose, and the `rename` returns only once the
 //! store has it. In a Mac job (`--materialize-work`) it is a plain directory of the job's own
 //! folder, which the task makes when it is not there ([`OutDir::open_or_create`]): the renames
-//! store nothing, so exit 0 means `pack` is written, not stored. The Mac's agent commits that
-//! file to the store after the job ended. kbf-task does not know the key or the store; it knows
-//! the name, `pack`.
+//! store nothing, so exit 0 (or 16, [`crate::task::EXIT_KILLED`]) means `pack` is written, not
+//! stored. The Mac's agent commits that file to the store after the job ended, whatever its exit.
+//! kbf-task does not know the key or the store; it knows the name, `pack`.
 //!
 //! [`OutDir::object`] creates `pack.part`, new (`O_EXCL`), and returns the [`ObjectRun`] the
 //! outputs are written through as they are collected, read once, in one pass (the object's format
