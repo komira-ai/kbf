@@ -281,3 +281,58 @@ async fn a_failed_read_of_the_result_is_asked_again_at_the_next_poll() {
     assert_eq!(rig.calls_of("GetResult"), 2);
     assert_eq!(rig.fake.jobs().len(), 1);
 }
+
+/// A `GetJob` answer of a job in `state` whose host the job service names `host`.
+fn job_on(state: JobState, host: &str) -> Fault {
+    use prost::Message as _;
+    let job = js_proto::v1::Job {
+        state: state.into(),
+        host_id: host.to_owned(),
+        ..js_proto::v1::Job::default()
+    };
+    let answer = js_proto::v1::GetJobResponse { job: Some(job) };
+    Fault::Answer(bytes::Bytes::from(answer.encode_to_vec()))
+}
+
+/// Catches a killed action whose host ran out of memory answered as the action's own exit 137:
+/// the task tool exits 16 for it, the job service places the job again for its host's memory
+/// (the job is queued and runs again, and nothing is answered meanwhile), and once it gives up
+/// the job ends failed for host-memory with exit code 16. That is the existing host-memory
+/// ending: `UNAVAILABLE` naming the job's host, the pack never read, the operation not run
+/// again here.
+#[tokio::test(start_paused = true)]
+async fn a_killed_action_whose_host_ran_out_of_memory_takes_the_host_memory_path() {
+    let rig = Rig::start().await;
+    for state in [JobState::Queued, JobState::Running] {
+        rig.fake.inject_on("GetJob", job_on(state, "host-a"));
+    }
+    rig.fake
+        .inject_on("GetJob", job_on(JobState::Failed, "host-a"));
+    let result = js_proto::v1::JobResult {
+        state: JobState::Failed.into(),
+        reason: crate::executor::outcome::HOST_MEMORY,
+        exit_code: Some(16),
+        ..js_proto::v1::JobResult::default()
+    };
+    let answer = js_proto::v1::GetResultResponse {
+        result: Some(result),
+    };
+    rig.fake.inject_on(
+        "GetResult",
+        Fault::Answer(bytes::Bytes::from(prost::Message::encode_to_vec(&answer))),
+    );
+    let caller = rig.submit(1);
+    let status = status_of(rig.until_done(&caller).await);
+    assert_eq!(status.code, Code::Unavailable as i32);
+    assert!(status.message.contains("host-a"), "{}", status.message);
+    assert!(status.message.contains("host-memory"), "{}", status.message);
+    assert!(rig.ingest.ingested.lock().unwrap().is_empty());
+    assert_eq!(rig.fake.jobs().len(), 1);
+    assert!(rig.calls_of("GetJob") >= 3);
+    assert_eq!(
+        rig.counted("kbf_executor_runs_total{outcome=\"host_memory\"} "),
+        1
+    );
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"ran\"} "), 0);
+    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
+}
