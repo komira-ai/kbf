@@ -742,3 +742,6 @@ async fn an_older_work_that_is_a_file_is_exit_10_naming_it() {
 
 #[path = "tree_out_dir_tests.rs"]
 pub(crate) mod out_dir;
+
+#[path = "tree_killed_tests.rs"]
+mod killed;

@@ -204,6 +204,40 @@ async fn a_job_that_exited_nonzero_is_run_again_and_its_pack_is_not_read() {
     let _ = FakeIngest::ran(0);
 }
 
+/// Catches a killed action (its deadline, or a SIGKILL the task tool did not send) answered as
+/// the farm's failure: its job ends with the task tool's exit 16, which says the action ran and
+/// its object was committed, so its pack is read once and the callers get the action's own
+/// result (exit 137, not cached), from the one job, with nothing run again and no run counted as
+/// infra.
+#[tokio::test(start_paused = true)]
+async fn a_job_the_task_tool_ended_with_exit_16_is_ingested_once_and_answered_its_result() {
+    let rig = Rig::start().await;
+    rig.ingest
+        .script
+        .lock()
+        .unwrap()
+        .push_back(crate::executor::Ingested::Ran {
+            result: Box::new(kbf_proto::reapi::ActionResult {
+                exit_code: 137,
+                ..Default::default()
+            }),
+            cached: false,
+        });
+    let caller = rig.submit(1);
+    let job = rig.submitted(&caller, 0).await;
+    rig.host_finishes(&job, 16);
+    let finished = rig.until_done(&caller).await;
+    assert!(
+        matches!(finished, Finished::Ran(ref result) if result.exit_code == 137),
+        "{finished:?}"
+    );
+    assert_eq!(rig.ingest.ingested.lock().unwrap().len(), 1);
+    assert_eq!(rig.fake.jobs().len(), 1);
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"ran\"} "), 1);
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"infra\"} "), 0);
+    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
+}
+
 // ---- the result
 
 /// A result the service no longer has, for a job that ended, runs the operation again.

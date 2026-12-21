@@ -924,3 +924,7 @@ mod detail_tests;
 #[cfg(test)]
 #[path = "outcome_host_memory_tests.rs"]
 mod host_memory_tests;
+
+#[cfg(test)]
+#[path = "outcome_killed_tests.rs"]
+mod killed_tests;
