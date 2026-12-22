@@ -37,19 +37,21 @@
 //! The run's one object, `pack`, is streamed as a file into `--out-dir` (`/out` by default) while
 //! the outputs are read, and committed by two renames, `pack.part` to `pack.sha256-<hex>.part`
 //! and that to `pack` ([`out_dir`]; the object's format is in [`spool`] and
-//! docs/design/one-pass-task-object.md). The exit code is 0 only when the commit `rename`
+//! docs/design/one-pass-task-object.md). The exit code is 0 or 16 only when the commit `rename`
 //! returned 0, whatever the Command's own exit code; a failed write or commit is exit 13.
 //!
 //! In a Linux job `--out-dir` is tierstore's put directory, which the commit stores into. In a Mac
 //! job it is `.kbf-out`, a directory of the job's own folder that the tool makes when it is not
 //! there ([`materialize`]): the job never holds tierstore's put directory, the renames store
 //! nothing, and the Mac's agent commits the one file `.kbf-out/pack` to the store after the job
-//! ended. So on a Mac exit 0 means the object is written, not stored.
+//! ended. So on a Mac exit 0 or 16 means the object is written, not stored.
 //!
 //! The tool returns nothing but an exit code, so the manifest travels inside the object, and the
 //! exit code says only whether the farm did its part: 0 when the action ran and its object was
-//! committed (whatever the action's own exit code, which is in the manifest), nonzero when
-//! reading, packing or storing failed. Nothing the tool writes is trusted: the frontend hashes
+//! committed (whatever the action's own exit code, which is in the manifest), 16 when the same is
+//! true but SIGKILL ended the action (its deadline, or a kill from outside the tool: a run the job
+//! service is not to learn from), 10 to 15 when reading, packing or storing failed
+//! ([`task`]). Nothing the tool writes is trusted: the frontend hashes
 //! every record of the object, checks its footer, and builds the action's result from its own
 //! hashing.
 //!

@@ -32,7 +32,8 @@
 //! (in a PID namespace, the kill of its first process ends every process in it), and the run is
 //! reported as timed out with exit code 137. The group is also killed when the run is dropped
 //! before it ends. A process a signal ended reports 128 plus the signal
-//! number, as a shell does.
+//! number, as a shell does. A run SIGKILL ended, the deadline's or one this tool did not send,
+//! is also reported as killed ([`Ran::killed`]).
 //!
 //! CPU time and peak memory come from `getrusage(RUSAGE_CHILDREN)`: the difference in CPU time
 //! over the run, and the largest resident set of any child this process has reaped. They cover
@@ -122,6 +123,11 @@ pub struct Ran {
     pub exit_code: i32,
     /// The deadline passed and the process group was killed.
     pub timed_out: bool,
+    /// SIGKILL ended the program: this tool's kill at the deadline ([`Ran::timed_out`]), or one
+    /// it did not send (the kernel's out-of-memory killer, an operator, the program itself).
+    /// Where the program is a relay ([`Run::relay`]), which passes the end of the process it
+    /// waits for up as an exit code, only the deadline's kill is seen.
+    pub killed: bool,
     /// Wall-clock milliseconds from start to reaped.
     pub wall_ms: u64,
     /// User plus system CPU time of the program and its reaped descendants, in microseconds.
@@ -294,6 +300,7 @@ pub async fn run(command: &Command, run: &Run<'_>) -> Result<Ran, RunError> {
     Ok(Ran {
         exit_code,
         timed_out,
+        killed: killed(status, timed_out),
         wall_ms,
         cpu_us: usage.cpu_us.saturating_sub(cpu_before),
         peak_rss_bytes: usage.peak_rss_bytes,
@@ -360,6 +367,12 @@ fn exit_code_of(status: std::process::ExitStatus, timed_out: bool) -> i32 {
     }
 }
 
+/// Whether SIGKILL ended a run: the deadline's kill, or a program that `status` says the signal
+/// ended.
+fn killed(status: std::process::ExitStatus, timed_out: bool) -> bool {
+    timed_out || status.signal() == Some(libc::SIGKILL)
+}
+
 /// Runs the Command of a job directly ([`Run::job`]): no filter, namespace, covers or relay.
 async fn run_job(
     job: Job,
@@ -398,6 +411,7 @@ async fn run_job(
     Ok(Ran {
         exit_code: exit_code_of(status, timed_out),
         timed_out,
+        killed: killed(status, timed_out),
         wall_ms,
         cpu_us: usage.cpu_us.saturating_sub(cpu_before),
         peak_rss_bytes: usage.peak_rss_bytes,
@@ -1400,6 +1414,9 @@ mod tests {
             "{error}"
         );
     }
+
+    // A run SIGKILL ended (kept apart: this file is long).
+    mod killed;
 
     // The Mac job's start: a relative root, and xcrun's cache (kept apart: this file is long).
     mod mac;

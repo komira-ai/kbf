@@ -35,14 +35,14 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use kbf_proto::reapi::{Action, Command};
-use kbf_task_pack::{InputStats, InputsFrom, TaskManifest};
+use kbf_task_pack::{InputStats, InputsFrom};
 
 use crate::digest;
 use crate::inputs::{Inputs, network_of};
 use crate::message::{FetchError, file_message};
 use crate::out_dir::OutDir;
 use crate::run::RunError;
-use crate::task::{Cli, Failure, check_lease, collected, exit_code, millis, named};
+use crate::task::{Cli, Committed, Failure, check_lease, collected, exit_code, millis, named};
 
 /// The Action's file, under the tree's root.
 pub const ACTION_FILE: &str = ".kbf/action";
@@ -153,21 +153,18 @@ pub(crate) fn input_root(work: &Path) -> Result<(), FetchError> {
 }
 
 /// Runs the tree job `cli` names over the tree at `root`, writing its one object into the put
-/// directory `out` ([`crate::out_dir`]), and returns the manifest that was committed.
+/// directory `out` ([`crate::out_dir`]), and returns the manifest that was committed and whether
+/// SIGKILL ended the Command.
 ///
 /// # Errors
 /// A [`Failure`], whose [`Failure::exit_code`] names the step that failed.
-pub async fn execute_out_dir(
-    cli: &Cli,
-    root: &Path,
-    out: &OutDir,
-) -> Result<TaskManifest, Failure> {
+pub async fn execute_out_dir(cli: &Cli, root: &Path, out: &OutDir) -> Result<Committed, Failure> {
     // One object, written as the outputs are read.
     let inputs = read(cli, root)?;
     let object = out.object()?;
-    let mut manifest = collected(cli, inputs, object.spool()).await?;
-    object.finish(&mut manifest).await?;
-    Ok(manifest)
+    let mut committed = collected(cli, inputs, object.spool()).await?;
+    object.finish(&mut committed.manifest).await?;
+    Ok(committed)
 }
 
 /// The end of [`crate::task::main_with`]: checks the lease and that `--out-dir` is a directory

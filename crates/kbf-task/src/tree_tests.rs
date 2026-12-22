@@ -6,7 +6,7 @@ use clap::error::ErrorKind as ClapKind;
 use kbf_proto::reapi::command::EnvironmentVariable;
 use kbf_proto::reapi::{self, Directory, FileNode, Platform, platform::Property};
 use kbf_segments::sha256;
-use kbf_task_pack::{MANIFEST_VERSION, MANIFEST_VERSION_2};
+use kbf_task_pack::{MANIFEST_VERSION, MANIFEST_VERSION_2, TaskManifest};
 use kbf_testkit::dir::TestDir;
 use kbf_types::Digest;
 use prost::Message as _;
@@ -105,7 +105,9 @@ async fn run_tree(cli: &Cli) -> (Result<TaskManifest, Failure>, TestDir) {
     let mut cli = cli.clone();
     cli.out_dir = Some(put.to_path_buf());
     let out = OutDir::open(&put).expect("the put directory");
-    let outcome = execute_out_dir(&cli, root_of(&cli), &out).await;
+    let outcome = execute_out_dir(&cli, root_of(&cli), &out)
+        .await
+        .map(|committed| committed.manifest);
     (outcome, put)
 }
 
@@ -742,3 +744,6 @@ async fn an_older_work_that_is_a_file_is_exit_10_naming_it() {
 
 #[path = "tree_out_dir_tests.rs"]
 pub(crate) mod out_dir;
+
+#[path = "tree_killed_tests.rs"]
+mod killed;

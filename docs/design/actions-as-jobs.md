@@ -598,8 +598,9 @@ tierstore, one stream per blob:
   of nodes and no host name, and the bytes stay in the cache of the node the next action on it reads from.
 
 **The promotion, from the result only** [proposed, D10]. The frontend promotes a job's outputs only when `GetResult`
-says state `SUCCEEDED`, reason `EXIT`, exit code 0, **and** the job's `release` (4.5) answers no failure; never from a
-write. Any other result leaves
+says state `SUCCEEDED`, reason `EXIT`, exit code 0 (or state `FAILED`, reason `EXIT`, exit code 16: `kbf-task`'s code for
+an action that ran and that SIGKILL ended, its deadline's or another's, its object committed), **and** the job's `release`
+(4.5) answers no failure; never from a write. Any other result leaves
 the prefix to the janitor, however complete it looks: an action that swallowed an `EIO` from a failed tree read and
 exited 0 has already written its outputs before `release` reports the failure. Today's executor already
 ingests only after the job's end (`executor/runs.rs`, `Verdict::Ingest`) [code]; this makes the four conditions the
@@ -647,7 +648,7 @@ answers do not change. "Rerun" is a new farm lease and charges `FARM_RERUNS` (2)
 | A job's start fails because the store has no object its tree names (the detail ends `<sha256>: upstream 404`, as tierstore's `cannot fetch manifest`, or names the key after `source missing: `, as tierstore's `404 source missing`): the store is general-purpose, and an object can vanish while the frontend's state names it; or a store answers "not found" for a while for an object it holds (a volume server restarting) | `FAILED_TO_START`, any code | **new**: infra, rerun; before the rerun the frontend drops the action's remembered trees and the memo entries that name the object or reach it (for a source key: every memo entry whose manifest names a span of that pack, those above them, and the places in it), tells its packs of a source key's absence, and an object neither names has the base tree published again (one publish at a time); the rerun's tree is written checked: no memo hit, and every pack it names asked after in the store. A pack is forgotten by the pack index (its rows and its own row) only once its absence is confirmed: a second look at least 10 minutes and at most an hour after the first, a pack recorded at least an hour before, a key at most once an hour; until then the rerun names it again | the rerun's result, or as the next row |
 | A run's inputs are not held when its run is prepared or its checked tree is written (the store lost them after the Execute found them held, or a checked tree found their pack gone) | (no job) | **new**: missing, not run again; the pack index no longer names the blobs, so FindMissingBlobs reports them | `FAILED_PRECONDITION` with a `MISSING` violation per blob: the client uploads them again and executes again |
 | The submit is answered with a spec that lacks the layer or the passed-through port (a server older than the layered-root release) | `SubmitJob` answer | **new**: cancel, infra, an error naming the server | as above; fixed by upgrading the server |
-| The action's own timeout (fired inside `kbf-task`: exit 0, a timeout in the manifest) | `SUCCEEDED`, exit 0 | promote, as today | `DEADLINE_EXCEEDED` with the partial result |
+| The action's own timeout (fired inside `kbf-task`: exit 16, a timeout in the manifest), or a SIGKILL `kbf-task` did not send (exit 16, 137 in the manifest) | `FAILED`, `EXIT`, exit 16 | promote, as an exit 0 is: `kbf-task` exits nonzero only so that the job service does not learn the class's use from a run an outside cause cut short | `DEADLINE_EXCEEDED` with the partial result, or the action's exit 137 |
 | The job's wall limit (the task itself hung) | `FAILED`, `WALL_LIMIT` | timeout, as today | `DEADLINE_EXCEEDED` |
 | The job's memory limit | `FAILED`, `MEMORY` | the memory ladder, as today | the result after the ladder, or `FAILED_PRECONDITION` with `OUT_OF_MEMORY` |
 | The agent or host is lost | `LOST` | lost, rerun, as today | the rerun's result, or `INTERNAL` |

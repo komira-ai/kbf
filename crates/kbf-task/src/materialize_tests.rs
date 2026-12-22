@@ -6,13 +6,14 @@ use clap::Parser as _;
 use clap::error::ErrorKind as ClapKind;
 use kbf_proto::reapi;
 use kbf_segments::sha256;
+use kbf_task_pack::TaskManifest;
 use kbf_testkit::dir::TestDir;
 use kbf_types::Digest;
 use prost::Message as _;
 
 use super::*;
 use crate::digest;
-use crate::task::{EXIT_FETCH, EXIT_PUT, EXIT_RUN, EXIT_SETUP};
+use crate::task::{EXIT_FETCH, EXIT_KILLED, EXIT_PUT, EXIT_RUN, EXIT_SETUP};
 use crate::tree::tests::{command, out_dir::read_one_pass, scratch};
 use crate::tree::{ACTION_FILE, COMMAND_FILE, RUN_DIR};
 
@@ -64,7 +65,9 @@ impl Job {
     /// Runs the job into the put directory.
     async fn run(&self) -> Result<TaskManifest, Failure> {
         let out = OutDir::open(&self.put).expect("put directory");
-        execute(&self.cli(), &self.tree, &self.root, &out).await
+        execute(&self.cli(), &self.tree, &self.root, &out)
+            .await
+            .map(|committed| committed.manifest)
     }
 
     /// Runs the job and expects it to be refused with exit code `code`.
@@ -621,4 +624,61 @@ async fn an_older_trees_work_is_copied_under_its_own_name_and_kbf_work_wins_over
     assert_eq!(manifest.output_files[0].digest, sha256(b"new\n"));
     assert!(both.root.join("kbf-work/out").is_file());
     assert!(!both.root.join("work").exists());
+}
+
+/// Runs a materialized job of `argv` named `name` through `finish` with `extra` flags; the exit
+/// code and the manifest of the object it committed.
+async fn finished(name: &str, argv: &[&str], extra: &[&str]) -> (ExitCode, TaskManifest) {
+    let job = job(name, &command(argv, "", &[]));
+    let mut args = vec![
+        "kbf-task".to_owned(),
+        format!("--materialize-work={}", job.tree.display()),
+        "--stage-and-commit".to_owned(),
+        format!("--out-dir={}", job.put.display()),
+        "--lease=lease-1".to_owned(),
+        format!("--action={}", job.action),
+    ];
+    args.extend(extra.iter().map(|a| (*a).to_owned()));
+    let cli = Cli::try_parse_from(args).expect("flags");
+    let code = finish(&cli, &job.tree, &job.root).await;
+    (code, committed(&job.put))
+}
+
+/// Proves that on the Mac's path a Command the task kills at its deadline is committed with the
+/// deadline's 137 in the manifest and the task exits 16, as a tree job does: the job did not end
+/// cleanly, so the job service learns nothing from it.
+#[tokio::test]
+async fn a_command_killed_at_its_deadline_is_committed_and_exits_16() {
+    let (code, manifest) = finished(
+        "killed-deadline",
+        &["/bin/sleep", "600"],
+        &["--deadline-ms=0"],
+    )
+    .await;
+    assert_eq!(code, ExitCode::from(EXIT_KILLED));
+    assert_eq!(manifest.exit_code, 137);
+}
+
+/// Proves that on the Mac's path a Command a SIGKILL the task did not send ended (it kills its
+/// own process group) is committed with 137 in the manifest, and the task exits 16.
+#[tokio::test]
+async fn a_command_a_sigkill_from_outside_ended_is_committed_and_exits_16() {
+    let (code, manifest) = finished("killed-outside", &["/bin/kill", "-KILL", "0"], &[]).await;
+    assert_eq!(code, ExitCode::from(EXIT_KILLED));
+    assert_eq!(manifest.exit_code, 137);
+}
+
+/// Proves that on the Mac's path the Command's own failures still exit 0, their code in the
+/// manifest: a nonzero exit, and death on a signal other than SIGKILL.
+#[tokio::test]
+async fn a_command_that_fails_or_dies_on_another_signal_exits_0() {
+    for (name, argv, exit_code) in [
+        ("own-exit", vec!["/usr/bin/false"], 1),
+        ("own-segv", vec!["/bin/kill", "-SEGV", "0"], 128 + 11),
+        ("own-term", vec!["/bin/kill", "-TERM", "0"], 128 + 15),
+    ] {
+        let (code, manifest) = finished(name, &argv, &[]).await;
+        assert_eq!(code, ExitCode::SUCCESS, "{argv:?}");
+        assert_eq!(manifest.exit_code, exit_code, "{argv:?}");
+    }
 }

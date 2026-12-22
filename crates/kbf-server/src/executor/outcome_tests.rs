@@ -145,6 +145,16 @@ fn cases() -> Vec<(&'static str, Case)> {
             ),
         ),
         (
+            "failed, its result failed, reason exit, exit code 16 (the task tool's [`TASK_KILLED`]: the action ran and SIGKILL ended it, and its object was committed)",
+            judged(
+                ended(JobState::Failed),
+                JobResult {
+                    state: JobState::Failed.into(),
+                    ..result(ResultReason::Exit, Some(super::TASK_KILLED))
+                },
+            ),
+        ),
+        (
             "succeeded with a nonzero exit code",
             judged(
                 ended(JobState::Succeeded),
@@ -198,7 +208,7 @@ fn cases() -> Vec<(&'static str, Case)> {
             ),
         ),
         (
-            "failed, reason exit",
+            "failed, reason exit, any other exit code or result",
             judged(
                 ended(JobState::Failed),
                 result(ResultReason::Exit, Some(12)),
@@ -613,8 +623,9 @@ fn an_infra_reason_carries_the_exit_code() {
 /// Catches a pack being promoted from anything but a clean result. Every combination of the
 /// job's state, the result's state, the result's reason and its exit code is judged, each
 /// enum over all its values and one value no release has (99), the exit code absent, 0, 1,
-/// -1, `i32::MIN` and `i32::MAX`: exactly one combination is ingested, the job and its result
-/// succeeded for the job's exit with exit code 0.
+/// -1, 16, `i32::MIN` and `i32::MAX`: exactly two combinations are ingested, the job and its
+/// result succeeded for the job's exit with exit code 0, or failed for it with the task tool's
+/// exit 16 ([`super::TASK_KILLED`]).
 #[test]
 fn only_a_clean_result_is_ingested() {
     let states: Vec<i32> = (0..=9).chain([99]).collect();
@@ -624,10 +635,12 @@ fn only_a_clean_result_is_ingested() {
         Some(0),
         Some(1),
         Some(-1),
+        Some(super::TASK_KILLED),
         Some(i32::MIN),
         Some(i32::MAX),
     ];
     let (succeeded, exit) = (JobState::Succeeded as i32, ResultReason::Exit as i32);
+    let failed = JobState::Failed as i32;
     let mut promoted = Vec::new();
     for &job_state in &states {
         let job = Job {
@@ -650,7 +663,9 @@ fn only_a_clean_result_is_ingested() {
             }
         }
     }
-    assert_eq!(promoted, vec![(succeeded, succeeded, exit, Some(0))]);
+    let clean = (succeeded, succeeded, exit, Some(0));
+    let killed = (failed, failed, exit, Some(super::TASK_KILLED));
+    assert_eq!(promoted, vec![clean, killed]);
 }
 
 /// Catches a job that succeeded with a result that is not clean being answered with a message

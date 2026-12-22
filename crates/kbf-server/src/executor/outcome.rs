@@ -2,16 +2,24 @@
 //!
 //! The job service reports a job's state, its exit code, why it ended and, for one that did
 //! not start, a code; nothing else. So the task tool's own exit status carries the contract:
-//! exit 0 means the action ran, whatever its own exit code, and the pack holds the rest. Any
-//! other ending says why the action did not run, and the executor submits the operation's next
+//! exit 0 means the action ran, whatever its own exit code, and the pack holds the rest; exit
+//! [`TASK_KILLED`] (16) means the action ran and SIGKILL ended it (its deadline, or a kill from
+//! outside the task tool), and the pack holds the rest too. The task tool exits nonzero for a
+//! killed action so that the job service, which learns how much a class of jobs uses only from
+//! the jobs that exited 0, does not learn from a run an outside cause cut short. Any other
+//! ending says why the action did not run, and the executor submits the operation's next
 //! attempt or answers its callers ([`Settled::retried`], [`Settled::status`]).
 //!
 //! **The promotion rule.** A job's pack is read, and its outputs promoted to CAS and
 //! action-cache entries, only from a clean result: the job's state is succeeded, and its
-//! result's state is succeeded, its reason is exit and its exit code is 0. A result that says
-//! anything else, or leaves any of it out, is not clean, however complete the pack the job
-//! already wrote: the pack is never read (its key is left to the janitor) and the row's class
-//! decides the rest. Nothing written to the store is promoted for having been written.
+//! result's state is succeeded, its reason is exit and its exit code is 0; or the job's state is
+//! failed, and its result's state is failed, its reason is exit and its exit code is
+//! [`TASK_KILLED`]. A result that says anything else, or leaves any of it out, is not clean,
+//! however complete the pack the job already wrote: the pack is never read (its key is left to
+//! the janitor) and the row's class decides the rest. Nothing written to the store is promoted
+//! for having been written. What the frontend's ingest makes of a killed action's pack is what
+//! it made of it when the task tool exited 0 for it: the action's own exit code (137) and
+//! outputs, never written to the action cache.
 //!
 //! Each row's class is what the code below decides, and a test reads this table and holds the
 //! code to it:
@@ -19,6 +27,7 @@
 //! | the job | class | what follows |
 //! |---|---|---|
 //! | succeeded, its result succeeded, reason exit, exit code 0 | `ingest` | whatever the frontend's ingest of the pack says, and an action that exited nonzero because its host could not read a declared input is run again ([`InputFailure`]) |
+//! | failed, its result failed, reason exit, exit code 16 (the task tool's [`TASK_KILLED`]: the action ran and SIGKILL ended it, and its object was committed) | `ingest` | as the row above: whatever the frontend's ingest of the pack says (the action's exit code 137, not cached), the unreadable input read the same way; never run again |
 //! | any state but failed to start, its result naming an input failure (`input_failure`, or reason input-failed) | `input-failed` | `UNAVAILABLE` naming the host and the agent's code: the host could not provide or read the job's inputs, rerun |
 //! | failed to start, its result naming an input failure | `input-failed` | `UNAVAILABLE` naming the host and the agent's code: the host could not provide the job's inputs, rerun |
 //! | succeeded with a nonzero exit code | `infra` | `UNAVAILABLE`: infrastructure, rerun |
@@ -28,7 +37,7 @@
 //! | failed, reason wall limit | `timeout` | `DEADLINE_EXCEEDED`: the action's own timeout, since nothing cuts a job's wall limit |
 //! | failed, reason memory | `out-of-memory` | killed at its own limit once the job service gave up running it again with a larger booking: `FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY`, at once and never rerun |
 //! | failed, reason host-memory (the job service placed it again after its host ran out of memory, and gave up) | `host-memory` | `UNAVAILABLE` naming the job's host, at once and never rerun: the farm's fault, not the action's own limit, so never `ACTION_OUT_OF_MEMORY` ([`HOST_MEMORY`]) |
-//! | failed, reason exit | `infra` | `UNAVAILABLE`: the task tool exited nonzero, rerun |
+//! | failed, reason exit, any other exit code or result | `infra` | `UNAVAILABLE`: the task tool exited nonzero, rerun |
 //! | failed, any other reason | `infra` | `UNAVAILABLE`: rerun |
 //! | cancelled, with no record in the state store of a frontend's cancel (an operator's, at the job service) | `infra` | `UNAVAILABLE`: rerun |
 //! | cancelled, the state store's `exec/cancel/` row naming the job (a frontend cancelled it for the operation's callers, and another took the operation up: [`judge_after`]) | `cancelled` | `CANCELLED`, never rerun |
@@ -150,8 +159,9 @@
 //! goes where the service places it.
 //!
 //! The agent sets `input_failure` only on a job that did not succeed, and the task tool exits 0
-//! whenever the action ran, so an action whose compiler could not read a declared input because
-//! the host's tree answered EIO comes back as a clean result with the action's exit code 1.
+//! whenever the action ran and was not killed, so an action whose compiler could not read a
+//! declared input because the host's tree answered EIO comes back as a clean result with the
+//! action's exit code 1.
 //! Until the host reports that itself, the frontend's ingest is asked about such a result too
 //! ([`Ingest::unreadable_input`](super::Ingest::unreadable_input)): when the action's standard
 //! error holds the compiler's own could-not-open line for one of its declared input files with
@@ -204,6 +214,11 @@ pub(crate) const LIST_REFUSALS: u32 = 2;
 /// input-failed: the job's host ran out of memory, and the job service placed the job again
 /// until it gave up. Read from `JobResult.reason` as a number.
 pub(super) const HOST_MEMORY: i32 = ResultReason::HostMemory as i32;
+
+/// The task tool's exit code for an action that ran and that SIGKILL ended (its deadline, or a
+/// kill from outside the task tool), its object committed: kbf-task's `EXIT_KILLED`. A job that
+/// ended so is read as a clean result is ([`promote`]).
+pub(super) const TASK_KILLED: i32 = 16;
 
 /// The `ErrorInfo.reason` of an action killed at its memory limit at its last attempt.
 pub const OUT_OF_MEMORY_REASON: &str = "ACTION_OUT_OF_MEMORY";
@@ -487,16 +502,10 @@ pub(super) fn judge(job: &Job, result: &JobResult) -> Verdict {
     match job.state() {
         JobState::Succeeded => promote(job, result),
         JobState::Failed if result.reason == HOST_MEMORY => host_memory(job),
+        JobState::Failed if result.reason() == ResultReason::Exit => promote(job, result),
         JobState::Failed => match result.reason() {
             ResultReason::WallLimit => Verdict::Settled(Settled::Timeout),
             ResultReason::Memory => Verdict::Settled(Settled::OutOfMemory),
-            ResultReason::Exit => infra(
-                job,
-                &format!(
-                    "the task tool exited nonzero (exit code {:?})",
-                    result.exit_code
-                ),
-            ),
             _ => infra(job, "the job failed for a reason this server does not know"),
         },
         JobState::Cancelled => infra(job, "the job was cancelled by another client"),
@@ -516,9 +525,29 @@ fn host_memory(job: &Job) -> Verdict {
     Verdict::Settled(Settled::HostMemory(job.host_id.clone()))
 }
 
-/// The verdict on `job`, which succeeded, by the promotion rule: its pack is ingested only
-/// when `result` also says succeeded, for its exit, with exit code 0.
+/// The verdict on `job`, which succeeded, or failed for its exit, by the promotion rule: its
+/// pack is ingested only when `result` also says succeeded, for its exit, with exit code 0, or
+/// the job and `result` say failed, for its exit, with [`TASK_KILLED`].
 fn promote(job: &Job, result: &JobResult) -> Verdict {
+    if job.state() == JobState::Failed {
+        return match (result.state(), result.exit_code) {
+            (JobState::Failed, Some(TASK_KILLED)) => {
+                tracing::info!(job = %job.id, "the task tool says SIGKILL ended the action and its object was committed: its pack is read");
+                Verdict::Ingest
+            }
+            (state, Some(TASK_KILLED)) => infra(
+                job,
+                &format!(
+                    "the task tool says the action was killed, but its result says {}",
+                    state.as_str_name()
+                ),
+            ),
+            (_, code) => infra(
+                job,
+                &format!("the task tool exited nonzero (exit code {code:?})"),
+            ),
+        };
+    }
     match (result.state(), result.reason(), result.exit_code) {
         (JobState::Succeeded, ResultReason::Exit, Some(0)) => Verdict::Ingest,
         (JobState::Succeeded, ResultReason::Exit, Some(code)) => {
@@ -924,3 +953,7 @@ mod detail_tests;
 #[cfg(test)]
 #[path = "outcome_host_memory_tests.rs"]
 mod host_memory_tests;
+
+#[cfg(test)]
+#[path = "outcome_killed_tests.rs"]
+mod killed_tests;

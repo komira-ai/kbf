@@ -204,6 +204,43 @@ async fn a_job_that_exited_nonzero_is_run_again_and_its_pack_is_not_read() {
     let _ = FakeIngest::ran(0);
 }
 
+/// Catches a killed action (its deadline, or a SIGKILL the task tool did not send) answered as
+/// the farm's failure: its job ends with the task tool's exit 16, which says the action ran and
+/// its object was committed, so its pack is read once and the callers get the action's own
+/// result (exit 137, not cached), from the one job, with nothing run again and no run counted as
+/// infra.
+#[tokio::test(start_paused = true)]
+async fn a_job_the_task_tool_ended_with_exit_16_is_ingested_once_and_answered_its_result() {
+    let rig = Rig::start().await;
+    rig.ingest
+        .script
+        .lock()
+        .unwrap()
+        .push_back(crate::executor::Ingested::Ran {
+            result: Box::new(kbf_proto::reapi::ActionResult {
+                exit_code: 137,
+                ..Default::default()
+            }),
+            cached: false,
+        });
+    let caller = rig.submit(1);
+    let job = rig.submitted(&caller, 0).await;
+    rig.host_finishes(&job, 16);
+    let finished = rig.until_done(&caller).await;
+    assert!(
+        matches!(finished, Finished::Ran(ref result) if result.exit_code == 137),
+        "{finished:?}"
+    );
+    assert_eq!(rig.ingest.ingested.lock().unwrap().len(), 1);
+    assert_eq!(rig.fake.jobs().len(), 1);
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"ran\"} "), 1);
+    assert_eq!(
+        rig.counted("kbf_executor_runs_total{outcome=\"infra\"} "),
+        0
+    );
+    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
+}
+
 // ---- the result
 
 /// A result the service no longer has, for a job that ended, runs the operation again.
@@ -243,4 +280,59 @@ async fn a_failed_read_of_the_result_is_asked_again_at_the_next_poll() {
     assert!(matches!(rig.until_done(&caller).await, Finished::Ran(_)));
     assert_eq!(rig.calls_of("GetResult"), 2);
     assert_eq!(rig.fake.jobs().len(), 1);
+}
+
+/// A `GetJob` answer of a job in `state` whose host the job service names `host`.
+fn job_on(state: JobState, host: &str) -> Fault {
+    use prost::Message as _;
+    let job = js_proto::v1::Job {
+        state: state.into(),
+        host_id: host.to_owned(),
+        ..js_proto::v1::Job::default()
+    };
+    let answer = js_proto::v1::GetJobResponse { job: Some(job) };
+    Fault::Answer(bytes::Bytes::from(answer.encode_to_vec()))
+}
+
+/// Catches a killed action whose host ran out of memory answered as the action's own exit 137:
+/// the task tool exits 16 for it, the job service places the job again for its host's memory
+/// (the job is queued and runs again, and nothing is answered meanwhile), and once it gives up
+/// the job ends failed for host-memory with exit code 16. That is the existing host-memory
+/// ending: `UNAVAILABLE` naming the job's host, the pack never read, the operation not run
+/// again here.
+#[tokio::test(start_paused = true)]
+async fn a_killed_action_whose_host_ran_out_of_memory_takes_the_host_memory_path() {
+    let rig = Rig::start().await;
+    for state in [JobState::Queued, JobState::Running] {
+        rig.fake.inject_on("GetJob", job_on(state, "host-a"));
+    }
+    rig.fake
+        .inject_on("GetJob", job_on(JobState::Failed, "host-a"));
+    let result = js_proto::v1::JobResult {
+        state: JobState::Failed.into(),
+        reason: crate::executor::outcome::HOST_MEMORY,
+        exit_code: Some(16),
+        ..js_proto::v1::JobResult::default()
+    };
+    let answer = js_proto::v1::GetResultResponse {
+        result: Some(result),
+    };
+    rig.fake.inject_on(
+        "GetResult",
+        Fault::Answer(bytes::Bytes::from(prost::Message::encode_to_vec(&answer))),
+    );
+    let caller = rig.submit(1);
+    let status = status_of(rig.until_done(&caller).await);
+    assert_eq!(status.code, Code::Unavailable as i32);
+    assert!(status.message.contains("host-a"), "{}", status.message);
+    assert!(status.message.contains("host-memory"), "{}", status.message);
+    assert!(rig.ingest.ingested.lock().unwrap().is_empty());
+    assert_eq!(rig.fake.jobs().len(), 1);
+    assert!(rig.calls_of("GetJob") >= 3);
+    assert_eq!(
+        rig.counted("kbf_executor_runs_total{outcome=\"host_memory\"} "),
+        1
+    );
+    assert_eq!(rig.counted("kbf_executor_runs_total{outcome=\"ran\"} "), 0);
+    assert_eq!(rig.counted("kbf_executor_attempts_resubmitted_total "), 0);
 }

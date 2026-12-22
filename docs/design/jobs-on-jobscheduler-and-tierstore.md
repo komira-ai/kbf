@@ -85,9 +85,10 @@ overlay upper on local scratch, so rename, rm -rf and mmap never touch tierstore
 4. kbf-task waits on each commit `rename`. The call returns only after the upstream ack. On success it records the
    phase timings (section 4) in the TaskManifest, which is record 0 of `pack`. The manifest is written before the
    commit.
-5. kbf-task exits 0 if every commit succeeded. The Command's exit code is data in the TaskManifest. That is today's
-   contract (`crates/kbf-task/src/task.rs`, exit code 0: "the action ran (whatever its exit code ...) and its pack
-   was stored"), and so is the promotion rule, which this design keeps: job SUCCEEDED, reason EXIT, exit 0
+5. kbf-task exits 0 if every commit succeeded (16 if SIGKILL ended the action: its deadline, or a kill kbf-task did not
+   send). The Command's exit code is data in the TaskManifest. That is today's contract (`crates/kbf-task/src/task.rs`,
+   exit code 0: "the action ran (whatever its exit code ...) and its object was committed"), and so is the promotion
+   rule, which this design keeps: job SUCCEEDED, reason EXIT, exit 0, or job FAILED, reason EXIT, exit 16
    (`crates/kbf-server/src/executor/outcome.rs`), pack present, TaskManifest verified, and the exit code taken from
    the manifest (`crates/kbf-front/src/proxy/packed/commit/untrusted/task.rs`).
 
@@ -426,8 +427,10 @@ keys and virtual directories, neither is needed.
    digest of a popular blob. The mitigation is first-location-wins plus drop-on-failed-fill. Is that acceptable for
    jobs that run only code we build, or should the frontend verify digests it has not seen before?
 2. Exit-code contract: kbf-task exits 0 when the pack is committed and the Command's exit code lives in the
-   TaskManifest, so a failing build can still return its stdout and stderr. That is today's contract and today's
-   "SUCCEEDED + EXIT + 0" rule (section 2, step 5), kept unchanged for the put directory. Confirm?
+   TaskManifest, so a failing build can still return its stdout and stderr; 16 when the same is true but SIGKILL
+   ended the Command (its deadline, or a kill kbf-task did not send), so that the job service does not learn from that
+   run. That is today's contract and today's "SUCCEEDED + EXIT + 0, or FAILED + EXIT + 16" rule (section 2, step 5),
+   kept for the put directory. Confirm?
 3. Mac mount target: kbf uses `/work/.kbf-out` because the Mac agent allows mounts only at or below `/work`. Should we
    ask the jobscheduler owners to lift that restriction, or accept the reserved name?
 4. Upstream checksum support: if Silo/MinIO does not verify `x-amz-checksum-sha256` on single and multipart PUT, are
