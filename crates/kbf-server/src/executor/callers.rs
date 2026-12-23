@@ -234,5 +234,8 @@ pub(crate) async fn follow_watched(
 #[path = "callers_owner_tests.rs"]
 mod owner_tests;
 #[cfg(test)]
+#[path = "callers_taken_tests.rs"]
+mod taken_tests;
+#[cfg(test)]
 #[path = "callers_tests.rs"]
 mod tests;
