@@ -7,7 +7,7 @@
 //! | `exec/live/<instance>` | empty | by its process, every quarter of `--executor-live-secs`, with that time to live |
 //! | `exec/op/<operation>` | [`OpRow`], with the tree list its attempt's job reads when there is one | before each attempt's submit; deleted when the operation finishes |
 //! | `exec/act/<hash>-<size>/<instance, hex>` | the open operation of the action, version 1 and 8 bytes big-endian | with the first attempt's `exec/op/` row, in its transaction; deleted with it |
-//! | `exec/watch/<operation>/<instance, hex>` | empty | by a process a caller of which waits on the operation another process runs, every quarter of `--executor-live-secs`, with that time to live |
+//! | `exec/watch/<operation>/<instance, hex>` | empty | by a process a caller of which waits on the operation, which another process runs or this one runs as far as it knows, every quarter of `--executor-live-secs`, with that time to live |
 //! | `exec/cancel/<operation>` | the job the operation's process cancels, version 1 and the job id | by the process that runs the operation, just before it cancels the job for the operation's callers, for at least [`DONE_FLOOR`] |
 //! | `done/<operation>` | `Finished::to_row` | when the operation finishes, for at least [`DONE_FLOOR`] |
 //! | `doneof/<operation>` | the action and instance (version 1, size, hash, instance) | beside `done/` |
@@ -24,10 +24,14 @@
 //! that waits on it through another frontend (a WaitExecution there, or an Execute there that
 //! joined it) is that frontend's: while it has one, it keeps the operation's `exec/watch/` row of
 //! its own alive ([`Rows::watch`]), and the process that runs the operation counts any such row
-//! as a caller ([`Rows::watched`]). A release before this one writes none and reads none: a
-//! caller it holds on an operation this release runs is not seen, and is answered CANCELLED once
-//! the operation's own callers have been gone for the grace; an operation that release runs is
-//! never cancelled for want of a caller.
+//! as a caller ([`Rows::watched`]). So does a caller on the frontend another
+//! one took the operation from (its liveness row expired while the store was slow, say), which
+//! still holds the operation and its callers until a write of its row is refused: each beat of
+//! its liveness row also renews, in one transaction, the `exec/watch/` row of every operation it
+//! runs with a caller on it ([`Rows::watch_all`]). A release before this one writes none and
+//! reads none: a caller it holds on an operation this release runs is not seen, and is answered
+//! CANCELLED once the operation's own callers have been gone for the grace; an operation that
+//! release runs is never cancelled for want of a caller.
 //!
 //! **One job per action across frontends.** An Execute of an action another frontend of the
 //! store is running joins that operation instead of submitting a second job (a rebuild): the
@@ -466,6 +470,29 @@ impl Rows {
     pub(crate) fn watch(&self, operation: OperationId, live: Duration) -> Result<(), RowsError> {
         let key = format!("{}{}", watch_prefix(operation), hex(&self.instance));
         self.commit(Txn::new().put_ttl(key, Vec::new(), live, Cond::Any))
+    }
+
+    /// Says for `live`, on the store's clock, that a caller of this process waits on each of
+    /// `operations`, which this process runs as far as it knows: one row each, in one
+    /// transaction, and none for no operation. Another process that took one up (this process's
+    /// liveness row expired) counts the caller as it counts a follower's ([`Rows::watched`]).
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    pub(crate) fn watch_all(
+        &self,
+        operations: &[OperationId],
+        live: Duration,
+    ) -> Result<(), RowsError> {
+        if operations.is_empty() {
+            return Ok(());
+        }
+        let own = hex(&self.instance);
+        let txn = operations.iter().fold(Txn::new(), |txn, operation| {
+            let key = format!("{}{own}", watch_prefix(*operation));
+            txn.put_ttl(key, Vec::new(), live, Cond::Any)
+        });
+        self.commit(txn)
     }
 
     /// Whether a caller of another process waits on `operation`: an `exec/watch/` row of it has

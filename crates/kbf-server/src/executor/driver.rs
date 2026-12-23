@@ -1,9 +1,13 @@
 //! The task that keeps an [`Executor`]'s place in the state store while the frontend serves:
 //! it renews the process's liveness row every quarter of [`Config::live`], and every half of it
 //! takes up the unfinished operations of processes whose liveness row has expired
-//! ([`Rows::orphans`]). On [`Running::stop`] the liveness row is deleted, so the frontends that
-//! go on take up at once what this process leaves. An executor with no state store has nothing
-//! to keep, and its task only waits for the stop.
+//! ([`Rows::orphans`]). Each renewal also renews, in one transaction after it, the
+//! `exec/watch/` row of every operation it runs that a caller of this process is on
+//! ([`Rows::watch_all`](crate::executor::rows::Rows::watch_all)): a frontend that took one of
+//! them up while this process's liveness row had expired counts that caller, which this process
+//! still holds, and its grace does not cancel the operation under it. On [`Running::stop`] the
+//! liveness row is deleted, so the frontends that go on take up at once what this process leaves.
+//! An executor with no state store has nothing to keep, and its task only waits for the stop.
 //!
 //! [`Config::live`]: crate::executor::Config::live
 //! [`Rows::orphans`]: crate::executor::rows::Rows::orphans
@@ -110,6 +114,10 @@ async fn keep(inner: &Arc<Inner>, sweep: bool) {
         let rows = held.rows.as_ref()?;
         if let Err(error) = rows.beat(live) {
             tracing::warn!(%error, "the liveness row could not be renewed");
+        }
+        let waited = held.ops().waited();
+        if let Err(error) = rows.watch_all(&waited, live) {
+            tracing::warn!(%error, operations = waited.len(), "the rows of this frontend's callers of the operations it runs could not be written");
         }
         if !sweep {
             return Some(Vec::new());

@@ -362,8 +362,11 @@ client                      kbf frontend                             job service
 not cancel it at once, and nothing is cancelled when a frontend stops; but an operation that no
 Execute or WaitExecution stream has waited on for `--executor-no-caller-grace-secs` (600 by
 default; over a state store, on any frontend) is cancelled the same way, since a client whose
-connection was cut does not come back for it. Within the grace, an Execute of the same action or
-a WaitExecution of the operation joins it as before.
+connection was cut does not come back for it. Over a state store, a stream on any frontend counts:
+one on a frontend that follows the operation, and one on a frontend whose liveness row expired
+(the store slow, say) while another frontend took the operation up from it, since that frontend
+still holds the stream and says so in the store with each beat of its liveness row. Within the
+grace, an Execute of the same action or a WaitExecution of the operation joins it as before.
 
 `WaitExecution` streams the same stages for an operation name that Execute returned, and
 `GetOperation` reads the stage the name's operation is at, once. A finished operation is
