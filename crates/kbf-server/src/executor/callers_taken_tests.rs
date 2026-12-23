@@ -188,3 +188,43 @@ async fn a_caller_that_left_the_frontend_an_operation_was_taken_from_is_cancelle
     other.stop().await;
     main.stop().await;
 }
+
+/// The rows of the callers a frontend has on the operations it runs: one per operation, written
+/// in one transaction (none for no operation), each living for the live time, and read as callers
+/// by another frontend.
+#[tokio::test(start_paused = true)]
+async fn a_frontends_rows_of_its_callers_are_one_per_operation_in_one_transaction() {
+    let rig = stored().await;
+    let store = rig.store.as_ref().expect("a store");
+    let main = rig.rows("p-main");
+    let other = rig.rows("p-other");
+    let batches = store.batches.load(Ordering::SeqCst);
+    main.watch_all(&[OperationId(1), OperationId(2)], rig.cfg.live)
+        .expect("written");
+    assert_eq!(
+        store.batches.load(Ordering::SeqCst),
+        batches + 1,
+        "one transaction"
+    );
+    assert_eq!(other.watched(OperationId(1)), Ok(true));
+    assert_eq!(other.watched(OperationId(2)), Ok(true));
+    assert_eq!(other.watched(OperationId(3)), Ok(false));
+
+    let batches = store.batches.load(Ordering::SeqCst);
+    main.watch_all(&[], rig.cfg.live).expect("nothing to write");
+    assert_eq!(
+        store.batches.load(Ordering::SeqCst),
+        batches,
+        "no transaction for no operation"
+    );
+
+    // The fake store's clock also moves by the time of each sync, a few milliseconds a write:
+    // the bound is checked a second either side.
+    rig.advance(rig.cfg.live - Duration::from_secs(1)).await;
+    assert_eq!(other.watched(OperationId(2)), Ok(true));
+    rig.advance(Duration::from_secs(1)).await;
+    assert_eq!(other.watched(OperationId(2)), Ok(false), "expired");
+
+    store.writes_fail.store(true, Ordering::SeqCst);
+    assert!(main.watch_all(&[OperationId(2)], rig.cfg.live).is_err());
+}

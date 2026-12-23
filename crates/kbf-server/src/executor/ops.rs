@@ -202,6 +202,15 @@ impl Ops {
         }
     }
 
+    /// The open operations a caller of this process is on: those with a receiver of their stage.
+    pub(crate) fn waited(&self) -> Vec<OperationId> {
+        self.open
+            .iter()
+            .filter(|(_, open)| open.stage.receiver_count() > 0)
+            .map(|(operation, _)| *operation)
+            .collect()
+    }
+
     /// How many callers of this process wait on the followed `operation`: its receivers.
     pub(crate) fn followers(&self, operation: OperationId) -> usize {
         self.followed

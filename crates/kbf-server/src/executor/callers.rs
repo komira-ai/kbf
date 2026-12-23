@@ -9,7 +9,15 @@
 //! `--http2-keepalive-timeout-secs` together, two and a half minutes by default:
 //! [`crate::conn_watch`]). Over a state store, a caller on another frontend counts too: that
 //! frontend keeps an `exec/watch/` row of the operation alive while it has one
-//! ([`crate::executor::rows`]).
+//! ([`crate::executor::rows`]). That is so for a frontend that follows the operation (a
+//! WaitExecution by name there, an Execute there that joined it), and for a frontend this one
+//! took the operation up from while its liveness row had expired: that frontend still holds the
+//! operation and the callers on it until a write of the operation's row is refused, and each
+//! beat of its liveness row renews the rows of the operations it runs with a caller on them
+//! ([`crate::executor::driver`]). A row this process wrote counts too, so a grace here may
+//! start up to `--executor-live-secs` after the last caller left: that row is renewed only while a
+//! caller is on the operation, and a frontend that follows an operation and then takes it up
+//! keeps counting its followers, whose stage is not the one the take-up opens.
 //!
 //! Each open operation has a watch of its own, a task that sleeps while a caller is on it. Once
 //! the last one has gone it starts the grace; a join (an Execute of the same action, a
