@@ -8,6 +8,7 @@
 #![cfg(feature = "postgres")]
 
 use kbf_pack_index::action::ActionStore;
+use kbf_pack_index::evict::HeldTree;
 use kbf_pack_index::postgres::PostgresPackIndex;
 use kbf_pack_index::schema::{self, SQL};
 use kbf_pack_index::{BlobDigest, NewPack, PackBlob, PackIndex};
@@ -230,7 +231,7 @@ fn a_database_at_the_directory_rows_takes_the_l2_cells_migration_alone() {
 }
 
 /// Asserts that a database at the L2 cells (the release before the last uses) is brought to
-/// the release's latest by running the last uses' migration alone: the earlier rows are
+/// migration 6 by running the last uses' migration alone: the earlier rows are
 /// untouched, the new row is `pack_use`, an expand step, and a pack the older release wrote is
 /// listed with no recorded use (so that eviction takes it first) and then found, which is its
 /// use; and that the older
@@ -247,10 +248,11 @@ fn a_database_at_the_l2_cells_takes_the_last_uses_migration_alone() {
     let mut client = Client::connect(&db.url(), NoTls).expect("connects");
     an_older_release_records(&mut client, "cas/f/fe/1/1", &blob);
     let before = recorded(&mut client);
-    let out = state_schema::apply(&config, &schema::embedded(), schema::latest()).expect("applies");
+    let out = state_schema::apply(&config, &schema::embedded(), schema::PACK_USE_VERSION)
+        .expect("applies");
     assert_eq!(
         (out.from, out.to, out.ran),
-        (Some(5), schema::latest(), vec![6])
+        (Some(5), schema::PACK_USE_VERSION, vec![6])
     );
     let after = recorded(&mut client);
     assert_eq!(after[..5], before[..]);
@@ -272,7 +274,8 @@ fn a_database_at_the_l2_cells_takes_the_last_uses_migration_alone() {
             .map(|c| (c.key, c.used_us.is_some()))
             .collect()
     };
-    // Neither has a use: both are listed, in the order they were recorded (`pack_id`).
+    // Neither has a use: both are listed, and both were written at 1 µs, so they tie and come in
+    // the order they were recorded (`pack_id`).
     assert_eq!(
         listed(&index),
         [
@@ -306,4 +309,105 @@ fn a_database_at_the_l2_cells_takes_the_last_uses_migration_alone() {
         }],
     };
     assert!(index.record_pack(&pack).expect("records").created);
+}
+
+/// The statement the release of migration 6 lists the coldest packs with, word for word: an
+/// older release still serving on a schema a newer installer brought forward runs it.
+const COLDEST_OF_MIGRATION_6: &str = concat!(
+    "SELECT key, size, blob_count, used_us FROM kbf_state.pack ",
+    "WHERE coalesce(used_us, created_us) <= $1::bigint ",
+    "AND (used_us IS NOT NULL OR $2::boolean) ",
+    "ORDER BY used_us ASC NULLS FIRST, pack_id LIMIT $3::bigint"
+);
+
+/// Asserts that a database at the last uses (migration 6) is brought to the release's latest
+/// by running the order of the packs of no use (migration 7) alone, an expand step that leaves
+/// the earlier rows as they were and makes the partial index `pack_unused` of `created_us` then
+/// `pack_id` over the rows of no use; that this release lists the packs of no use oldest
+/// written first on both schemas (a pack an older release wrote at 1 µs, then the tree list
+/// written at 1000 µs though it was recorded after the one written at 2000 µs), so a release
+/// runs on a database its installer has not migrated yet; and that the statement of the
+/// release of migration 6 still lists every pack on migration 7, in its own order.
+#[test]
+fn a_database_at_the_last_uses_takes_the_unused_order_migration_alone() {
+    let (db, config) = a_database_the_old_runner_migrated();
+    state_schema::apply(&config, &schema::embedded(), schema::PACK_USE_VERSION)
+        .expect("the release of the last uses");
+    let mut client = Client::connect(&db.url(), NoTls).expect("connects");
+    let blob = BlobDigest {
+        hash: [9; 32],
+        size: 10,
+    };
+    an_older_release_records(&mut client, "cas/f/fe/1/1", &blob);
+    let index = PostgresPackIndex::open(&config).expect("opens at migration 6");
+    let held = |key: &str, written_us: i64| HeldTree {
+        key: key.to_owned(),
+        size: 300,
+        written_us,
+    };
+    // One call takes the keys in key order: `cas/l/01` is recorded first.
+    let trees = [held("cas/l/01", 2000), held("cas/l/02", 1000)];
+    assert_eq!(
+        index.hold_trees(&trees).map(|t| t.recorded),
+        Ok(2),
+        "the two tree lists were not recorded"
+    );
+    let oldest_written_first = [
+        "cas/f/fe/1/1".to_owned(),
+        "cas/l/02".to_owned(),
+        "cas/l/01".to_owned(),
+    ];
+    let listed = |index: &PostgresPackIndex| -> Vec<String> {
+        let cold = index.coldest(std::time::Duration::ZERO, true, 10);
+        cold.expect("lists").into_iter().map(|c| c.key).collect()
+    };
+    assert_eq!(
+        listed(&index),
+        oldest_written_first,
+        "on migration 6 the packs of no use did not come oldest written first"
+    );
+    drop(index);
+    let before = recorded(&mut client);
+
+    let out = state_schema::apply(&config, &schema::embedded(), schema::latest()).expect("applies");
+
+    assert_eq!(
+        (out.from, out.to, out.ran),
+        (Some(6), schema::latest(), vec![7])
+    );
+    let after = recorded(&mut client);
+    assert_eq!(after[..6], before[..]);
+    let names: Vec<(i32, &str, &str)> = after
+        .iter()
+        .map(|(v, n, k, _)| (*v, n.as_str(), k.as_str()))
+        .collect();
+    assert_eq!(names[6..], [(7, "pack_unused", "expand")]);
+    let def: String = client
+        .query_one(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = 'kbf_state' AND indexname = 'pack_unused'",
+            &[],
+        )
+        .expect("the index pack_unused")
+        .get(0);
+    assert!(
+        def.contains("(created_us, pack_id) WHERE (used_us IS NULL)"),
+        "{def}"
+    );
+    let again = PostgresPackIndex::open(&config).expect("opens at migration 7");
+    assert_eq!(
+        listed(&again),
+        oldest_written_first,
+        "on migration 7 the packs of no use did not come oldest written first"
+    );
+    let limit: i64 = 10;
+    let rows = client
+        .query(COLDEST_OF_MIGRATION_6, &[&i64::MAX, &true, &limit])
+        .expect("the statement of the release of migration 6");
+    let keys: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    assert_eq!(
+        keys,
+        ["cas/f/fe/1/1", "cas/l/01", "cas/l/02"],
+        "the statement of the release of migration 6 did not list every pack on migration 7"
+    );
 }

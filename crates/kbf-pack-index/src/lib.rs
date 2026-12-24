@@ -494,8 +494,12 @@ pub trait PackIndex: Send + Sync {
 
     /// At most `limit` (at most [`MAX_BATCH`]) packs not used within `unused_for` (a pack whose
     /// last use is exactly that long ago is listed), the least recently used first. A pack
-    /// with no recorded use (one an earlier release recorded) is listed only when `never_used`
-    /// is true, before every other, judged by when it was recorded. Writes nothing.
+    /// with no recorded use (one an earlier release recorded, or a tree list
+    /// [`PackIndex::hold_trees`] recorded) is listed only when `never_used` is true, before every
+    /// other, judged by when it was written (its `created_us`: the time of its record, or the
+    /// time the store says a held tree list was written), the oldest written first, whatever
+    /// the order the packs were recorded in. Packs of one time come in the order they were
+    /// recorded. Writes nothing.
     ///
     /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
     ///

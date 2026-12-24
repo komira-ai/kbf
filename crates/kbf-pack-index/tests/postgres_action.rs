@@ -1,4 +1,4 @@
-//! The action cache on a real Postgres server: the conformance clauses A1 to A10 (the clauses
+//! The action cache on a real Postgres server: the conformance clauses A1 to A11 (the clauses
 //! `tests/action_memory.rs` runs against the in-memory index), and what is Postgres's alone: a
 //! put takes none of the locks a state transaction holds and is one transaction with its
 //! packs even when the commit is refused, a schema without the action table says so and
@@ -17,7 +17,7 @@ use kbf_pack_index::action_conformance::{
     a1_a_result_is_found_by_its_action, a2_a_put_replaces, a3_an_empty_result_is_a_result,
     a4_a_long_result_is_refused, a5_a_put_records_its_packs, a6_a_refused_pack_writes_nothing,
     a7_a_put_repeats, a8_concurrent_puts_agree, a9_a_second_handle_sees_the_row,
-    a10_a_delete_removes_the_row_alone,
+    a10_a_delete_removes_the_row_alone, a11_a_put_that_records_a_pack_again_is_a_use,
 };
 use kbf_pack_index::postgres::{PostgresPackBackend, PostgresPackIndex};
 use kbf_pack_index::schema::{self as pack_schema, test_database};
@@ -136,6 +136,14 @@ fn a9_a_row_is_committed_and_read_through_another_connection() {
 #[test]
 fn a10_a_delete_removes_the_row_and_nothing_else() {
     a10_a_delete_removes_the_row_alone(&backend());
+}
+
+/// Asserts that a put that records a pack recorded before writes its last use, in the put's
+/// transaction, once the last use is more than a quantum old, and that a refused put writes
+/// none.
+#[test]
+fn a11_a_put_that_records_a_pack_again_writes_its_use() {
+    a11_a_put_that_records_a_pack_again_is_a_use(&backend());
 }
 
 // ---- Postgres's own parts ----------------------------------------------------------------

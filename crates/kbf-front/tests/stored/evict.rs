@@ -114,7 +114,7 @@ async fn a_store_past_ninety_percent_is_evicted_to_eighty_least_recently_used_fi
     let all = digests(&packs);
     age(&rig);
     let used = missing(&rig, &all[..2]).await.expect("asked");
-    assert!(used.is_empty(), "the blobs are held: {used:?}");
+    assert!(used.is_empty(), "the blobs were missing: {used:?}");
 
     let round = evict(&rig, 11 * each).await;
 
@@ -297,7 +297,10 @@ async fn a_leader_that_loses_the_lead_before_its_first_page_evicts_nothing() {
 
     ended.expect("a round");
     assert_eq!((round.objects, round.bytes), (0, 0));
-    assert!(asked.load(SeqCst) >= 2, "asked again before the page");
+    assert!(
+        asked.load(SeqCst) >= 2,
+        "the evictor did not ask again before the page"
+    );
     assert!(
         missing(&rig, &digests(&packs))
             .await
@@ -330,7 +333,7 @@ async fn the_rows_go_before_the_object_and_the_next_round_finishes_a_failed_dele
     };
     assert_eq!(
         round, measured,
-        "nothing was deleted, so nothing is counted"
+        "the round counted a delete though the store failed every call"
     );
     match refused.expect_err("the store failed") {
         EvictError::Delete { key, .. } => assert_eq!(key, packs[0].key),
@@ -339,7 +342,11 @@ async fn the_rows_go_before_the_object_and_the_next_round_finishes_a_failed_dele
     let gone = missing(&rig, &all).await.expect("asked");
     assert_eq!(gone, vec![all[0]]);
     assert!(rig.store.held(&packs[0].key).await.is_some());
-    assert_eq!(held(&rig).bytes, 9 * each, "its bytes are still counted");
+    assert_eq!(
+        held(&rig).bytes,
+        9 * each,
+        "the bytes of the pack whose delete failed were no longer counted"
+    );
     let waiting = rig.index.inner.evicting(10).expect("listed");
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].key, packs[0].key);
@@ -419,7 +426,7 @@ async fn an_action_whose_cached_output_was_evicted_runs_again_and_is_cached_agai
     age(&rig);
     let tree_digests: Vec<Digest> = tree.iter().map(|(d, _)| *d).collect();
     let used = missing(&rig, &tree_digests).await.expect("asked");
-    assert!(used.is_empty(), "the action's blobs are held: {used:?}");
+    assert!(used.is_empty(), "the action's blobs were missing: {used:?}");
     let size = held(&rig).bytes;
 
     let round = evict(&rig, size).await;
@@ -484,7 +491,9 @@ async fn a_tree_list_is_counted_and_evicted_with_its_sidecar() {
     let used = missing(&rig, &[pack.digest]).await.expect("asked");
     assert!(used.is_empty());
 
-    // 90% of the store is what is held, rounded up, so the 300 bytes of the list cover the need.
+    // The store's size is what is held over 90%, rounded down, so what is held is at least 90%
+    // of it and the round evicts; the need down to 80% is about a ninth of what is held, which
+    // the 300 bytes of the list cover.
     let round = evict(&rig, (pack.size + 300) * 10 / 9).await;
 
     let want = PackEvictRound {

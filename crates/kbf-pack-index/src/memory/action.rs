@@ -1,7 +1,7 @@
 //! The action cache of the in-memory index: a map beside the pack maps, changed under the same
 //! lock, so a put is atomic as the Postgres transaction is.
 
-use super::{MemoryPackIndex, record_in};
+use super::{MemoryPackIndex, evict, record_in};
 use crate::action::{ActionEntry, ActionPut, ActionStore, MAX_RESULT_BYTES, in_key_order};
 use crate::{BlobDigest, NewPack, PackIndexError, Recorded, micros_of};
 
@@ -37,7 +37,12 @@ impl ActionStore for MemoryPackIndex {
         let mut next = guard.clone();
         let mut recorded = vec![None::<Recorded>; packs.len()];
         for (place, pack, blobs) in &checked {
-            recorded[*place] = Some(record_in(&mut next, pack, blobs, now)?);
+            let record = record_in(&mut next, pack, blobs, now)?;
+            if !record.created {
+                // A pack recorded before is a use, as `record_pack`'s record of it again is.
+                evict::used(&mut next, &pack.key, now);
+            }
+            recorded[*place] = Some(record);
         }
         let replaced = next
             .actions

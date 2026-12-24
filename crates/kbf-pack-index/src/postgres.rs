@@ -22,10 +22,11 @@
 //!
 //! **Last uses.** A record writes the pack's last use (`used_us`, migration 6), and the
 //! statements of `locate` and `find_missing` write the use of the packs they find in the same
-//! statement, as [`evict`] says; that module has eviction's own statements. On a schema
-//! before migration 6, which [`PostgresPackIndex::open`] reads, the three calls run the
-//! statements of the release before, which write no use, and the eviction calls are
-//! [`PackIndexError::NotMigrated`].
+//! statement, as [`evict`] says; that module has eviction's own statements. A put of an action
+//! result writes the use of each pack it records again, in its own transaction ([`action`]). On
+//! a schema before migration 6, which [`PostgresPackIndex::open`] reads, the record, `locate`
+//! and `find_missing` run the statements of the release before, which write no use, a put
+//! writes none, and the eviction calls are [`PackIndexError::NotMigrated`].
 //!
 //! Without the flag nothing opens this index and no row of either table is read or written.
 

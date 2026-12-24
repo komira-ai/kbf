@@ -797,7 +797,8 @@ pub fn e15_the_tree_key_conflicts_as_a_pack_does<B: PackBackend>(backend: &B) {
 /// E16: `hold_trees` records each key no object is recorded under as a tree list of the size
 /// given, written at the time given and of no use: `held` counts it, and `coldest` lists it
 /// only when objects of no use are asked for, before every object of a use, judged by when it
-/// was written. A recorded tree list grows to a larger size and keeps its size for a smaller
+/// was written, and the oldest written first though it was recorded after a newer one. A
+/// recorded tree list grows to a larger size and keeps its size for a smaller
 /// one, and its writer's record at the list's own size is still the same list. A pack of blobs
 /// and a key being evicted are left as they are, the first of a key given twice is taken, and
 /// more than `MAX_BATCH` is refused with `TooMany`.
@@ -869,9 +870,10 @@ pub fn e16_held_trees_are_recorded_unused_and_grown<B: PackBackend>(backend: &B)
         4,
     );
     same(
-        "E16 the held lists did not come first, of no use, at the sizes given",
+        "E16 the held lists did not come first, of no use, at the sizes given, the list written \
+         40 minutes ago before the one written 30 minutes ago and recorded first",
         listed[..2].to_vec(),
-        vec![unused(one_list, 50), unused(two_list, 60)],
+        vec![unused(two_list, 60), unused(one_list, 50)],
     );
     same(
         "E16 a held list was not judged by when it was written",

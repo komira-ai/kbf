@@ -170,7 +170,12 @@ impl Packs {
             let (objects, freed) = self.evict_these(take, spare, round).await?;
             need = need.saturating_sub(freed);
             if objects == 0 {
-                // Nothing left that is cold enough, or what was listed was used since.
+                // Nothing on this page was evicted: the page was empty (nothing left that is
+                // cold enough), or every pack listed answered `Used` (used since it was listed)
+                // or `NotRecorded` (forgotten since). The round stops here and reports what it
+                // is short; colder packs past this page are not lost: those that answered are
+                // not listed again, so the next round (a minute on, or at the next refusal of a
+                // write for want of room) lists from what is left and goes on.
                 round.short = need;
                 break;
             }

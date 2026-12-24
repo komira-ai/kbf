@@ -61,7 +61,9 @@ pub trait ActionStore: PackIndex {
     fn get_action(&self, action: &BlobDigest) -> Result<Option<ActionEntry>, PackIndexError>;
 
     /// Records `packs`, as [`PackIndex::record_pack`] does, and writes `result` as the row of
-    /// `action`, in one transaction: either all of it happens or none.
+    /// `action`, in one transaction: either all of it happens or none. As with `record_pack`, a
+    /// pack recorded before is a use of it ([`crate::evict`]): its last use is written unless
+    /// the last one is within [`crate::evict::USE_QUANTUM`].
     ///
     /// # Errors
     /// [`PackIndexError::Invalid`] for a result longer than [`MAX_RESULT_BYTES`] or a pack
