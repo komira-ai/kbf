@@ -86,13 +86,14 @@ fn a_size_without_a_pack_store_is_refused() {
 
 /// A memory store that answers a create-only write 507 InsufficientStorage while it is armed,
 /// as a SeaweedFS volume server with no room does, refuses every delete while told to, holds
-/// every delete while told to (saying so on `delete_held`, and going on once `delete_released`
-/// is notified), and otherwise is a memory store.
+/// the next delete once told to (saying so on `delete_held`, and going on once
+/// `delete_released` is notified; the deletes after it are not held), and otherwise is a
+/// memory store.
 struct Roomy {
     inner: MemoryStore,
     full: AtomicBool,
     refuses_deletes: AtomicBool,
-    holds_deletes: AtomicBool,
+    holds_next_delete: AtomicBool,
     delete_held: Notify,
     delete_released: Notify,
 }
@@ -127,7 +128,7 @@ impl ObjectStore for Roomy {
     }
 
     async fn delete(&self, key: &ObjectKey) -> Result<(), ObjectStoreError> {
-        if self.holds_deletes.load(Ordering::SeqCst) {
+        if self.holds_next_delete.swap(false, Ordering::SeqCst) {
             self.delete_held.notify_one();
             self.delete_released.notified().await;
         }
@@ -169,7 +170,7 @@ impl Rig {
             }),
             full: AtomicBool::new(false),
             refuses_deletes: AtomicBool::new(false),
-            holds_deletes: AtomicBool::new(false),
+            holds_next_delete: AtomicBool::new(false),
             delete_held: Notify::new(),
             delete_released: Notify::new(),
         });
@@ -476,8 +477,9 @@ async fn a_write_refused_for_want_of_room_wakes_a_round() {
 }
 
 /// Asserts that a refusal for want of room that comes while a round runs is not lost: the first
-/// round is held in the delete of the cold pack, a write is refused meanwhile (no round is
-/// waiting for the refusal then), and once the delete goes on and the first round ends a second
+/// round is held in the delete of the cold pack (the next delete alone is held, so the delete
+/// of the refused write's own key goes on), a write is refused meanwhile (no round is waiting
+/// for the refusal then), and once the delete goes on and the first round ends a second
 /// round follows at once, before the paused runtime clock has reached the interval of the
 /// rounds, so no timer started it.
 #[tokio::test(start_paused = true)]
@@ -486,7 +488,7 @@ async fn a_refusal_during_a_round_wakes_the_next_round() {
     rig.put(1, 700).await;
     rig.clock.advance(Duration::from_secs(3 * 3600));
     rig.put(2, 300).await;
-    rig.store.holds_deletes.store(true, Ordering::SeqCst);
+    rig.store.holds_next_delete.store(true, Ordering::SeqCst);
     let mut started = rig.start(rig.held());
     rig.store.delete_held.notified().await;
     let during = tokio::time::Instant::now();
@@ -502,7 +504,6 @@ async fn a_refusal_during_a_round_wakes_the_next_round() {
         0,
         "the first round ended while its delete was held"
     );
-    rig.store.holds_deletes.store(false, Ordering::SeqCst);
     rig.store.delete_released.notify_one();
     started.rounds(2).await;
 
