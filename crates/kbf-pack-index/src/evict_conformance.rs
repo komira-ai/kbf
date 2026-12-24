@@ -1,5 +1,5 @@
 //! The rules of [`crate::evict`], stated once for every index: the conformance suite of the
-//! last use of a pack, the packs and tree lists an eviction ranks (`E1` to `E15`), over the same
+//! last use of a pack, the packs and tree lists an eviction ranks (`E1` to `E16`), over the same
 //! [`PackBackend`] factory the pack index's suite uses, so the in-memory index and the Postgres
 //! one run the same clauses. Every assertion message starts with its clause and says what a
 //! wrong index would do. Time is the [`ManualClock`] the index is opened with; no clause reads
@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use crate::cells_conformance::cells;
 use crate::conformance::{PackBackend, at, digest, packed, record, same, yes};
-use crate::evict::{Cold, Evicted, Evicting, Held, TREE_WRITER, USE_QUANTUM};
-use crate::{BlobDigest, MAX_BATCH, NewPack, PackIndex, PackIndexError};
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TREE_WRITER, TreesHeld, USE_QUANTUM};
+use crate::{BlobDigest, MAX_BATCH, NewPack, PackIndex, PackIndexError, micros};
 use kbf_state::ManualClock;
 
 /// Runs every clause against `backend`.
@@ -31,6 +31,7 @@ pub fn run_all<B: PackBackend>(backend: &B) {
     e13_the_refusal_to_record_is_not_final(backend);
     e14_a_tree_list_is_held_ranked_and_evicted(backend);
     e15_the_tree_key_conflicts_as_a_pack_does(backend);
+    e16_held_trees_are_recorded_unused_and_grown(backend);
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -757,8 +758,9 @@ pub fn e14_a_tree_list_is_held_ranked_and_evicted<B: PackBackend>(backend: &B) {
     );
 }
 
-/// E15: a tree key conflicts as a pack's does: another size or a pack of blobs under it is a
-/// `Conflict` naming the key and changes nothing.
+/// E15: a tree key conflicts as a pack's does: a larger size or a pack of blobs under it is a
+/// `Conflict` naming the key and changes nothing. A smaller size is the same list (a held list's
+/// size counts its sidecar, E16): recorded before, and nothing changed.
 pub fn e15_the_tree_key_conflicts_as_a_pack_does<B: PackBackend>(backend: &B) {
     let (index, _) = open(backend);
     record(&index, &tree(TREE, 100));
@@ -775,6 +777,10 @@ pub fn e15_the_tree_key_conflicts_as_a_pack_does<B: PackBackend>(backend: &B) {
         index.record_pack(&one(TREE, 1, 10)),
         conflict,
     );
+    yes(
+        "E15 a tree list offered at less than its recorded size was not the same list",
+        !record(&index, &tree(TREE, 99)).created,
+    );
     same(
         "E15 a conflicting record changed the tree list",
         (held(&index), index.pack(TREE).map(|p| p.map(|p| p.size))),
@@ -785,5 +791,103 @@ pub fn e15_the_tree_key_conflicts_as_a_pack_does<B: PackBackend>(backend: &B) {
             },
             Ok(Some(100)),
         ),
+    );
+}
+
+/// E16: `hold_trees` records each key no object is recorded under as a tree list of the size
+/// given, written at the time given and of no use: `held` counts it, and `coldest` lists it
+/// only when objects of no use are asked for, before every object of a use, judged by when it
+/// was written. A recorded tree list grows to a larger size and keeps its size for a smaller
+/// one, and its writer's record at the list's own size is still the same list. A pack of blobs
+/// and a key being evicted are left as they are, the first of a key given twice is taken, and
+/// more than `MAX_BATCH` is refused with `TooMany`.
+pub fn e16_held_trees_are_recorded_unused_and_grown<B: PackBackend>(backend: &B) {
+    let (index, clock) = open(backend);
+    record(&index, &one(A, 1, 10));
+    record(&index, &tree(TREE, 100));
+    record(&index, &one(C, 3, 10));
+    clock.advance(UNUSED);
+    same(
+        "E16 the pack to be evicted was not forgotten",
+        evict(&index, C, UNUSED),
+        Evicted::Forgotten { rows: 1 },
+    );
+    let (one_list, two_list) = ("cas/l/01", "cas/l/02");
+    let now = at(&clock);
+    let minutes = |n: u64| micros(Duration::from_secs(n * 60));
+    let (newer, older) = (now - minutes(30), now - minutes(40));
+    let held_tree = |key: &str, size: u64, written_us: i64| HeldTree {
+        key: key.to_owned(),
+        size,
+        written_us,
+    };
+    same(
+        "E16 the holds recorded or grew another count than the two new lists and the grown one",
+        index.hold_trees(&[
+            held_tree(one_list, 50, newer),
+            held_tree(two_list, 60, older),
+            held_tree(one_list, 70, newer),
+            held_tree(TREE, 130, newer),
+            held_tree(A, 500, newer),
+            held_tree(C, 40, newer),
+        ]),
+        Ok(TreesHeld {
+            recorded: 2,
+            grown: 1,
+        }),
+    );
+    same(
+        "E16 held did not count the pack, the grown list, the two new lists and the evicting pack",
+        held(&index),
+        Held {
+            objects: 5,
+            bytes: 26 + 130 + 50 + 60 + 26,
+        },
+    );
+    same(
+        "E16 a smaller size, or the same, changed a held list",
+        index.hold_trees(&[held_tree(TREE, 120, newer), held_tree(one_list, 50, newer)]),
+        Ok(TreesHeld::default()),
+    );
+    let unused = |key: &str, size: u64| Cold {
+        key: key.to_owned(),
+        size,
+        tree: true,
+        used_us: None,
+    };
+    same(
+        "E16 the held lists were listed though objects of no use were not asked for",
+        index
+            .coldest(Duration::ZERO, false, MAX_BATCH)
+            .map(|c| c.into_iter().map(|c| c.key).collect::<Vec<_>>()),
+        Ok(names(&[A, TREE])),
+    );
+    same(
+        "E16 the held lists did not come first, of no use, at the sizes given",
+        cold(&index, Duration::ZERO, MAX_BATCH)[..2].to_vec(),
+        vec![unused(one_list, 50), unused(two_list, 60)],
+    );
+    same(
+        "E16 a held list was not judged by when it was written",
+        cold_keys(&index, Duration::from_secs(35 * 60)),
+        names(&[two_list]),
+    );
+    yes(
+        "E16 the writer's record of a grown list at its own size was not the same list",
+        !record(&index, &tree(TREE, 100)).created,
+    );
+    same(
+        "E16 a held list written before the age asked was not evicted",
+        evict(&index, two_list, Duration::from_secs(35 * 60)),
+        Evicted::Forgotten { rows: 0 },
+    );
+    let many = vec![held_tree(one_list, 50, newer); MAX_BATCH + 1];
+    same(
+        "E16 more than MAX_BATCH lists were held",
+        index.hold_trees(&many),
+        Err(PackIndexError::TooMany {
+            given: MAX_BATCH + 1,
+            max: MAX_BATCH,
+        }),
     );
 }

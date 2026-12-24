@@ -1,4 +1,4 @@
-//! Eviction on Postgres: the five calls of [`crate::evict`] for [`PostgresPackIndex`], over the
+//! Eviction on Postgres: the calls of [`crate::evict`] for [`PostgresPackIndex`], over the
 //! `used_us` column of `pack` and the `pack_evicting` table of the state schema (migration 6,
 //! [`crate::schema`]), and the statements that write a pack's last use.
 //!
@@ -16,17 +16,18 @@
 //! **A schema before migration 6.** [`PostgresPackIndex::open`] reads whether the schema has
 //! `pack_evicting` ([`USES`]). On one that has not, a record, `locate` and `find_missing` run
 //! the release before's statements ([`LOCATE_BEFORE_USES`], [`MISSING_BEFORE_USES`]), which
-//! write no use, and the five calls are [`PackIndexError::NotMigrated`]: a release runs on a
+//! write no use, and the eviction calls are [`PackIndexError::NotMigrated`]: a release runs on a
 //! database its installer has not migrated yet, and evicts once it has and the index is
 //! opened again.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use postgres::types::ToSql;
 
 use super::action::failed_on_table;
-use super::{Conn, PostgresPackIndex, failed, unbig};
-use crate::evict::{Cold, Evicted, Evicting, Held, USE_QUANTUM};
+use super::{Conn, PostgresPackIndex, big, failed, unbig};
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TREE_WRITER, TreesHeld, USE_QUANTUM};
 use crate::{PackIndexError, check_batch, micros, micros_of};
 
 /// The common table expressions that write a use of the packs of the blobs `$1` hashes, `$2`
@@ -136,8 +137,23 @@ const EVICTING: &str =
 /// `$1` key.
 const EVICTED: &str = "DELETE FROM pack_evicting WHERE key = $1";
 
+/// `$1` keys, `$2` sizes, `$3` times written, `$4` the tree writer: records each key no object
+/// is recorded under and no eviction holds as a tree list of no use, and grows a recorded tree
+/// list's size to the size given; a row for each, true when it was recorded now. The keys are
+/// taken in key order, so two holds never wait on each other in a cycle.
+const HOLD_TREES: &str = concat!(
+    "INSERT INTO pack (key, writer, size, created_us, blob_count, live_blobs, used_us) ",
+    "SELECT t.key, $4::text, t.size, t.written, 0, 0, NULL ",
+    "FROM UNNEST($1::text[], $2::bigint[], $3::bigint[]) AS t(key, size, written) ",
+    "WHERE NOT EXISTS (SELECT 1 FROM pack_evicting e WHERE e.key = t.key) ",
+    "ORDER BY t.key ",
+    "ON CONFLICT (key) DO UPDATE SET size = EXCLUDED.size ",
+    "WHERE pack.blob_count = 0 AND pack.size < EXCLUDED.size ",
+    "RETURNING xmax = 0"
+);
+
 impl PostgresPackIndex {
-    /// [`PackIndexError::NotMigrated`] on a schema before migration 6, for the five calls.
+    /// [`PackIndexError::NotMigrated`] on a schema before migration 6, for the eviction calls.
     pub(super) fn migrated(&self) -> Result<(), PackIndexError> {
         if self.uses {
             Ok(())
@@ -251,5 +267,31 @@ impl PostgresPackIndex {
         let mut session = self.session()?;
         let removed = session.conn().execute(EVICTED, &[&key]);
         Ok(removed.map_err(failed_on_table)? > 0)
+    }
+
+    /// [`crate::PackIndex::hold_trees`].
+    pub(super) fn hold(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
+        check_batch(trees.len())?;
+        let mut seen = BTreeSet::new();
+        let trees: Vec<&HeldTree> = trees
+            .iter()
+            .filter(|tree| seen.insert(tree.key.as_str()))
+            .collect();
+        let keys: Vec<&str> = trees.iter().map(|tree| tree.key.as_str()).collect();
+        let sizes: Vec<i64> = trees.iter().map(|tree| big(tree.size)).collect();
+        let written: Vec<i64> = trees.iter().map(|tree| tree.written_us).collect();
+        let args: [&(dyn ToSql + Sync); 4] = [&keys, &sizes, &written, &TREE_WRITER];
+        let mut session = self.session()?;
+        let rows = session.conn().query(HOLD_TREES, &args).map_err(failed)?;
+        let mut held = TreesHeld::default();
+        for row in &rows {
+            let recorded: bool = row.get(0);
+            if recorded {
+                held.recorded += 1;
+            } else {
+                held.grown += 1;
+            }
+        }
+        Ok(held)
     }
 }

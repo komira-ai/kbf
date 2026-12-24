@@ -65,7 +65,7 @@ use kbf_state::StoreError;
 
 use crate::cells::{LivePack, ObjectCells, Unlisted};
 use crate::directory::NewDirectory;
-use crate::evict::{Cold, Evicted, Evicting, Held};
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TreesHeld};
 #[cfg(any(test, feature = "test-support", feature = "postgres"))]
 use kbf_state::StoreTime;
 
@@ -549,6 +549,24 @@ pub trait PackIndex: Send + Sync {
     /// As [`PackIndex::held`].
     fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
         let _ = key;
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// Holds the tree lists `trees` (at most [`MAX_BATCH`]) the store holds: a key no object
+    /// is recorded under is recorded as a tree list ([`evict::TREE_WRITER`], no blobs) of the
+    /// size given, written at the time given, with no use, so eviction takes it before every
+    /// object that has one once it may take objects of none; a tree list recorded already
+    /// whose recorded size is smaller than the size given takes that size. A key recorded as a
+    /// pack of blobs, and a key being evicted, is left as it is; of a key given twice the first
+    /// is taken.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
+    ///
+    /// # Errors
+    /// [`PackIndexError::TooMany`] when `trees` is longer than [`MAX_BATCH`]; otherwise as
+    /// [`PackIndex::held`].
+    fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
+        let _ = trees;
         Err(PackIndexError::Unsupported)
     }
 }

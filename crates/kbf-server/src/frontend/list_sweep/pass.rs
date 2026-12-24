@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use kbf_objstore::s3::S3Store;
 use kbf_objstore::{KeyPrefix, ListToken, ObjectKey, ObjectStore, ObjectStoreError, PageSize};
+use kbf_pack_index::evict::HeldTree;
 use kbf_pack_index::{PackIndex, PackIndexError};
 
 use crate::executor::rows::{Rows, RowsError};
@@ -40,6 +41,9 @@ pub struct PassConfig {
     pub pause: Duration,
     /// The store calls (a HEAD or a delete) that may fail in a row before the pass stops.
     pub max_consecutive_failures: usize,
+    /// Hold the lists it keeps in the pack index ([`PackIndex::hold_trees`]), for the pack
+    /// store's evictor: set when it runs.
+    pub hold: bool,
 }
 
 impl Default for PassConfig {
@@ -49,6 +53,7 @@ impl Default for PassConfig {
             page: PageSize::MAX,
             pause: Duration::from_secs(1),
             max_consecutive_failures: 5,
+            hold: false,
         }
     }
 }
@@ -80,6 +85,10 @@ pub struct PassReport {
     pub recorded: u64,
     /// Sidecar keys that name no list id (not 64 lower-case hex digits), kept.
     pub unparsed: u64,
+    /// Lists the pack index did not record, recorded now for the evictor ([`PassConfig::hold`]).
+    pub held: u64,
+    /// Recorded lists whose recorded size grew to count their sidecar.
+    pub grown: u64,
     /// Lists deleted.
     pub deleted_lists: u64,
     /// Their bytes.
@@ -162,6 +171,8 @@ struct Running<'a> {
     report: &'a mut PassReport,
     failures: usize,
     max: usize,
+    /// The lists the page being collected deleted.
+    gone: BTreeSet<String>,
 }
 
 impl Running<'_> {
@@ -259,6 +270,7 @@ impl Pass {
             report,
             failures: 0,
             max,
+            gone: BTreeSet::new(),
         };
         let mut after: Option<ListToken> = None;
         loop {
@@ -273,6 +285,7 @@ impl Pass {
                 .list_stamped(&prefix, after.as_ref(), self.config.page);
             let page = page.await.map_err(PassError::List)?;
             let mut found = Vec::new();
+            let mut holds = Vec::new();
             for sidecar in page.objects {
                 running.report.sidecars += 1;
                 let Some(list) = list_of(&sidecar.key) else {
@@ -293,6 +306,13 @@ impl Pass {
                     let day = &mut running.report.by_day[day_of(age)];
                     day.lists += 1;
                     day.bytes += size;
+                    holds.push(HeldTree {
+                        key: list.as_str().to_owned(),
+                        size: size.saturating_add(sidecar.size),
+                        written_us: i64::try_from(written)
+                            .unwrap_or(i64::MAX)
+                            .saturating_mul(1000),
+                    });
                 }
                 if age <= MIN_AGE {
                     running.report.young += 1;
@@ -307,6 +327,11 @@ impl Pass {
             if !found.is_empty() && !self.collect(found, &mut running).await? {
                 return Ok(());
             }
+            if self.config.hold {
+                let gone = std::mem::take(&mut running.gone);
+                holds.retain(|tree| !gone.contains(&tree.key));
+                self.hold(holds, running.report).await?;
+            }
             match page.next {
                 None => {
                     running.report.whole = true;
@@ -316,6 +341,21 @@ impl Pass {
             }
             tokio::time::sleep(self.config.pause).await;
         }
+    }
+
+    /// Holds the lists of a page the pass kept in the pack index, so the pack store's evictor
+    /// counts them, with their sidecars, and evicts them: a list no one records is recorded
+    /// with the time it was written and no use, a recorded one grows to count its sidecar.
+    async fn hold(&self, holds: Vec<HeldTree>, report: &mut PassReport) -> Result<(), PassError> {
+        if holds.is_empty() {
+            return Ok(());
+        }
+        let index = Arc::clone(&self.index);
+        let held = offload("pack index", move || index.hold_trees(&holds)).await?;
+        let held = held.map_err(PassError::Index)?;
+        report.held += held.recorded;
+        report.grown += held.grown;
+        Ok(())
     }
 
     /// Asks the pack index and the rows about the old lists of a page, then deletes (or counts)
@@ -370,6 +410,7 @@ impl Pass {
                 }
                 running.report.deleted_lists += 1;
                 running.report.deleted_bytes += size;
+                running.gone.insert(candidate.list.as_str().to_owned());
             }
             if let Err(error) = self.stores.sidecars.delete(&candidate.sidecar).await {
                 running.failed(error)?;

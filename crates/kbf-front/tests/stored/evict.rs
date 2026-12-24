@@ -438,7 +438,8 @@ async fn pack_up_blob(rig: &Rig, blob: &(Digest, Bytes)) -> u64 {
     info.expect("recorded").size
 }
 
-/// Asserts that a tree list recorded through `hold_tree` is counted, ranked and evicted like a
+/// Asserts that a tree list recorded through `hold_tree`, once the packs hold tree lists
+/// (`Packs::hold_trees`, which the evictor's start calls), is counted, ranked and evicted like a
 /// pack: it is listed as a tree of its length, counted in what the index holds, and, being the
 /// least recently used, evicted with both its object (`cas/l/<id>`) and its sidecar
 /// (`cas/l2/<id>`) deleted, while the pack used since stays.
@@ -450,6 +451,7 @@ async fn a_tree_list_is_counted_and_evicted_with_its_sidecar() {
     rig.store.seed(&list, &[7; 300]).await;
     rig.store.seed(&sidecar, b"its sidecar").await;
     let key = ObjectKey::new(&list).expect("a key");
+    rig.stored.packs().hold_trees();
     rig.stored.packs().hold_tree(&key, 300).await;
     rig.wait(MINUTE);
     let pack = pack_up(&rig, 0).await;
@@ -494,6 +496,23 @@ async fn a_tree_list_is_counted_and_evicted_with_its_sidecar() {
             bytes: pack.size
         }
     );
+}
+
+/// Asserts that packs that do not hold tree lists (no evictor) record none: a stored list's
+/// `hold_tree` leaves the index as it was, so the collector of tree lists, which keeps a list the
+/// index records, still deletes it once it is old.
+#[tokio::test]
+async fn packs_without_an_evictor_record_no_tree_list() {
+    let rig = Rig::new().await;
+    let id = blob_len(11, 3).0.hash_hex();
+    let list = format!("cas/l/{id}");
+    rig.store.seed(&list, &[7; 300]).await;
+    let key = ObjectKey::new(&list).expect("a key");
+
+    rig.stored.packs().hold_tree(&key, 300).await;
+
+    assert_eq!(rig.index.inner.pack(&list), Ok(None));
+    assert_eq!(held(&rig), Held::default());
 }
 
 /// Asserts that a write the store refused for want of room wakes the evictor: with the store's

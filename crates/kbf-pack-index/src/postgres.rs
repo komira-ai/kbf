@@ -39,7 +39,7 @@ use kbf_state::postgres::{Conn, ExtensionPool, Loan, PostgresConfig, store_error
 
 use crate::cells::{LivePack, ObjectCells, Unlisted};
 use crate::directory::NewDirectory;
-use crate::evict::{Cold, Evicted, Evicting, Held, USE_QUANTUM};
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TreesHeld, USE_QUANTUM};
 use crate::{
     BlobDigest, Forgot, Location, NewPack, PackBlob, PackIndex, PackIndexError, PackInfo, Recorded,
     check_batch, count, micros, micros_of,
@@ -359,7 +359,10 @@ impl PostgresPackIndex {
             info.live_blobs,
         );
         let offered = (pack.writer.as_str(), pack.size, blob_count, matched);
-        if declared != offered {
+        // A tree list's recorded size may count its L2 sidecar too (`hold_trees`): the list
+        // offered again at its own size, or less, is the same list.
+        let tree = info.blob_count == 0 && blob_count == 0 && info.writer == pack.writer;
+        if declared != offered && !(tree && pack.size <= info.size) {
             return Err(PackIndexError::Conflict {
                 key: pack.key.clone(),
             });
@@ -577,5 +580,10 @@ impl PackIndex for PostgresPackIndex {
     fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
         self.migrated()?;
         self.delete_evicting(key)
+    }
+
+    fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
+        self.migrated()?;
+        self.hold(trees)
     }
 }

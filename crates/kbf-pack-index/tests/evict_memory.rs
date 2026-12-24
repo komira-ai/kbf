@@ -12,7 +12,7 @@ use kbf_pack_index::memory::MemoryPackBackend;
 /// of the coldest by last use, the boundary of `unused_for`, a lookup and a repeated record as
 /// a use written at most once a quantum, a touch that is no use, an eviction that forgets the
 /// rows and the cells at once, a key being evicted that is not recorded, the oldest-first
-/// evicting list, the batch bounds and tree lists.
+/// evicting list, the batch bounds, tree lists, and the tree lists held of no use.
 #[test]
 fn the_memory_index_passes_every_evict_clause() {
     run_all(&MemoryPackBackend);
@@ -65,7 +65,7 @@ impl kbf_pack_index::PackIndex for PacksOnly {
     }
 }
 
-/// Asserts that an index that keeps only packs answers each of the five eviction calls
+/// Asserts that an index that keeps only packs answers each of the eviction calls
 /// `Unsupported`, so a frontend that reaches such an index evicts nothing and says why.
 #[test]
 fn an_index_without_eviction_answers_unsupported() {
@@ -81,5 +81,6 @@ fn an_index_without_eviction_answers_unsupported() {
         Err(unsupported.clone())
     );
     assert_eq!(PacksOnly.evicting(1), Err(unsupported.clone()));
-    assert_eq!(PacksOnly.evicted("k"), Err(unsupported));
+    assert_eq!(PacksOnly.evicted("k"), Err(unsupported.clone()));
+    assert_eq!(PacksOnly.hold_trees(&[]), Err(unsupported));
 }

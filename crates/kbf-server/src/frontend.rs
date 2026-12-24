@@ -962,7 +962,7 @@ impl<'a> Prepared<'a> {
             flags.packs.as_ref(),
             pack_index.as_ref(),
             state_store.as_ref(),
-            &readiness,
+            (&readiness, flags.pack_store_size.is_some()),
         )?;
         let list_sweep_metrics = list_sweep.as_ref().map(ListSweep::metrics);
         let evictor = pack_evict::open(flags.pack_store_size, packs.as_ref(), &readiness);

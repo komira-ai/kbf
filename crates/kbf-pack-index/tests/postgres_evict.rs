@@ -22,6 +22,7 @@ use kbf_pack_index::evict_conformance::{
     e10_an_eviction_is_finished_once, e11_the_evicting_list_is_oldest_first,
     e12_the_lists_are_bounded, e13_the_refusal_to_record_is_not_final,
     e14_a_tree_list_is_held_ranked_and_evicted, e15_the_tree_key_conflicts_as_a_pack_does,
+    e16_held_trees_are_recorded_unused_and_grown,
 };
 use kbf_pack_index::postgres::{PostgresPackBackend, PostgresPackIndex};
 use kbf_pack_index::schema::{self as pack_schema, test_database};
@@ -125,10 +126,19 @@ fn e14_a_tree_list_is_listed_and_evicted() {
     e14_a_tree_list_is_held_ranked_and_evicted(&backend());
 }
 
-/// Asserts that another size or a pack of blobs under a tree list's key is a conflict.
+/// Asserts that a larger size or a pack of blobs under a tree list's key is a conflict, and a
+/// smaller size is the same list.
 #[test]
 fn e15_a_tree_key_conflicts() {
     e15_the_tree_key_conflicts_as_a_pack_does(&backend());
+}
+
+/// Asserts that a held tree list is recorded of no use at the size and time given, ranked
+/// first among objects of no use, and grown to a larger size, and that a pack of blobs, a key
+/// being evicted and a batch over the limit are refused or left.
+#[test]
+fn e16_held_tree_lists_are_recorded_unused_and_grown() {
+    e16_held_trees_are_recorded_unused_and_grown(&backend());
 }
 
 // ---- Postgres alone ----------------------------------------------------------------------
@@ -283,7 +293,7 @@ fn an_older_releases_record_still_works_on_the_new_schema() {
 }
 
 /// Asserts that an index opened on a schema at the L2 cells (the release before the last uses)
-/// records, records again, locates and finds missing as that release does, that the five
+/// records, records again, locates and finds missing as that release does, that the
 /// eviction calls are `NotMigrated` there, and that once migration 6 has run an index opened
 /// again counts the pack as held and lists it as never used: a release runs on a database its
 /// installer has not migrated yet.
@@ -334,6 +344,7 @@ fn a_schema_before_the_last_uses_records_and_reads_and_refuses_to_evict() {
     );
     assert_eq!(index.evicting(10), Err(PackIndexError::NotMigrated));
     assert_eq!(index.evicted(&pack.key), Err(PackIndexError::NotMigrated));
+    assert_eq!(index.hold_trees(&[]), Err(PackIndexError::NotMigrated));
     drop(index);
     state_schema::apply(
         &config,

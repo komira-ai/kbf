@@ -7,7 +7,10 @@
 //! [`USE_QUANTUM`]: a use within the quantum of the last one written writes nothing, so a pack
 //! read a thousand times a minute is written once. A tree list (an object of no blobs that an
 //! action's input tree is listed in) is recorded as a pack of no blobs under [`TREE_WRITER`],
-//! so it is counted and evicted as packs are.
+//! so it is counted and evicted as packs are. A tree list the store holds and the index does not
+//! (one written before the lists were recorded) is held by [`crate::PackIndex::hold_trees`]
+//! ([`HeldTree`]): recorded with the time it was written and no use, so it goes before every
+//! object that has one; the same call counts a recorded list's L2 sidecar with it.
 
 use std::time::Duration;
 
@@ -53,6 +56,26 @@ pub enum Evicted {
     Used,
     /// No pack is recorded under the key: nothing was changed.
     NotRecorded,
+}
+
+/// A tree list the store holds, as [`crate::PackIndex::hold_trees`] takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldTree {
+    /// The list's key, `cas/l/<id>`.
+    pub key: String,
+    /// The bytes it holds in the store: the list's and its L2 sidecar's.
+    pub size: u64,
+    /// When the store says the list was written, in microseconds since the epoch.
+    pub written_us: i64,
+}
+
+/// What [`crate::PackIndex::hold_trees`] changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreesHeld {
+    /// Lists the index did not record, recorded now with no use.
+    pub recorded: u64,
+    /// Recorded lists whose size grew to the size given (their sidecar's bytes counted).
+    pub grown: u64,
 }
 
 /// An object whose rows are forgotten and whose object may still be in the store.

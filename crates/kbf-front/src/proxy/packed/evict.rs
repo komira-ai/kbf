@@ -27,6 +27,7 @@
 //! round and before each page of it.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt as _};
@@ -167,9 +168,21 @@ impl Packs {
         Ok(round)
     }
 
+    /// From now on, records every tree list stored through these packs, and every clone of
+    /// them, so the evictor counts and evicts it: called when the pack store has an evictor.
+    /// Without one, no list is recorded, and the collector of tree lists deletes the old ones,
+    /// as it keeps a list the index records.
+    pub fn hold_trees(&self) {
+        self.holds_trees.store(true, Ordering::Relaxed);
+    }
+
     /// Notes the tree list `key`, `len` bytes, in the index as an object of no blobs, once it is
-    /// stored. A record that fails is logged; the list is then neither counted nor evicted.
+    /// stored, when the packs hold tree lists ([`Packs::hold_trees`]). A record that fails is
+    /// logged; the list is then neither counted nor evicted.
     pub(super) async fn record_tree(&self, key: &ObjectKey, len: u64) {
+        if !self.holds_trees.load(Ordering::Relaxed) {
+            return;
+        }
         let pack = NewPack {
             key: key.as_str().to_owned(),
             writer: TREE_WRITER.to_owned(),

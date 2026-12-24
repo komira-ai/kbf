@@ -257,6 +257,8 @@ pub struct Packs {
     /// The build nodes asked for each L2 sidecar the packs' sidecars write
     /// ([`Packs::with_sidecar_warm`]); none, none is asked.
     sidecar_warm: Option<Arc<crate::action_tree::SidecarWarm>>,
+    /// Whether the tree lists stored through the packs are recorded ([`Packs::hold_trees`]).
+    pub(super) holds_trees: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl fmt::Debug for Packs {
@@ -330,6 +332,7 @@ impl Packs {
             store_writes: settings.store_writes,
             known: Arc::default(),
             sidecar_warm: None,
+            holds_trees: Arc::default(),
         })
     }
 

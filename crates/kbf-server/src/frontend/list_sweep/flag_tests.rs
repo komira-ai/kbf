@@ -222,7 +222,8 @@ async fn each_key_file_is_the_gc_key_of_its_own_prefix_and_private() {
 }
 
 /// Asserts that with no collector flags nothing is opened, and with them but no pack flags, no
-/// pack index or no state store it is an error naming the flag.
+/// pack index or no state store it is an error naming the flag. Opened with the pack store's
+/// evictor, it holds the lists it keeps; without it, it does not.
 #[tokio::test]
 async fn opening_needs_the_packs_the_index_and_a_state_store() {
     let dir = scratch_dir("list-sweep-refuse");
@@ -231,7 +232,7 @@ async fn opening_needs_the_packs_the_index_and_a_state_store() {
     let flags = sweep_flags(dir.path());
     let readiness = Arc::new(Readiness::default());
     let (index, state) = (index(), Arc::clone(&rig.state) as Arc<dyn kbf_state::Store>);
-    let none = super::super::open(None, None, None, None, &readiness).expect("opens");
+    let none = super::super::open(None, None, None, None, (&readiness, false)).expect("opens");
     assert!(none.is_none());
     let asked = Some(&flags);
     for (packs, index, state) in [
@@ -239,7 +240,7 @@ async fn opening_needs_the_packs_the_index_and_a_state_store() {
         (Some(&packs), None, Some(&state)),
         (Some(&packs), Some(&index), None),
     ] {
-        let error = super::super::open(asked, packs, index, state, &readiness);
+        let error = super::super::open(asked, packs, index, state, (&readiness, false));
         let Err(error) = error else {
             panic!("opened with a part missing");
         };
@@ -249,8 +250,17 @@ async fn opening_needs_the_packs_the_index_and_a_state_store() {
             "{error}"
         );
     }
-    let opened = super::super::open(asked, Some(&packs), Some(&index), Some(&state), &readiness);
-    assert!(opened.expect("opens").is_some());
+    for evicts in [false, true] {
+        let opened = super::super::open(
+            asked,
+            Some(&packs),
+            Some(&index),
+            Some(&state),
+            (&readiness, evicts),
+        );
+        let opened = opened.expect("opens").expect("a collector");
+        assert_eq!(opened.pass.config.hold, evicts);
+    }
     assert_eq!(
         super::super::check(asked, None).expect_err("refused"),
         "--executor-list-sweep-key-file needs --pack-store-endpoint (and --pack-index and a \

@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::cells::{LivePack, ObjectCells, Unlisted};
 use crate::conformance::PackBackend;
 use crate::directory::NewDirectory;
-use crate::evict::{Cold, Evicted, Evicting, Held};
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TreesHeld};
 use crate::{
     BlobDigest, Forgot, Location, NewPack, PackBlob, PackIndex, PackIndexError, PackInfo, Recorded,
     check_batch, count, micros, micros_of,
@@ -53,9 +53,9 @@ struct State {
 struct PackRow {
     id: u64,
     info: PackInfo,
-    /// When the pack was last used: this index writes one at every record, so it never holds
-    /// a pack of no recorded use, which only an earlier release's Postgres rows are.
-    used_us: i64,
+    /// When the pack was last used: written at every record; none for a tree list
+    /// [`PackIndex::hold_trees`] recorded, until it is used.
+    used_us: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -122,7 +122,10 @@ fn record_in(
             info.live_blobs,
         );
         let offered = (pack.writer.as_str(), pack.size, blob_count, matched);
-        if declared != offered {
+        // A tree list's recorded size may count its L2 sidecar too (`hold_trees`): the list
+        // offered again at its own size, or less, is the same list.
+        let tree = info.blob_count == 0 && blob_count == 0 && info.writer == pack.writer;
+        if declared != offered && !(tree && pack.size <= info.size) {
             return Err(PackIndexError::Conflict {
                 key: pack.key.clone(),
             });
@@ -155,7 +158,7 @@ fn record_in(
     let row = PackRow {
         id: state.last_id,
         info,
-        used_us: now,
+        used_us: Some(now),
     };
     state.packs.insert(pack.key.clone(), row);
     Ok(Recorded {
@@ -330,9 +333,8 @@ impl PackIndex for MemoryPackIndex {
         limit: usize,
     ) -> Result<Vec<Cold>, PackIndexError> {
         check_batch(limit)?;
-        let _ = never_used;
         let cutoff = micros_of(self.clock.now()).saturating_sub(micros(unused_for));
-        Ok(evict::coldest(&self.lock(), cutoff, limit))
+        Ok(evict::coldest(&self.lock(), (cutoff, never_used), limit))
     }
 
     fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
@@ -348,6 +350,11 @@ impl PackIndex for MemoryPackIndex {
 
     fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
         Ok(self.lock().evicting.remove(key).is_some())
+    }
+
+    fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
+        check_batch(trees.len())?;
+        Ok(evict::hold_trees(&mut self.lock(), trees))
     }
 }
 

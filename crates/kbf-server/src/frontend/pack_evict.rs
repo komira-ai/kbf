@@ -176,6 +176,7 @@ pub(super) fn open(
     readiness: &Arc<Readiness>,
 ) -> Option<PackEvictor> {
     let (size, packs) = (size?, packs?);
+    packs.hold_trees();
     let readiness = Arc::clone(readiness);
     let is_leader = Box::new(move || readiness.is_leader());
     Some(PackEvictor::new(packs.clone(), size, is_leader))
@@ -228,3 +229,7 @@ impl PackEvictor {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pack_evict_tests.rs"]
+mod tests;

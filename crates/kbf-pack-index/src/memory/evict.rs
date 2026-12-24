@@ -4,17 +4,17 @@
 use std::collections::BTreeSet;
 
 use super::{PackRow, State};
-use crate::evict::{Cold, Evicted, Evicting, Held, USE_QUANTUM};
-use crate::{BlobDigest, micros};
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TREE_WRITER, TreesHeld, USE_QUANTUM};
+use crate::{BlobDigest, PackInfo, micros};
 
 /// Writes `now` as the last use of the pack under `key`, unless its last use is within
 /// [`USE_QUANTUM`] of `now`.
 pub(super) fn used(state: &mut State, key: &str, now: i64) {
     let stale = now.saturating_sub(micros(USE_QUANTUM));
     if let Some(row) = state.packs.get_mut(key)
-        && row.used_us < stale
+        && row.used_us.is_none_or(|used| used < stale)
     {
-        row.used_us = now;
+        row.used_us = Some(now);
     }
 }
 
@@ -43,14 +43,19 @@ pub(super) fn held(state: &State) -> Held {
     }
 }
 
-/// [`crate::PackIndex::coldest`] on the index's state: the packs last used at or before
-/// `cutoff`. Every pack here has a recorded use, so whether those with none are asked for
-/// changes nothing.
-pub(super) fn coldest(state: &State, cutoff: i64, limit: usize) -> Vec<Cold> {
+/// When the pack of `row` was last used, or else recorded: the time eviction judges it by.
+fn last(row: &PackRow) -> i64 {
+    row.used_us.unwrap_or(row.info.created_us)
+}
+
+/// [`crate::PackIndex::coldest`] on the index's state: the packs last used (or, of no use,
+/// recorded) at or before `cutoff`, those of no use only when `never_used`; those of no use
+/// first, then by last use, then in record order.
+pub(super) fn coldest(state: &State, (cutoff, never_used): (i64, bool), limit: usize) -> Vec<Cold> {
     let mut cold: Vec<&PackRow> = state
         .packs
         .values()
-        .filter(|row| row.used_us <= cutoff)
+        .filter(|row| last(row) <= cutoff && (never_used || row.used_us.is_some()))
         .collect();
     cold.sort_by_key(|row| (row.used_us, row.id));
     cold.into_iter()
@@ -59,7 +64,7 @@ pub(super) fn coldest(state: &State, cutoff: i64, limit: usize) -> Vec<Cold> {
             key: row.info.key.clone(),
             size: row.info.size,
             tree: row.info.blob_count == 0,
-            used_us: Some(row.used_us),
+            used_us: row.used_us,
         })
         .collect()
 }
@@ -70,7 +75,7 @@ pub(super) fn evict(state: &mut State, key: &str, cutoff: i64, now: i64) -> Evic
     let Some(row) = state.packs.get(key) else {
         return Evicted::NotRecorded;
     };
-    if row.used_us > cutoff {
+    if last(row) > cutoff {
         return Evicted::Used;
     }
     let evicting = Evicting {
@@ -96,4 +101,39 @@ pub(super) fn evicting(state: &State, limit: usize) -> Vec<Evicting> {
         .take(limit)
         .map(|(_, e)| e.clone())
         .collect()
+}
+
+/// [`crate::PackIndex::hold_trees`] on the index's state.
+pub(super) fn hold_trees(state: &mut State, trees: &[HeldTree]) -> TreesHeld {
+    let mut held = TreesHeld::default();
+    let mut seen = BTreeSet::new();
+    for tree in trees {
+        if !seen.insert(tree.key.as_str()) || state.evicting.contains_key(&tree.key) {
+            continue;
+        }
+        if let Some(row) = state.packs.get_mut(&tree.key) {
+            if row.info.blob_count == 0 && row.info.size < tree.size {
+                row.info.size = tree.size;
+                held.grown += 1;
+            }
+            continue;
+        }
+        state.last_id += 1;
+        let info = PackInfo {
+            key: tree.key.clone(),
+            writer: TREE_WRITER.to_owned(),
+            size: tree.size,
+            created_us: tree.written_us,
+            blob_count: 0,
+            live_blobs: 0,
+        };
+        let row = PackRow {
+            id: state.last_id,
+            info,
+            used_us: None,
+        };
+        state.packs.insert(tree.key.clone(), row);
+        held.recorded += 1;
+    }
+    held
 }
