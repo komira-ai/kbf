@@ -13,7 +13,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::FutureExt as _;
 use kbf_front::large_backfill::LargeStore as _;
-use kbf_front::{EVICT_SPARE, EvictError, EvictPlan, EvictRound};
+use kbf_front::{EVICT_SPARE, EvictError, EvictPlan, PackEvictRound};
 use kbf_objstore::ObjectKey;
 use kbf_pack_index::PackIndex as _;
 use kbf_pack_index::evict::{Evicted, Held};
@@ -75,7 +75,7 @@ fn age(rig: &Rig) {
 }
 
 /// A round over a store of `size` bytes, as the leader runs it.
-async fn evict(rig: &Rig, size: u64) -> EvictRound {
+async fn evict(rig: &Rig, size: u64) -> PackEvictRound {
     let round = try_evict(rig, size, &|| true).await;
     round.expect("a round")
 }
@@ -85,7 +85,7 @@ async fn try_evict(
     rig: &Rig,
     size: u64,
     leading: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<EvictRound, EvictError> {
+) -> Result<PackEvictRound, EvictError> {
     let plan = EvictPlan {
         size,
         spare: EVICT_SPARE,
@@ -116,7 +116,7 @@ async fn a_store_past_ninety_percent_is_evicted_to_eighty_least_recently_used_fi
 
     let round = evict(&rig, 11 * each).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: 10 * each,
         objects: 2,
@@ -154,7 +154,7 @@ async fn a_store_held_at_exactly_ninety_percent_is_evicted_to_eighty() {
 
     let round = evict(&rig, 10 * each).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: 9 * each,
         objects: 1,
@@ -178,10 +178,10 @@ async fn a_store_one_byte_under_ninety_percent_evicts_nothing() {
 
     let round = evict(&rig, 10 * each + 1).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: 9 * each,
-        ..EvictRound::default()
+        ..PackEvictRound::default()
     };
     assert_eq!(round, want);
     assert!(
@@ -208,7 +208,7 @@ async fn a_pack_used_within_the_spare_is_never_evicted_and_the_shortfall_is_repo
     let round = evict(&rig, each).await;
 
     let target = each * 80 / 100;
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: 2 * each,
         objects: 1,
@@ -235,11 +235,11 @@ async fn a_pack_used_exactly_the_spare_ago_is_evicted_and_one_second_less_is_not
 
     let kept = evict(&rig, each).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: each,
         short: each - each * 80 / 100,
-        ..EvictRound::default()
+        ..PackEvictRound::default()
     };
     assert_eq!(kept, want);
     assert!(rig.store.held(&only.key).await.is_some());
@@ -247,12 +247,12 @@ async fn a_pack_used_exactly_the_spare_ago_is_evicted_and_one_second_less_is_not
     rig.wait(Duration::from_secs(1));
     let evicted = evict(&rig, each).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: each,
         objects: 1,
         bytes: each,
-        ..EvictRound::default()
+        ..PackEvictRound::default()
     };
     assert_eq!(evicted, want);
     assert!(rig.store.held(&only.key).await.is_none());
@@ -269,7 +269,7 @@ async fn a_follower_evicts_nothing_and_says_it_did_not_lead() {
 
     let round = try_evict(&rig, 11 * each, &|| false).await;
 
-    assert_eq!(round.expect("a round"), EvictRound::default());
+    assert_eq!(round.expect("a round"), PackEvictRound::default());
     assert!(
         missing(&rig, &digests(&packs))
             .await
@@ -335,11 +335,11 @@ async fn the_rows_go_before_the_object_and_the_next_round_finishes_a_failed_dele
     rig.store.fail_over_for(Duration::ZERO);
     let round = evict(&rig, 10 * each).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: 8 * each,
         finished: 1,
-        ..EvictRound::default()
+        ..PackEvictRound::default()
     };
     assert_eq!(round, want);
     assert!(rig.store.held(&packs[0].key).await.is_none());
@@ -366,11 +366,11 @@ async fn a_round_that_died_after_forgetting_is_finished_by_the_next() {
 
     let round = evict(&rig, 100 * each).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: 9 * each,
         finished: 1,
-        ..EvictRound::default()
+        ..PackEvictRound::default()
     };
     assert_eq!(round, want);
     assert!(rig.store.held(&packs[0].key).await.is_none());
@@ -470,9 +470,10 @@ async fn a_tree_list_is_counted_and_evicted_with_its_sidecar() {
     let used = missing(&rig, &[pack.digest]).await.expect("asked");
     assert!(used.is_empty());
 
-    let round = evict(&rig, pack.size + 300).await;
+    // 90% of the store is what is held, rounded up, so the 300 bytes of the list cover the need.
+    let round = evict(&rig, (pack.size + 300) * 10 / 9).await;
 
-    let want = EvictRound {
+    let want = PackEvictRound {
         led: true,
         held: pack.size + 300,
         objects: 1,

@@ -13,7 +13,7 @@
 //! objects recorded and those forgotten and not yet deleted. At [`EVICT_FROM_PERCENT`] of the
 //! store's size or more, it evicts the least recently used until what is held is at most
 //! [`EVICT_TO_PERCENT`]; a pack used within [`EvictPlan::spare`] (by default [`EVICT_SPARE`]) is
-//! never evicted, and what is short of the target for that is reported ([`EvictRound::short`]).
+//! never evicted, and what is short of the target for that is reported ([`PackEvictRound::short`]).
 //!
 //! **Rows first.** Each object is forgotten in the index first, in one transaction that notes
 //! its key as being evicted ([`kbf_pack_index::PackIndex::evict_pack`]): from then on a client
@@ -47,9 +47,8 @@ pub const TRUST_HEADROOM: Duration = Duration::from_secs(45 * 60);
 /// [`USE_QUANTUM`] within which a use is not written, 51 minutes, so no blob a client still takes
 /// as held is evicted under it: a client told a blob is present at most a quantum after its
 /// pack's last written use trusts the answer for the trust and the headroom after that.
-pub const EVICT_SPARE: Duration = Duration::from_secs(
-    CLIENT_TRUST.as_secs() + TRUST_HEADROOM.as_secs() + USE_QUANTUM.as_secs(),
-);
+pub const EVICT_SPARE: Duration =
+    Duration::from_secs(CLIENT_TRUST.as_secs() + TRUST_HEADROOM.as_secs() + USE_QUANTUM.as_secs());
 
 /// A round evicts once what the index holds is this percent of the store's size or more...
 pub const EVICT_FROM_PERCENT: u64 = 90;
@@ -81,7 +80,7 @@ pub struct EvictPlan<'a> {
 
 /// What a round did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EvictRound {
+pub struct PackEvictRound {
     /// The round ran: this frontend led.
     pub led: bool,
     /// The bytes the index held when the round measured: the objects recorded and those
@@ -124,13 +123,13 @@ impl Packs {
     /// # Errors
     /// [`EvictError`]: the index failed, or the store did not delete an object; the round ends
     /// there.
-    pub async fn evict_round(&self, plan: &EvictPlan<'_>) -> Result<EvictRound, EvictError> {
+    pub async fn evict_round(&self, plan: &EvictPlan<'_>) -> Result<PackEvictRound, EvictError> {
         if !(plan.leading)() {
-            return Ok(EvictRound::default());
+            return Ok(PackEvictRound::default());
         }
-        let mut round = EvictRound {
+        let mut round = PackEvictRound {
             led: true,
-            ..EvictRound::default()
+            ..PackEvictRound::default()
         };
         round.finished = self.finish_evicting().await?;
         let held = self.ask(|index| index.held()).await?;

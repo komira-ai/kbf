@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use clap::{Arg, ArgMatches};
-use kbf_front::{EVICT_SPARE, EvictPlan, EvictRound, Packs};
+use kbf_front::{EVICT_SPARE, EvictPlan, PackEvictRound, Packs};
 
 use super::pack_flags::PackFlags;
 use crate::health::Readiness;
@@ -98,7 +98,7 @@ impl EvictMetrics {
     }
 
     /// Counts the outcome of a round, then the round.
-    fn finished(&self, round: &Result<EvictRound, kbf_front::EvictError>) {
+    fn finished(&self, round: &Result<PackEvictRound, kbf_front::EvictError>) {
         match round {
             Ok(round) => {
                 self.used.store(round.held, Ordering::Relaxed);

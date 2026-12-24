@@ -269,7 +269,7 @@ fn an_older_releases_record_still_works_on_the_new_schema() {
     );
     let used = micros(Duration::from_secs(4 * 3600));
     assert_eq!(
-        index.coldest(MINUTES_10, true, 10),
+        index.coldest(Duration::ZERO, true, 10),
         Ok(vec![cold_entry("cas/f/old/1/1", 26, Some(used))]),
         "a lookup did not set the first use of an older release's pack"
     );

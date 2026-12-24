@@ -660,19 +660,19 @@ pub fn e12_the_lists_are_bounded<B: PackBackend>(backend: &B) {
         index.evicting(MAX_BATCH),
         Ok(Vec::new()),
     );
-    let too_many = Err(PackIndexError::TooMany {
+    let too_many = PackIndexError::TooMany {
         given: MAX_BATCH + 1,
         max: MAX_BATCH,
-    });
+    };
     same(
         "E12 coldest took one more than MAX_BATCH",
         index.coldest(Duration::ZERO, true, MAX_BATCH + 1),
-        too_many.clone(),
+        Err(too_many.clone()),
     );
     same(
         "E12 evicting took one more than MAX_BATCH",
         index.evicting(MAX_BATCH + 1),
-        too_many,
+        Err(too_many),
     );
 }
 

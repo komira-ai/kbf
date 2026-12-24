@@ -88,7 +88,7 @@ pub use self::commit::{
 };
 pub use self::evict::{
     CLIENT_TRUST, EVICT_FROM_PERCENT, EVICT_SPARE, EVICT_TO_PERCENT, EvictError, EvictPlan,
-    EvictRound, TRUST_HEADROOM,
+    PackEvictRound, TRUST_HEADROOM,
 };
 pub(in crate::proxy) use self::hit::held;
 pub use self::large::{LargeRead, Pieces, large_key};
