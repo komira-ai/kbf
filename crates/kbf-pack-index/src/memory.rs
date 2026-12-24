@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::cells::{LivePack, ObjectCells, Unlisted};
 use crate::conformance::PackBackend;
 use crate::directory::NewDirectory;
+use crate::evict::{Cold, Evicted, Evicting, Held};
 use crate::{
     BlobDigest, Forgot, Location, NewPack, PackBlob, PackIndex, PackIndexError, PackInfo, Recorded,
     check_batch, count, micros, micros_of,
@@ -28,6 +29,7 @@ pub struct MemoryPackIndex {
 mod action;
 mod cells;
 mod directory;
+mod evict;
 
 #[derive(Clone, Default)]
 struct State {
@@ -43,12 +45,17 @@ struct State {
     cells: BTreeMap<String, ObjectCells>,
     /// The unlisted trees: when each was first and last recorded.
     unlisted: BTreeMap<[u8; 32], (i64, i64)>,
+    /// The objects being evicted, by key: when each was forgotten, and what it was.
+    evicting: BTreeMap<String, (i64, Evicting)>,
 }
 
 #[derive(Clone)]
 struct PackRow {
     id: u64,
     info: PackInfo,
+    /// When the pack was last used: this index writes one at every record, so it never holds
+    /// a pack of no recorded use, which only an earlier release's Postgres rows are.
+    used_us: i64,
 }
 
 #[derive(Clone)]
@@ -89,6 +96,11 @@ fn record_in(
     blobs: &[PackBlob],
     now: i64,
 ) -> Result<Recorded, PackIndexError> {
+    if state.evicting.contains_key(&pack.key) {
+        return Err(PackIndexError::Evicting {
+            key: pack.key.clone(),
+        });
+    }
     if let Some(row) = state.packs.get(&pack.key) {
         // The blobs this record names that the index holds in this pack, at the offset
         // named: for a pack recorded with these contents, all it pointed at. A blob the
@@ -143,6 +155,7 @@ fn record_in(
     let row = PackRow {
         id: state.last_id,
         info,
+        used_us: now,
     };
     state.packs.insert(pack.key.clone(), row);
     Ok(Recorded {
@@ -156,7 +169,11 @@ impl PackIndex for MemoryPackIndex {
         let blobs = pack.checked()?;
         let now = micros_of(self.clock.now());
         let mut guard = self.lock();
-        record_in(&mut guard, pack, &blobs, now)
+        let recorded = record_in(&mut guard, pack, &blobs, now)?;
+        if !recorded.created {
+            evict::used(&mut guard, &pack.key, now);
+        }
+        Ok(recorded)
     }
 
     fn pack(&self, key: &str) -> Result<Option<PackInfo>, PackIndexError> {
@@ -166,7 +183,10 @@ impl PackIndex for MemoryPackIndex {
 
     fn locate(&self, digests: &[BlobDigest]) -> Result<Vec<Option<Location>>, PackIndexError> {
         check_batch(digests.len())?;
-        let state = self.lock();
+        let now = micros_of(self.clock.now());
+        let mut guard = self.lock();
+        evict::found(&mut guard, digests, now);
+        let state = &*guard;
         let locate = |digest: &BlobDigest| {
             let row = state.blobs.get(digest)?;
             Some(Location {
@@ -181,7 +201,9 @@ impl PackIndex for MemoryPackIndex {
 
     fn find_missing(&self, digests: &[BlobDigest]) -> Result<Vec<BlobDigest>, PackIndexError> {
         check_batch(digests.len())?;
-        let state = self.lock();
+        let now = micros_of(self.clock.now());
+        let mut state = self.lock();
+        evict::found(&mut state, digests, now);
         let missing = digests.iter().filter(|d| !state.blobs.contains_key(*d));
         Ok(missing.copied().collect())
     }
@@ -295,6 +317,37 @@ impl PackIndex for MemoryPackIndex {
         limit: usize,
     ) -> Result<Vec<LivePack>, PackIndexError> {
         cells::live_packs(&self.lock(), after, limit)
+    }
+
+    fn held(&self) -> Result<Held, PackIndexError> {
+        Ok(evict::held(&self.lock()))
+    }
+
+    fn coldest(
+        &self,
+        unused_for: Duration,
+        never_used: bool,
+        limit: usize,
+    ) -> Result<Vec<Cold>, PackIndexError> {
+        check_batch(limit)?;
+        let _ = never_used;
+        let cutoff = micros_of(self.clock.now()).saturating_sub(micros(unused_for));
+        Ok(evict::coldest(&self.lock(), cutoff, limit))
+    }
+
+    fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
+        let now = micros_of(self.clock.now());
+        let cutoff = now.saturating_sub(micros(unused_for));
+        Ok(evict::evict(&mut self.lock(), key, cutoff, now))
+    }
+
+    fn evicting(&self, limit: usize) -> Result<Vec<Evicting>, PackIndexError> {
+        check_batch(limit)?;
+        Ok(evict::evicting(&self.lock(), limit))
+    }
+
+    fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
+        Ok(self.lock().evicting.remove(key).is_some())
     }
 }
 

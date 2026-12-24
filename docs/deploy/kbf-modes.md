@@ -917,7 +917,63 @@ What it does itself, with those three:
 The flags of such a frontend are the `[scheduler]` and `[executor]` keys of its `kbf.toml`, the
 same as any frontend's, less `storage`: see
 [jobs-on-jobscheduler-and-tierstore.md](../design/jobs-on-jobscheduler-and-tierstore.md).
-Neither the rows of `action_result` nor the `cas/l/` objects have a collector yet.
+The rows of `action_result` have no collector; an entry whose outputs were evicted is a cache
+miss, and the action runs again.
+
+#### Evicting from the pack store
+
+A store with a limit fills, and then refuses every write: every upload and every job's output
+fails. With `--pack-store-size-bytes`, the leading frontend evicts what kbf holds there before
+it is full. Without the flag nothing is evicted.
+
+**What is counted.** What kbf holds is what the pack index records: every pack, every large
+blob (`cas/l/<sha256>`) and every tree list a job is given, by the size recorded with it, and
+the objects being evicted that are not deleted yet (`SELECT sum(size) FROM pack` plus the
+same of `pack_evicting`). Base trees' objects and manifests are not recorded, are not counted
+and are never evicted.
+
+**The size.** No S3 store reports its size to a client, so the flag is the store's size as kbf
+counts it: the logical bytes of the objects kbf may keep there. For a SeaweedFS store:
+
+    size = sum of the volume disks' bytes x (1 - minFreeSpace) / copies - other collections
+
+where `minFreeSpace` is the volume servers' `-minFreeSpace` as a fraction, `copies` is the
+number of copies the collection's replication keeps (`000` is 1, `001` is 2), and the bytes of
+any other collection on the same volume servers are taken off. Set it only once every frontend
+runs a release with eviction: an earlier release records no uses, so an object used only
+through it looks unused.
+
+**The rule.** Once a minute, and at once when the store refuses a write for want of room (a
+507, or `XMinioStorageFull`), the leader measures. At 90% of the size or more it evicts the
+least recently used objects until what is held is 80% of the size or less. An object's last use
+is its record, a record of it again, and every lookup or FindMissingBlobs that finds one of its
+blobs, written at most once a minute. No object used within the last 51 minutes is evicted:
+Buck2's trust of a "present" answer (`cas_ttl_secs`, 300 s), the 45 minutes it adds before it
+asks again, and the minute within which a use is not written, so no blob a client still takes
+as held is evicted under it. When nothing
+else is that cold, the round stops short and `kbf_pack_evict_short_bytes` says by how much.
+Objects an earlier release recorded have no recorded use: they go first, and only once the
+leader has run for 51 minutes.
+
+**Rows first.** Each object is forgotten in the pack index first, in one transaction that also
+notes its key in `pack_evicting`; only then is the object deleted, and the note removed. From
+the forget on, FindMissingBlobs reports its blobs missing, so a client uploads them again, and
+an action-cache entry that names one of them is a miss, so the action runs again; the key is
+not recorded again until the delete is done. A frontend that stops between the two, or a
+delete the store refuses, leaves the note: the next round, on whichever frontend leads, deletes
+the object of every note before it measures. Nothing is left unrecorded and undeleted.
+
+**When the bytes come back.** SeaweedFS marks a deleted object's bytes as garbage; the room is
+writable only once the master's vacuum compacts the volume, which it does periodically for a
+volume whose garbage is above `-garbageThreshold` (0.3 by default). Until then the store's
+free room lags what kbf counts. To watch it happen, read-only: `GET /dir/status` on the master
+(each data node's `Free`) and `GET /vol/status` on the master (each volume's
+`DeletedByteCount` against its `Size`, the garbage ratio).
+
+**Watching it.** `kbf_pack_store_used_bytes` and `kbf_pack_store_size_bytes` on the leader,
+`kbf_pack_evicted_objects_total` and `kbf_pack_evicted_bytes_total`,
+`kbf_pack_evict_short_bytes`, `kbf_pack_evict_failures_total`, and on every frontend
+`kbf_pack_store_full_total` ([api.md](../api.md)). The tables are the installer's migration 6.
 
 ### The one-port proxy
 

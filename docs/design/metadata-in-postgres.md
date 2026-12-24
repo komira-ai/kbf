@@ -76,13 +76,15 @@ show the working set is in the hundreds of thousands of objects, not billions.
 
 ### 2.3 Garbage collection
 
-Nothing deletes a recorded pack today: `PackIndex::dead_packs` has no caller outside tests; the objects deleted are the
-key of a failed PUT attempt (`Packer::discard`) and orphans under `cas/b/` (the janitor) **[code]**; rows are removed
-only by `drop_location` and by heal (`forget_pack`, for an object the store lost). [pack-index-over-the-store.md](pack-index-over-the-store.md) supersedes the collector sketch that stood here
+`PackIndex::dead_packs` has no caller outside tests; the objects deleted are the key of a failed PUT attempt
+(`Packer::discard`), orphans under `cas/b/` (the janitor) and, with `--pack-store-size-bytes`, the least recently used
+recorded objects once the store is 90% full (`evict_pack`) **[code]**; rows are removed by `drop_location`, by heal
+(`forget_pack`, for an object the store lost) and by eviction. [pack-index-over-the-store.md](pack-index-over-the-store.md) supersedes the collector sketch that stood here
 **[proposed]**: every "present" answer is made only from packs verified against the store within a stated window, so
 rows are a location cache that may outlive their objects, and collection is left to a later design (its section 10).
-Until then no `directory` row is deleted, and a recorded pack's rows go only by `drop_location` and heal; its object is
-never deleted.
+No `directory` row is deleted. A recorded pack's rows go by `drop_location`, by heal, and by eviction from a store with a
+limit (`--pack-store-size-bytes`, pack-index-over-the-store.md section 10), which forgets the rows of the least recently
+used packs and then deletes their objects.
 
 ## 3. Reads: the walk before a job is submitted
 

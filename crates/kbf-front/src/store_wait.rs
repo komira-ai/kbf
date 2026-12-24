@@ -47,6 +47,11 @@
 //!   (`kbf_pack_store_wait_seconds`), and the calls that ended with no retry left in their
 //!   budget, or were answered at once while the store was taken as down
 //!   (`kbf_pack_store_waits_exhausted_total`).
+//! - **A store with no room.** A write the store refuses for want of room
+//!   ([`crate::store_retry::is_full`]) is the call's answer at once, as every answer that is not
+//!   retried is; it is counted ([`StoreWaits::refused_full`], `kbf_pack_store_full_total`) and
+//!   wakes the pack store's evictor ([`StoreWaits::full`]), which does not wait for its next
+//!   round to make room.
 
 use std::error::Error;
 use std::fmt::{self, Write as _};
@@ -59,11 +64,12 @@ use kbf_objstore::{
     BodyStream, ByteRange, Capabilities, ContentBoundPut, KeyPrefix, ListPage, ListToken,
     ObjectKey, ObjectStore, ObjectStoreError, PageSize,
 };
+use tokio::sync::Notify;
 
 use crate::metrics::{Counter, Histogram, Unit};
 use crate::start_retry::{RetryClock, tokio_clock};
 use crate::store_metrics::Op;
-use crate::store_retry::{Cause, RetryPolicy};
+use crate::store_retry::{Cause, RetryPolicy, is_full};
 
 /// The default budget of one call to the pack store: [`RetryPolicy::DEFAULT`]'s.
 pub const STORE_WAIT: Duration = RetryPolicy::DEFAULT.budget;
@@ -78,6 +84,8 @@ pub struct StoreWaits {
     exhausted: [Counter; Op::ALL.len()],
     walks_cut: Counter,
     down: AtomicBool,
+    refused_full: Counter,
+    full: Notify,
 }
 
 impl Default for StoreWaits {
@@ -88,6 +96,8 @@ impl Default for StoreWaits {
             exhausted: Default::default(),
             walks_cut: Counter::default(),
             down: AtomicBool::new(false),
+            refused_full: Counter::default(),
+            full: Notify::new(),
         }
     }
 }
@@ -117,6 +127,42 @@ impl StoreWaits {
     #[must_use]
     pub fn walks_cut(&self) -> u64 {
         self.walks_cut.get()
+    }
+
+    /// The writes the store refused for want of room ([`crate::store_retry::is_full`]).
+    #[must_use]
+    pub fn refused_full(&self) -> u64 {
+        self.refused_full.get()
+    }
+
+    /// Completes once a write has been refused for want of room since this last completed: a
+    /// refusal made while no one waits is kept for the next wait, and several make one wake.
+    /// The pack store's evictor waits on it beside its timer.
+    pub async fn full(&self) {
+        self.full.notified().await;
+    }
+
+    /// Counts `answer`, the answer of a write, when it is a refusal for want of room, and wakes
+    /// [`StoreWaits::full`].
+    fn note_write<T>(&self, answer: &Result<T, ObjectStoreError>) {
+        if let Err(error) = answer
+            && is_full(error)
+        {
+            self.refused_full.add(1);
+            self.full.notify_one();
+        }
+    }
+
+    /// Appends `kbf_pack_store_full_total` to `out`.
+    pub fn render_full(&self, out: &mut String) {
+        let name = "kbf_pack_store_full_total";
+        let _ = writeln!(
+            out,
+            "# HELP {name} Writes to the packs' object store it refused for want of room (a \
+             507, or XMinioStorageFull); each wakes the evictor"
+        );
+        let _ = writeln!(out, "# TYPE {name} counter");
+        let _ = writeln!(out, "{name} {}", self.refused_full());
     }
 
     /// One input walk did not end within its deadline.
@@ -512,11 +558,13 @@ impl<S: ObjectStore> ObjectStore for Waiting<S> {
         body: Bytes,
         retain_until: Option<SystemTime>,
     ) -> Result<(), ObjectStoreError> {
-        waiting!(
+        let answer = waiting!(
             self,
             Op::Put,
             self.inner.put_new(key, body.clone(), retain_until)
-        )
+        );
+        self.backoff.counted.note_write(&answer);
+        answer
     }
 
     async fn put_stream(
@@ -525,7 +573,9 @@ impl<S: ObjectStore> ObjectStore for Waiting<S> {
         len: u64,
         body: BodyStream,
     ) -> Result<(), ObjectStoreError> {
-        self.inner.put_stream(key, len, body).await
+        let answer = self.inner.put_stream(key, len, body).await;
+        self.backoff.counted.note_write(&answer);
+        answer
     }
 
     async fn put_stream_content_bound(
@@ -537,7 +587,9 @@ impl<S: ObjectStore> ObjectStore for Waiting<S> {
     ) -> Result<ContentBoundPut, ObjectStoreError> {
         // Not waited on and made again, as `put_stream` is not: its body is read once.
         let written = self.inner.put_stream_content_bound(key, len, body, sha256);
-        written.await
+        let answer = written.await;
+        self.backoff.counted.note_write(&answer);
+        answer
     }
 
     async fn get_range(

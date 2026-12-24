@@ -236,6 +236,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "pack-store-retry-growth",
             "pack-store-retry-jitter-percent",
             "pack-store-retry-longest-secs",
+            "pack-store-size-bytes",
             "pack-store-start-wait-secs",
             "pack-store-writes",
             "pack-upload-idle-timeout",

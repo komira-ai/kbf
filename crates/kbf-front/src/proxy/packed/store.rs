@@ -426,6 +426,7 @@ impl Packs {
         }
         self.store_metrics.render(out);
         self.waits.render(out);
+        self.waits.render_full(out);
     }
 
     /// The retries of these packs' calls to their store. Another caller of the same store (an
@@ -917,6 +918,10 @@ impl LargeStore for Packs {
 
     fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
         self.store.delete(key)
+    }
+
+    fn hold_tree<'a>(&'a self, key: &'a ObjectKey, len: u64) -> BoxFuture<'a, ()> {
+        Box::pin(self.record_tree(key, len))
     }
 
     fn read_range<'a>(

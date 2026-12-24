@@ -376,6 +376,7 @@ impl TreeWriter {
             written?;
         }
         let bytes = Bytes::from(bytes);
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let put = async {
             let started = Instant::now();
             let write = place::write_object(&*self.store, &self.retry, &key, bytes.clone());
@@ -387,6 +388,8 @@ impl TreeWriter {
         };
         let Some(sidecars) = &self.sidecars else {
             put.await?;
+            // Stored: recorded, so the pack store's evictor counts it and spares it while used.
+            self.store.hold_tree(&key, len).await;
             return Ok(listing);
         };
         let started = Instant::now();
@@ -400,6 +403,7 @@ impl TreeWriter {
             true => (put.await, None),
         };
         put?;
+        self.store.hold_tree(&key, len).await;
         sidecar(sidecars, &key, &bytes, staged).await;
         timed(WriteTimed::Stage(WriteStage::Sidecar, started.elapsed()));
         Ok(listing)

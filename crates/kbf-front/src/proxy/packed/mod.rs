@@ -55,6 +55,9 @@
 //! **Not packed:** `QueryWriteStatus` (a blob is reported as the storage node reports it), a
 //! ByteStream `Read` of a compressed blob, and blobs over [`Packs::max_blob_bytes`].
 //!
+//! **Eviction.** [`Packs::evict_round`] forgets and deletes the least recently used objects the
+//! index records once it holds 90% of the store's size, down to 80% (`evict`).
+//!
 //! **Packs a build wrote.** [`Packs::commit_untrusted_pack`] records a pack that a build stored in
 //! the object store through a presigned write, after hashing every byte of it (`commit` has the
 //! rules). **GetActionResult** of a client checks that everything an entry's result names is
@@ -64,6 +67,7 @@ mod bytestream;
 mod cas;
 mod commit;
 mod directories;
+mod evict;
 mod hit;
 mod large;
 mod metrics;
@@ -81,6 +85,10 @@ pub use self::commit::{
     MAX_UNTRUSTED_PACK_BYTES, MAX_UNTRUSTED_READ_BYTES, MIN_SECRET_BYTES, MintError, PackKeyMint,
     RejectReason, StoreError, UntrustedLimits, ingest, ingest_put_dir, ingest_put_dir_with,
     ingest_set,
+};
+pub use self::evict::{
+    CLIENT_TRUST, EVICT_FROM_PERCENT, EVICT_SPARE, EVICT_TO_PERCENT, EvictError, EvictPlan,
+    EvictRound, TRUST_HEADROOM,
 };
 pub(in crate::proxy) use self::hit::held;
 pub use self::large::{LargeRead, Pieces, large_key};

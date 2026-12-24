@@ -115,6 +115,15 @@ pub trait LargeStore: Send + Sync {
             "deletes of large objects",
         ))))
     }
+    /// Notes that the tree list `key`, `len` bytes, is stored, once its write succeeded: a
+    /// store whose objects are evicted ([`crate::Packs`]) records it in its index as an object
+    /// of no blobs, so that it is counted and spared while used, and a record of it again is a
+    /// use. Never fails the list: a record that fails is logged. The default does nothing: a
+    /// store that evicts nothing.
+    fn hold_tree<'a>(&'a self, key: &'a ObjectKey, len: u64) -> BoxFuture<'a, ()> {
+        let _ = (key, len);
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// The key of the large blob `digest`: `cas/l/<hex>`.
