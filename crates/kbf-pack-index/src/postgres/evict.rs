@@ -1,6 +1,7 @@
 //! Eviction on Postgres: the calls of [`crate::evict`] for [`PostgresPackIndex`], over the
 //! `used_us` column of `pack` and the `pack_evicting` table of the state schema (migration 6,
-//! [`crate::schema`]), and the statements that write a pack's last use.
+//! [`crate::schema`]) and the `pack_unused` index (migration 7), and the statements that write a
+//! pack's last use.
 //!
 //! **One statement per call.** An eviction is one statement: it locks the pack's row, and only
 //! when the pack was not used within the age asked deletes its blob rows, its cell row and its
@@ -18,7 +19,8 @@
 //! the release before's statements ([`LOCATE_BEFORE_USES`], [`MISSING_BEFORE_USES`]), which
 //! write no use, and the eviction calls are [`PackIndexError::NotMigrated`]: a release runs on a
 //! database its installer has not migrated yet, and evicts once it has and the index is
-//! opened again.
+//! opened again. On a schema at migration 6, which has no `pack_unused`, every call works and
+//! [`COLDEST`] answers as on migration 7, reading the whole table for the packs of no use.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -89,8 +91,9 @@ pub(super) const MISSING: &str = using!(
     "ORDER BY r.ord",
 );
 
-/// `$1` key, `$2` the time, `$3` the quantum: a record of a pack recorded before is a use.
-const USED: &str = concat!(
+/// `$1` key, `$2` the time, `$3` the quantum: a record of a pack recorded before is a use, by
+/// `record_pack` or by a put of an action result that names it.
+pub(super) const USED: &str = concat!(
     "UPDATE pack SET used_us = $2::bigint WHERE key = $1 ",
     "AND (used_us IS NULL OR used_us < $2::bigint - $3::bigint)"
 );
@@ -105,13 +108,22 @@ const HELD: &str = concat!(
     "+ coalesce((SELECT sum(size) FROM pack_evicting), 0))::bigint"
 );
 
-/// `$1` the latest last use listed, `$2` whether packs of no use are listed, `$3` the limit.
-/// The order is the `pack_use` index's.
+/// `$1` the latest last use (or, of no use, write) listed, `$2` whether packs of no use are
+/// listed, `$3` the limit. The packs of no use come first, oldest written first (the order of
+/// the partial index `pack_unused`, migration 7), then the others by last use (the order of
+/// `pack_use`, migration 6), each in `pack_id` order at one time. Each branch reads the first
+/// `$3` of its own index and the outer sort orders at most twice `$3` rows. On a schema before
+/// migration 7 the first branch reads `pack` whole, and answers the same.
 const COLDEST: &str = concat!(
-    "SELECT key, size, blob_count, used_us FROM pack ",
-    "WHERE coalesce(used_us, created_us) <= $1::bigint ",
-    "AND (used_us IS NOT NULL OR $2::boolean) ",
-    "ORDER BY used_us ASC NULLS FIRST, pack_id LIMIT $3::bigint"
+    "SELECT key, size, blob_count, used_us FROM (",
+    "(SELECT key, size, blob_count, used_us, created_us AS last, pack_id FROM pack ",
+    "WHERE used_us IS NULL AND $2::boolean AND created_us <= $1::bigint ",
+    "ORDER BY created_us, pack_id LIMIT $3::bigint) ",
+    "UNION ALL ",
+    "(SELECT key, size, blob_count, used_us, used_us AS last, pack_id FROM pack ",
+    "WHERE used_us IS NOT NULL AND used_us <= $1::bigint ",
+    "ORDER BY used_us NULLS FIRST, pack_id LIMIT $3::bigint)",
+    ") c ORDER BY used_us IS NOT NULL, last, pack_id LIMIT $3::bigint"
 );
 
 /// `$1` key, `$2` the time, `$3` the latest last use evicted: forgets the pack when its last

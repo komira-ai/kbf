@@ -2,15 +2,17 @@
 //! index holds ([`Held`]), the packs least recently used ([`Cold`]), what forgetting one came to
 //! ([`Evicted`]) and the objects forgotten and not deleted yet ([`Evicting`]).
 //!
-//! A pack's last use is written when it is recorded, recorded again, and found by
-//! [`crate::PackIndex::locate`] or [`crate::PackIndex::find_missing`], at most once a
+//! A pack's last use is written when it is recorded, recorded again (by
+//! [`crate::PackIndex::record_pack`] or by [`crate::action::ActionStore::put_action`]), and
+//! found by [`crate::PackIndex::locate`] or [`crate::PackIndex::find_missing`], at most once a
 //! [`USE_QUANTUM`]: a use within the quantum of the last one written writes nothing, so a pack
 //! read a thousand times a minute is written once. A tree list (an object of no blobs that an
 //! action's input tree is listed in) is recorded as a pack of no blobs under [`TREE_WRITER`],
 //! so it is counted and evicted as packs are. A tree list the store holds and the index does not
 //! (one written before the lists were recorded) is held by [`crate::PackIndex::hold_trees`]
 //! ([`HeldTree`]): recorded with the time it was written and no use, so it goes before every
-//! object that has one; the same call counts a recorded list's L2 sidecar with it.
+//! object that has one, and among the objects of no use the oldest written goes first, however
+//! late it was recorded; the same call counts a recorded list's L2 sidecar with it.
 
 use std::time::Duration;
 

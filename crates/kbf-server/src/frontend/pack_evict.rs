@@ -211,7 +211,10 @@ impl PackEvictor {
     }
 
     /// Runs a round at once, then one after each [`EVICT_EVERY`] or each refusal of a write for
-    /// want of room, whichever comes first; never returns.
+    /// want of room, whichever comes first; never returns. A refusal that comes while a round
+    /// runs is kept (the store's waits keep one wake for a waiter that is not there yet,
+    /// [`kbf_front::store_wait::StoreWaits::full`]), so the next round starts as soon as that
+    /// one ends; any number of refusals during one round start one round.
     pub async fn run(self) {
         let started = tokio::time::Instant::now();
         let waits = self.packs.store_waits();

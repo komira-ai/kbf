@@ -6,7 +6,9 @@
 //! is number 3, `action_cache`, also `expand` (see [`ACTION_CACHE_VERSION`]); the Directory rows'
 //! table is number 4, `directory`, also `expand` (see [`DIRECTORY_VERSION`]); the L2 cells' tables
 //! are number 5, `l2_cells`, also `expand` (see [`L2_CELLS_VERSION`]); each pack's last use and the
-//! objects being evicted are number 6, `pack_use`, also `expand` (see [`PACK_USE_VERSION`]). The pack index's file is the one the state store
+//! objects being evicted are number 6, `pack_use`, also `expand` (see [`PACK_USE_VERSION`]); the
+//! index of the packs of no use, oldest written first, is number 7, `pack_unused`, also `expand`
+//! (see [`PACK_UNUSED_VERSION`]). The pack index's file is the one the state store
 //! shipped before the pack index moved here, byte for byte, and a database that applied it
 //! then is up to date now: the runner finds the row and skips it (`tests/postgres_schema.rs`).
 //!
@@ -71,6 +73,16 @@ pub const PACK_USE_NAME: &str = "pack_use";
 /// `pack_evicting`.
 pub const PACK_USE_SQL: &str = include_str!("../migrations/0006_pack_use.sql");
 
+/// The migration of the order of the packs of no use: its number.
+pub const PACK_UNUSED_VERSION: u32 = 7;
+
+/// The migration of the order of the packs of no use: its name in `schema_version`.
+pub const PACK_UNUSED_NAME: &str = "pack_unused";
+
+/// The migration of the order of the packs of no use: its file, one new partial index of
+/// `pack`, `pack_unused`.
+pub const PACK_UNUSED_SQL: &str = include_str!("../migrations/0007_pack_unused.sql");
+
 /// The migration's file.
 pub const SQL: &str = include_str!("../migrations/0002_pack_index.sql");
 
@@ -123,6 +135,16 @@ pub fn pack_use_migration() -> Migration {
         .expect("the last uses migration lints")
 }
 
+/// The migration of the order of the packs of no use.
+///
+/// # Panics
+/// When the file fails its own lint (a test refuses that, so a release never ships one).
+#[must_use]
+pub fn pack_unused_migration() -> Migration {
+    Migration::new(PACK_UNUSED_VERSION, PACK_UNUSED_NAME, PACK_UNUSED_SQL)
+        .expect("the unused order migration lints")
+}
+
 /// The migrations a kbf release embeds, in order: the state store's up to
 /// [`STATE_STORE_UPTO`], then this crate's own.
 ///
@@ -143,6 +165,7 @@ pub fn embedded() -> Vec<Migration> {
             directory_migration(),
             l2_cells_migration(),
             pack_use_migration(),
+            pack_unused_migration(),
         ],
     )
     .expect("the migrations are numbered")
@@ -151,7 +174,7 @@ pub fn embedded() -> Vec<Migration> {
 /// The newest schema version a kbf release embeds.
 #[must_use]
 pub fn latest() -> u32 {
-    PACK_USE_VERSION
+    PACK_UNUSED_VERSION
 }
 
 /// The schema step a kbf release runs before its unit starts (`kbf boot-check`).

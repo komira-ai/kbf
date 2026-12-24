@@ -19,6 +19,7 @@ use kbf_pack_index::{BlobDigest, PackIndex};
 use kbf_server::frontend::{self, EVICT_EVERY, EvictMetrics, FrontendFlags, PackEvictor};
 use kbf_state::ManualClock;
 use kbf_types::Digest;
+use tokio::sync::Notify;
 
 /// The flags of a frontend, parsed from `extra` after the flags every frontend needs.
 fn parsed(extra: &[&str]) -> Result<FrontendFlags, clap::Error> {
@@ -84,12 +85,17 @@ fn a_size_without_a_pack_store_is_refused() {
 }
 
 /// A memory store that answers a create-only write 507 InsufficientStorage while it is armed,
-/// as a SeaweedFS volume server with no room does, refuses every delete while told to, and
-/// otherwise is a memory store.
+/// as a SeaweedFS volume server with no room does, refuses every delete while told to, holds
+/// the next delete once told to (saying so on `delete_held`, and going on once
+/// `delete_released` is notified; the deletes after it are not held), and otherwise is a
+/// memory store.
 struct Roomy {
     inner: MemoryStore,
     full: AtomicBool,
     refuses_deletes: AtomicBool,
+    holds_next_delete: AtomicBool,
+    delete_held: Notify,
+    delete_released: Notify,
 }
 
 impl ObjectStore for Roomy {
@@ -122,6 +128,10 @@ impl ObjectStore for Roomy {
     }
 
     async fn delete(&self, key: &ObjectKey) -> Result<(), ObjectStoreError> {
+        if self.holds_next_delete.swap(false, Ordering::SeqCst) {
+            self.delete_held.notify_one();
+            self.delete_released.notified().await;
+        }
         if self.refuses_deletes.load(Ordering::SeqCst) {
             return Err(ObjectStoreError::Service {
                 status: 403,
@@ -160,6 +170,9 @@ impl Rig {
             }),
             full: AtomicBool::new(false),
             refuses_deletes: AtomicBool::new(false),
+            holds_next_delete: AtomicBool::new(false),
+            delete_held: Notify::new(),
+            delete_released: Notify::new(),
         });
         let clock = Arc::new(ManualClock::default());
         let index = Arc::new(MemoryPackIndex::new(Arc::clone(&clock) as _));
@@ -463,6 +476,47 @@ async fn a_write_refused_for_want_of_room_wakes_a_round() {
     assert!(rig.forgotten(&cold));
 }
 
+/// Asserts that a refusal for want of room that comes while a round runs is not lost: the first
+/// round is held in the delete of the cold pack (the next delete alone is held, so the delete
+/// of the refused write's own key goes on), a write is refused meanwhile (no round is waiting
+/// for the refusal then), and once the delete goes on and the first round ends a second
+/// round follows at once, before the paused runtime clock has reached the interval of the
+/// rounds, so no timer started it.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_during_a_round_wakes_the_next_round() {
+    let rig = Rig::new();
+    rig.put(1, 700).await;
+    rig.clock.advance(Duration::from_secs(3 * 3600));
+    rig.put(2, 300).await;
+    rig.store.holds_next_delete.store(true, Ordering::SeqCst);
+    let mut started = rig.start(rig.held());
+    rig.store.delete_held.notified().await;
+    let during = tokio::time::Instant::now();
+    rig.store.full.store(true, Ordering::SeqCst);
+    let bytes = Bytes::from_static(b"refused for want of room");
+    let digest = kbf_segments::sha256(&bytes);
+
+    let refused = rig.packs.put(vec![(digest, bytes)]).await;
+    assert!(refused.is_err());
+    assert_eq!(rig.packs.store_waits().refused_full(), 1);
+    assert_eq!(
+        *started.rounds.borrow(),
+        0,
+        "the first round ended while its delete was held"
+    );
+    rig.store.delete_released.notify_one();
+    started.rounds(2).await;
+
+    assert!(
+        tokio::time::Instant::now() < during + EVICT_EVERY,
+        "the round after a refusal made during a round waited for the timer"
+    );
+    assert_eq!(
+        value(&started.render(), "kbf_pack_evicted_objects_total"),
+        1
+    );
+}
+
 /// Asserts that a round that fails is counted and the evictor goes on: with every delete
 /// refused, the first round forgets the cold pack and fails on its delete, so it counts one
 /// failure, evicts nothing, and still advances the round counter; the next round, with deletes
@@ -487,7 +541,7 @@ async fn a_failed_round_is_counted_and_the_next_round_runs() {
     assert_eq!(
         rig.objects().await,
         packs,
-        "the cold pack's object is still there"
+        "the cold pack's object was deleted though the store refused the delete"
     );
     started.rounds(2).await;
     let out = started.render();

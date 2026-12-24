@@ -1,4 +1,4 @@
-//! The conformance suite for [`ActionStore`], A1 to A10, over the same [`PackBackend`] factory
+//! The conformance suite for [`ActionStore`], A1 to A11, over the same [`PackBackend`] factory
 //! the pack index's suite uses, so the in-memory index and the Postgres one run the same
 //! clauses. Every assertion message starts with its clause and says what a wrong store would
 //! do. No clause reads the wall clock: time is the [`ManualClock`] the index is opened with,
@@ -12,10 +12,11 @@ use crate::action::{ActionEntry, ActionPut, ActionStore, MAX_RESULT_BYTES};
 use crate::conformance::{
     KEY, OTHER, PackBackend, THIRD, at, created, digest, existing, info, locate, packed, same, yes,
 };
-use crate::{NewPack, PackIndex as _, PackIndexError, Recorded};
+use crate::evict::USE_QUANTUM;
+use crate::{MAX_BATCH, NewPack, PackIndex, PackIndexError, Recorded};
 use kbf_state::ManualClock;
 
-/// Runs A1 to A10 against `backend`.
+/// Runs A1 to A11 against `backend`.
 pub fn run_all<B: PackBackend>(backend: &B)
 where
     B::Index: ActionStore,
@@ -30,6 +31,7 @@ where
     a8_concurrent_puts_agree(backend);
     a9_a_second_handle_sees_the_row(backend);
     a10_a_delete_removes_the_row_alone(backend);
+    a11_a_put_that_records_a_pack_again_is_a_use(backend);
 }
 
 fn open<B: PackBackend>(backend: &B) -> (B::Index, Arc<ManualClock>) {
@@ -402,5 +404,67 @@ where
         "A10 the row put after a delete is not the new result at the new time",
         get(&index, 1, 5),
         entry(b"rerun", at(&clock)),
+    );
+}
+
+/// The last use the index lists of the pack `key`, as eviction reads it.
+fn used_of(index: &dyn PackIndex, key: &str) -> Option<i64> {
+    let cold = index.coldest(Duration::ZERO, true, MAX_BATCH);
+    let cold = cold.expect("coldest");
+    cold.into_iter()
+        .find(|c| c.key == key)
+        .and_then(|c| c.used_us)
+}
+
+/// A11: a put that records a pack recorded before is a use of the pack, as `record_pack`'s
+/// record of it again is: within the quantum of the last use it writes nothing, a microsecond
+/// more than a quantum after it the use is the time of the put, and a put that is refused (a
+/// conflict in another pack of the call) writes no use either.
+pub fn a11_a_put_that_records_a_pack_again_is_a_use<B: PackBackend>(backend: &B)
+where
+    B::Index: ActionStore,
+{
+    let (index, clock) = open(backend);
+    clock.advance(Duration::from_secs(3600));
+    let pack = packed(KEY, "fe1", &[(1, 10)]);
+    index.record_pack(&pack).expect("recorded");
+    let recorded = at(&clock);
+    clock.advance(Duration::from_secs(10));
+    let within = put(&index, 1, b"r", std::slice::from_ref(&pack));
+    same(
+        "A11 a put of a pack recorded before did not answer that it was recorded before",
+        within.packs,
+        vec![existing(1)],
+    );
+    same(
+        "A11 a put within the quantum of the pack's last use changed the use",
+        used_of(&index, KEY),
+        Some(recorded),
+    );
+    clock.advance(USE_QUANTUM - Duration::from_secs(10) + Duration::from_micros(1));
+    put(&index, 2, b"r", std::slice::from_ref(&pack));
+    let used = at(&clock);
+    same(
+        "A11 a put more than a quantum after the pack's last use did not write the use",
+        used_of(&index, KEY),
+        Some(used),
+    );
+    clock.advance(USE_QUANTUM * 2);
+    index
+        .record_pack(&packed(OTHER, "fe1", &[(2, 20)]))
+        .expect("recorded");
+    let clash = packed(OTHER, "fe2", &[(2, 20)]);
+    let refused = index.put_action(&digest(3, 5), b"r", &[pack, clash]);
+    same(
+        "A11 a pack recorded with other contents was not a conflict",
+        refused.err(),
+        Some(PackIndexError::Conflict {
+            key: OTHER.to_owned(),
+        }),
+    );
+    same(
+        "A11 a refused put wrote the use of a pack of the call",
+        used_of(&index, KEY),
+        Some(used),
     );
 }

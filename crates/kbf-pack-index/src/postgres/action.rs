@@ -3,7 +3,9 @@
 //!
 //! **One transaction per put.** The packs of the call are recorded as `record_pack` records
 //! them, in the order of their keys, and the action's row is written last, in the same
-//! transaction at read committed; the transaction either commits all of it or none. Two puts
+//! transaction at read committed; the transaction either commits all of it or none. A pack
+//! recorded before is a use of it, as a record of it again by `record_pack` is: its last use is
+//! written in the same transaction, unless it is within the quantum ([`super::evict`]). Two puts
 //! that name the same packs take their rows in the same order, and every put takes its action
 //! row after its pack rows, so they never wait on each other in a cycle.
 //!
@@ -21,9 +23,11 @@
 use postgres::error::SqlState;
 use postgres::types::ToSql;
 
+use super::evict::USED;
 use super::{PostgresPackIndex, Rows, big, failed};
 use crate::action::{ActionEntry, ActionPut, ActionStore, MAX_RESULT_BYTES, in_key_order};
-use crate::{BlobDigest, NewPack, PackIndexError, Recorded};
+use crate::evict::USE_QUANTUM;
+use crate::{BlobDigest, NewPack, PackIndexError, Recorded, micros};
 
 /// `$1` hash, `$2` size: the row's result and the time it was written.
 const GET_ACTION: &str =
@@ -63,8 +67,14 @@ impl PostgresPackIndex {
         uses: bool,
     ) -> Result<ActionPut, PackIndexError> {
         let mut recorded: Vec<Option<Recorded>> = vec![None; total];
+        let quantum = micros(USE_QUANTUM);
         for (place, pack, rows) in packs {
-            recorded[*place] = Some(Self::record_in(client, pack, rows, now, uses)?);
+            let record = Self::record_in(client, pack, rows, now, uses)?;
+            if uses && !record.created {
+                let args: [&(dyn ToSql + Sync); 3] = [&pack.key, &now, &quantum];
+                client.execute(USED, &args).map_err(failed)?;
+            }
+            recorded[*place] = Some(record);
         }
         let (hash, size) = (action.hash.to_vec(), big(action.size));
         let args: [&(dyn ToSql + Sync); 4] = [&hash, &size, &result, &now];

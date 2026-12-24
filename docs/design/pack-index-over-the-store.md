@@ -591,8 +591,10 @@ metadata-in-postgres.md 2.3's sketch of a collector is superseded by this sectio
 **Built since: eviction by last use.** The `verified_us` clock of this design is not built. Eviction from a store with a
 limit is (`crates/kbf-front/src/proxy/packed/evict.rs`; the runbook is kbf-modes.md, "Evicting from the pack store").
 It keeps both rules above with a clock of its own: each pack has a last use (`pack.used_us`, migration 6), written by its
-record, a record of it again, and every lookup and FindMissingBlobs answer that finds one of its blobs, at most once a
-minute. It never evicts a pack used within `cas_ttl_secs` + 45 min + that minute, since every present answer writes the
+record, a record of it again (by `record_pack` or by an action result put with it), and every lookup and FindMissingBlobs
+answer that finds one of its blobs, at most once a minute. A pack with no recorded use (an earlier release's, or a tree
+list the collector holds) goes before every pack that has one, the oldest written first (`pack_unused`, migration 7). It
+never evicts a pack used within `cas_ttl_secs` + 45 min + that minute, since every present answer writes the
 use it is made from. It forgets the rows before it deletes the object, noting the key in `pack_evicting` until the delete
 is done, so a pack it evicts is missing to every client from the forget on. 6.1 still applies to a daemon that holds an
 evicted output by digest past its trust.

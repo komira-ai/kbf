@@ -969,14 +969,18 @@ through it looks unused.
 **The rule.** Once a minute, and at once when the store refuses a write for want of room (a
 507, or `XMinioStorageFull`), the leader measures. At 90% of the size or more it evicts the
 least recently used objects until what is held is 80% of the size or less. An object's last use
-is its record, a record of it again, and every lookup or FindMissingBlobs that finds one of its
-blobs, written at most once a minute. No object used within the last 51 minutes is evicted:
+is its record, a record of it again (an upload of it, or an action result put with it), and
+every lookup or FindMissingBlobs that finds one of its blobs, written at most once a minute.
+No object used within the last 51 minutes is evicted:
 Buck2's trust of a "present" answer (`cas_ttl_secs`, 300 s), the 45 minutes it adds before it
 asks again, and the minute within which a use is not written, so no blob a client still takes
 as held is evicted under it. When nothing
-else is that cold, the round stops short and `kbf_pack_evict_short_bytes` says by how much.
+else is that cold, the round stops short and `kbf_pack_evict_short_bytes` says by how much; a
+round also stops short when every object of a page it listed was used, or evicted elsewhere,
+after it was listed, and the next round goes on from what is left.
 Objects an earlier release recorded, and the lists the collector holds, have no recorded use:
-they go first, oldest written first, and only once the leader has run for 51 minutes.
+they go first, oldest written first (a list the collector holds by the time the store says it
+was written, however late it was recorded), and only once the leader has run for 51 minutes.
 
 **Rows first.** Each object is forgotten in the pack index first, in one transaction that also
 notes its key in `pack_evicting`; only then is the object deleted, and the note removed. From
@@ -999,7 +1003,28 @@ for example `0.1`, compacts every volume whose garbage is above that ratio.
 `kbf_pack_evicted_objects_total` and `kbf_pack_evicted_bytes_total`,
 `kbf_pack_evict_short_bytes`, `kbf_pack_evict_failures_total`, on every frontend
 `kbf_pack_store_full_total` ([api.md](../api.md)), and the collector's
-`kbf_tree_list_sweep_held_lists_total` and `kbf_tree_list_sweep_grown_lists_total`. The tables are the installer's migration 6.
+`kbf_tree_list_sweep_held_lists_total` and `kbf_tree_list_sweep_grown_lists_total`.
+
+**The migrations.** The installer's migration 6 adds `pack.used_us`, its index `pack_use` and
+the table `pack_evicting`; migration 7 adds the index `pack_unused` (the packs of no use, by
+when they were written). The runner runs each migration in one transaction, where Postgres
+cannot build an index `CONCURRENTLY`, so each index is built in its migration's transaction,
+and the table `pack` waits for it:
+
+- Migration 6 holds `pack` whole until its index is built: its `ALTER TABLE` takes a lock that
+  stops reads as well as writes until the migration commits. Every record of a pack, lookup
+  and FindMissingBlobs waits for it.
+- Migration 7 holds writes to `pack` while its index is built; reads go on. A record waits,
+  and so do the lookups and FindMissingBlobs of a release that writes uses (migration 6's and
+  later), which write `pack.used_us`.
+
+How long: on a synthetic `pack` of 9 million rows (1.1 GB, every row of no use, as on a database
+an earlier release filled), on a 28-core host with the table in memory, `CREATE INDEX pack_use`
+took 2.3 s and `CREATE INDEX pack_unused` 1.7 s, about 0.25 s and 0.2 s per million rows
+(measured with psql's `\timing`). On a host that must read the table from disk the build is
+bound by reading it, and is longer; that much is inferred, not measured. Count the rows first,
+read-only (`SELECT count(*) FROM pack`), and run the update when a pause of that length in
+uploads and lookups is acceptable.
 
 ### The one-port proxy
 

@@ -42,21 +42,22 @@ pub(super) fn held(state: &State) -> Held {
     }
 }
 
-/// When the pack of `row` was last used, or else recorded: the time eviction judges it by.
+/// When the pack of `row` was last used, or else written (`created_us`: its record, or the time
+/// the store says a held tree list was written): the time eviction judges it by.
 fn last(row: &PackRow) -> i64 {
     row.used_us.unwrap_or(row.info.created_us)
 }
 
 /// [`crate::PackIndex::coldest`] on the index's state: the packs last used (or, of no use,
-/// recorded) at or before `cutoff`, those of no use only when `never_used`; those of no use
-/// first, then by last use, then in record order.
+/// written) at or before `cutoff`, those of no use only when `never_used`; those of no use
+/// first, oldest written first, then by last use; each in record order at one time.
 pub(super) fn coldest(state: &State, (cutoff, never_used): (i64, bool), limit: usize) -> Vec<Cold> {
     let mut cold: Vec<&PackRow> = state
         .packs
         .values()
         .filter(|row| last(row) <= cutoff && (never_used || row.used_us.is_some()))
         .collect();
-    cold.sort_by_key(|row| (row.used_us, row.id));
+    cold.sort_by_key(|row| (row.used_us.is_some(), last(row), row.id));
     cold.into_iter()
         .take(limit)
         .map(|row| Cold {

@@ -224,7 +224,7 @@ fn a_pack_an_older_release_wrote_is_ranked_and_evicted_by_when_it_was_recorded()
             cold_entry("cas/f/old/1/1", 500, None),
             cold_entry("cas/f/new/1/1", 26, Some(used_at)),
         ]),
-        "a row with no use must come first, before a pack used earlier, and only the ones old enough"
+        "a row with no use did not come first, before a pack used earlier, or a row not old enough was listed"
     );
     assert_eq!(
         index.coldest(MINUTES_10, false, 10),
@@ -377,7 +377,7 @@ fn the_migration_makes_the_column_the_index_and_the_table_the_rules_name() {
         (version.get::<_, String>(0), version.get::<_, String>(1)),
         ("pack_use".to_owned(), "expand".to_owned())
     );
-    assert_eq!(pack_schema::latest(), 6);
+    assert_eq!(pack_schema::latest(), pack_schema::PACK_UNUSED_VERSION);
     let columns = |client: &mut Client, table: &str| -> Vec<(String, String, String)> {
         let sql = "SELECT column_name::text, data_type::text, is_nullable::text \
                    FROM information_schema.columns \

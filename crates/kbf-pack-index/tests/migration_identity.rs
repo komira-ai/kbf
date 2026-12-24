@@ -6,8 +6,9 @@
 
 use kbf_pack_index::schema::{
     self, ACTION_CACHE_NAME, ACTION_CACHE_SQL, ACTION_CACHE_VERSION, DIRECTORY_NAME, DIRECTORY_SQL,
-    DIRECTORY_VERSION, L2_CELLS_NAME, L2_CELLS_SQL, L2_CELLS_VERSION, NAME, PACK_USE_NAME,
-    PACK_USE_SQL, PACK_USE_VERSION, SQL, VERSION,
+    DIRECTORY_VERSION, L2_CELLS_NAME, L2_CELLS_SQL, L2_CELLS_VERSION, NAME, PACK_UNUSED_NAME,
+    PACK_UNUSED_SQL, PACK_UNUSED_VERSION, PACK_USE_NAME, PACK_USE_SQL, PACK_USE_VERSION, SQL,
+    VERSION,
 };
 use kbf_state::postgres::schema::{self as state_schema, Kind};
 use sha2::{Digest, Sha256};
@@ -121,8 +122,31 @@ fn the_last_uses_migration_is_pinned() {
     assert_eq!(migration.kind(), Kind::Expand);
 }
 
+/// The SHA-256 of `migrations/0007_pack_unused.sql`, written out so a changed byte fails here.
+const PACK_UNUSED_SHA256: &str = "0bda1d2e875ec2d8e30e54dcad0649b59c910166342a8c557e99209a11e19f72";
+
+/// Asserts that the migration of the order of the packs of no use is number 7, named
+/// `pack_unused`, an expand step, and that its file is the one this test pins, which a deployed
+/// database may have run. Catches: an edit to the file (even whitespace), a renumbering and a
+/// rename.
+#[test]
+fn the_unused_order_migration_is_pinned() {
+    let hex: String = Sha256::digest(PACK_UNUSED_SQL.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(hex, PACK_UNUSED_SHA256, "the migration file changed");
+    let migration = schema::pack_unused_migration();
+    assert_eq!(migration.version(), 7);
+    assert_eq!(PACK_UNUSED_VERSION, 7);
+    assert_eq!(migration.name(), "pack_unused");
+    assert_eq!(PACK_UNUSED_NAME, "pack_unused");
+    assert_eq!(migration.kind(), Kind::Expand);
+}
+
 /// Asserts that the set a release embeds is the state store's first migration followed by the
-/// pack index's, the action cache's, the Directory rows', the L2 cells' and the last uses', numbered 1 to 6, though the state store's own set
+/// pack index's, the action cache's, the Directory rows', the L2 cells', the last uses' and the
+/// order of the packs of no use, numbered 1 to 7, though the state store's own set
 /// goes on past the first (its migration 2, `writer_generation`, would take the number a
 /// database recorded for `pack_index`). Catches: the state store's whole set taken, which
 /// would renumber or rename what a deployed database has; a caller that took its set from the
@@ -145,10 +169,11 @@ fn the_release_set_is_the_state_stores_first_then_the_pack_index_the_action_cach
             (3, "action_cache"),
             (4, "directory"),
             (5, "l2_cells"),
-            (6, "pack_use")
+            (6, "pack_use"),
+            (7, "pack_unused")
         ]
     );
     assert_eq!(&set[..1], &own[..1]);
-    assert_eq!(schema::latest(), 6);
+    assert_eq!(schema::latest(), 7);
     assert_eq!(state_schema::latest_of(&set), schema::latest());
 }

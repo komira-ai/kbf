@@ -1,0 +1,11 @@
+-- kbf-migration: expand
+-- The order eviction takes the packs with no recorded use in: oldest written first. A pack row
+-- with no use is one an earlier release recorded (written when it was recorded) or a tree list
+-- the collector holds (recorded with the time the store says it was written, which may be long
+-- before the record), so `created_us`, not the record order, says which is older. The index is
+-- new and partial: it holds only the rows with no use, which shrink as packs are used. Names
+-- are unqualified; the runner sets the search path to the store's schema.
+--
+-- Building it reads the whole of `pack` and holds writes to `pack` until it is built, as
+-- migration 6's index did; docs/deploy/kbf-modes.md says how long.
+CREATE INDEX pack_unused ON pack (created_us, pack_id) WHERE used_us IS NULL;
