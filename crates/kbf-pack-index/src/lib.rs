@@ -45,9 +45,18 @@
 //!   row that points into it and the pack's own row go, in one transaction, so its blobs are
 //!   missing until a pack that holds them is recorded, and the same key recorded again is a new
 //!   pack. A pack recorded less than the age the caller names before is kept whole.
+//! - **A pack can be evicted.** Each pack has a last use: its record, a record of it again, and
+//!   every [`PackIndex::locate`] and [`PackIndex::find_missing`] that finds one of its blobs,
+//!   written at most once an [`evict::USE_QUANTUM`]. [`PackIndex::coldest`] lists packs by it,
+//!   those with none (an earlier release's) first, and [`PackIndex::evict_pack`] forgets one
+//!   not used within the age the caller names, as a forget does, and in the same transaction
+//!   notes its key as being evicted ([`PackIndex::evicting`]) until the caller has deleted the
+//!   object ([`PackIndex::evicted`]). A key being evicted is not recorded again, and its bytes
+//!   are still counted by [`PackIndex::held`]: the object is still in the store.
 //! - **Reads are queries.** [`PackIndex::locate`], [`PackIndex::find_missing`],
-//!   [`PackIndex::dead_packs`] and [`PackIndex::unreferenced_keys`] write nothing, and
-//!   [`PackIndex::touch`] writes `last_touch_us` and nothing else. Blob rows are inserted by
+//!   [`PackIndex::dead_packs`] and [`PackIndex::unreferenced_keys`] write nothing but the last
+//!   use of a pack they find a blob in (locate and find_missing), and [`PackIndex::touch`]
+//!   writes `last_touch_us` and nothing else. Blob rows are inserted by
 //!   a record and removed only by [`PackIndex::drop_location`] and [`PackIndex::forget_pack`].
 
 use std::time::Duration;
@@ -56,6 +65,7 @@ use kbf_state::StoreError;
 
 use crate::cells::{LivePack, ObjectCells, Unlisted};
 use crate::directory::NewDirectory;
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TreesHeld};
 #[cfg(any(test, feature = "test-support", feature = "postgres"))]
 use kbf_state::StoreTime;
 
@@ -70,6 +80,9 @@ pub mod conformance;
 pub mod directory;
 #[cfg(any(test, feature = "test-support"))]
 pub mod directory_conformance;
+pub mod evict;
+#[cfg(any(test, feature = "test-support"))]
+pub mod evict_conformance;
 #[cfg(any(test, feature = "test-support"))]
 pub mod memory;
 #[cfg(feature = "postgres")]
@@ -195,6 +208,16 @@ pub enum PackIndexError {
         /// The most a call takes.
         max: usize,
     },
+    /// The key's object is being evicted: its rows are forgotten and its object is not deleted
+    /// yet ([`PackIndex::evicting`]). Nothing was changed. Once the eviction has deleted the
+    /// object, the key can be recorded again, so a repeat may pass.
+    #[error(
+        "pack index: the object under {key:?} is being evicted; it can be recorded again once it is deleted"
+    )]
+    Evicting {
+        /// The object's key.
+        key: String,
+    },
     /// The state schema has no pack tables: the installer has not applied the migration.
     #[error("pack index: the state schema has no pack tables: run `kbf-installer setup`")]
     NotMigrated,
@@ -215,7 +238,7 @@ impl PackIndexError {
             | Self::TooMany { .. }
             | Self::Unsupported
             | Self::Refused(_) => true,
-            Self::NotMigrated | Self::Store(_) => false,
+            Self::Evicting { .. } | Self::NotMigrated | Self::Store(_) => false,
         }
     }
 }
@@ -452,6 +475,98 @@ pub trait PackIndex: Send + Sync {
         limit: usize,
     ) -> Result<Vec<LivePack>, PackIndexError> {
         let _ = (after, limit);
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// How many objects the index holds and their bytes: every recorded pack (tree lists
+    /// among them) and every object being evicted, whose object is still in the store. Writes
+    /// nothing.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`]: an index that keeps no last uses
+    /// evicts nothing.
+    ///
+    /// # Errors
+    /// [`PackIndexError::Unsupported`] from an index that does not evict;
+    /// [`PackIndexError::Store`] when the store fails.
+    fn held(&self) -> Result<Held, PackIndexError> {
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// At most `limit` (at most [`MAX_BATCH`]) packs not used within `unused_for` (a pack whose
+    /// last use is exactly that long ago is listed), the least recently used first. A pack
+    /// with no recorded use (one an earlier release recorded) is listed only when `never_used`
+    /// is true, before every other, judged by when it was recorded. Writes nothing.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
+    ///
+    /// # Errors
+    /// [`PackIndexError::TooMany`] when `limit` is over [`MAX_BATCH`]; otherwise as
+    /// [`PackIndex::held`].
+    fn coldest(
+        &self,
+        unused_for: Duration,
+        never_used: bool,
+        limit: usize,
+    ) -> Result<Vec<Cold>, PackIndexError> {
+        let _ = (unused_for, never_used, limit);
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// Forgets the pack under `key` if it was not used within `unused_for` (by when it was
+    /// recorded, when it has no recorded use), in one transaction: every blob row that points
+    /// into it, its row and its recorded cells go, and its key is noted as being evicted
+    /// ([`PackIndex::evicting`]) until [`PackIndex::evicted`]. Its blobs are missing from then
+    /// on, and the key is not recorded again until then. A pack used within `unused_for` is
+    /// kept whole.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
+    ///
+    /// # Errors
+    /// As [`PackIndex::held`].
+    fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
+        let _ = (key, unused_for);
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// At most `limit` (at most [`MAX_BATCH`]) objects being evicted, the earliest forgotten
+    /// first: their rows are gone and their objects may still be in the store. Writes nothing.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
+    ///
+    /// # Errors
+    /// As [`PackIndex::coldest`].
+    fn evicting(&self, limit: usize) -> Result<Vec<Evicting>, PackIndexError> {
+        let _ = limit;
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// Notes that the object under `key` is deleted: it is no longer being evicted, and the
+    /// key can be recorded again. Answers whether it was being evicted.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
+    ///
+    /// # Errors
+    /// As [`PackIndex::held`].
+    fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
+        let _ = key;
+        Err(PackIndexError::Unsupported)
+    }
+
+    /// Holds the tree lists `trees` (at most [`MAX_BATCH`]) the store holds: a key no object
+    /// is recorded under is recorded as a tree list ([`evict::TREE_WRITER`], no blobs) of the
+    /// size given, written at the time given, with no use, so eviction takes it before every
+    /// object that has one once it may take objects of none; a tree list recorded already
+    /// whose recorded size is smaller than the size given takes that size. A key recorded as a
+    /// pack of blobs, and a key being evicted, is left as it is; of a key given twice the first
+    /// is taken.
+    ///
+    /// The default answers [`PackIndexError::Unsupported`], as [`PackIndex::held`] does.
+    ///
+    /// # Errors
+    /// [`PackIndexError::TooMany`] when `trees` is longer than [`MAX_BATCH`]; otherwise as
+    /// [`PackIndex::held`].
+    fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
+        let _ = trees;
         Err(PackIndexError::Unsupported)
     }
 }

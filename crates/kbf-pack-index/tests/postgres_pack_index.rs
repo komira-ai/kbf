@@ -381,6 +381,7 @@ fn the_tables_have_the_columns_keys_and_fillfactor_of_the_index() {
         ("created_us", "bigint"),
         ("blob_count", "integer"),
         ("live_blobs", "integer"),
+        ("used_us", "bigint"),
     ];
     assert_eq!(columns(&mut client, "pack"), owned(&pack));
     let blob = [

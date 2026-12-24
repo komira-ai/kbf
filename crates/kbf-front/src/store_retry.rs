@@ -12,7 +12,9 @@
 //!   a request or a body the store client cut for making no progress), a 503 (`SlowDown`
 //!   among them), a 500, 502 or 504, and a 400 `RequestTimeout` (the store had no byte of a
 //!   body for its idle timeout). Every other answer (a 403, a 404, a body that failed its digest
-//!   check, an object of another length) is the call's answer at once.
+//!   check, an object of another length) is the call's answer at once, and so is a store's
+//!   refusal for want of room ([`is_full`]: a 507, or `XMinioStorageFull` under any status),
+//!   which waiting does not end.
 //! - **The waits.** The first is [`RetryPolicy::first`]; each one after is
 //!   [`RetryPolicy::growth`] times the one before, up to [`RetryPolicy::longest`]. Each is
 //!   jittered: a wait of a nominal `w` lasts between `w` less [`RetryPolicy::jitter_percent`] of
@@ -137,6 +139,9 @@ impl Cause {
     #[must_use]
     pub fn of(error: &ObjectStoreError) -> Option<Self> {
         match error {
+            // A store with no room left is not retried: it stays full until something is
+            // deleted, which is what the refusal wakes ([`is_full`]).
+            _ if is_full(error) => None,
             ObjectStoreError::Transport(_) => Some(Self::Connection),
             ObjectStoreError::Service {
                 status: 503, code, ..
@@ -163,6 +168,20 @@ impl Cause {
             Self::ServerError => "server_error",
             Self::RequestTimeout => "request_timeout",
         }
+    }
+}
+
+/// Whether `error` is the store refusing a write for want of room: a 507 (Insufficient Storage),
+/// or the code a MinIO-compatible store answers when its disks are full, `XMinioStorageFull`,
+/// under whatever status it sends. Such an answer is not retried ([`Cause::of`]): the
+/// packs' wrapper of the store counts it and wakes the pack store's evictor
+/// ([`crate::store_wait::StoreWaits::full`]).
+#[must_use]
+pub fn is_full(error: &ObjectStoreError) -> bool {
+    match error {
+        ObjectStoreError::Service { status: 507, .. } => true,
+        ObjectStoreError::Service { code, .. } => code == "XMinioStorageFull",
+        _ => false,
     }
 }
 

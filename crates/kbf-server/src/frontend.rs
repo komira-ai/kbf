@@ -90,6 +90,10 @@
 //! (`list_sweep`): the leader then counts, and with `--executor-list-sweep-apply` deletes, the
 //! tree lists older than a day no open operation names (`kbf_tree_list_sweep_*`).
 //!
+//! **The pack store's evictor** is off unless `--pack-store-size-bytes` is given (`pack_evict`):
+//! the leader evicts the least recently used objects the pack index records from 90% of that
+//! size down to 80% (`kbf_pack_store_*_bytes`, `kbf_pack_evict*` on `GET /metrics`).
+//!
 //! **Readiness** (`GET /readyz`, `grpc.health.v1`) of a frontend with a `--storage` node fails when the storage node does not
 //! answer an action-cache lookup within `--readyz-store-timeout-ms`, when the state store (if
 //! configured) does not answer a read, and when the storage map is not loaded (always
@@ -163,6 +167,7 @@ pub use self::janitor::{Janitor, JanitorFlagError, JanitorFlags, JanitorMetrics}
 pub use self::job_read::{JobReadError, JobReadFlags, JobTls};
 pub use self::list_sweep::ListSweepFlags;
 use self::list_sweep::{ListSweep, ListSweepMetrics};
+pub use self::pack_evict::{EVICT_EVERY, EvictMetrics, PackEvictor};
 pub use self::pack_flags::{PackFlagError, PackFlags, WarmFlags};
 pub use self::task_flags::{PutDirFlags, TaskFlagError};
 use crate::closes::{CloseMetrics, ClosesLayer};
@@ -322,6 +327,9 @@ pub struct FrontendFlags {
     /// `--executor-list-sweep-key-file` and its companions: the collector of the tree lists no
     /// open operation names. `None` without the key file, where nothing is collected.
     pub list_sweep: Option<ListSweepFlags>,
+    /// `--pack-store-size-bytes`: the pack store's size, from 90% of which the leader evicts.
+    /// `None` without the flag, where nothing is evicted.
+    pub pack_store_size: Option<u64>,
 }
 
 /// The long names of the flags of [`Args`] that `kbf frontend` hides and refuses by name
@@ -374,6 +382,8 @@ pub fn parse(m: &ArgMatches) -> Result<FrontendFlags, clap::Error> {
     janitor::check(janitor.as_ref(), packs.as_ref()).map_err(refuse)?;
     let list_sweep = list_sweep::from_matches(m);
     list_sweep::check(list_sweep.as_ref(), packs.as_ref()).map_err(refuse)?;
+    let pack_store_size = pack_evict::from_matches(m);
+    pack_evict::check(pack_store_size, packs.as_ref()).map_err(refuse)?;
     if let Some(js) = executor.js.as_mut() {
         let beside = executor_bind::Beside {
             put_dir: put_dir.as_ref(),
@@ -398,6 +408,7 @@ pub fn parse(m: &ArgMatches) -> Result<FrontendFlags, clap::Error> {
         put_dir,
         janitor,
         list_sweep,
+        pack_store_size,
     })
 }
 
@@ -951,9 +962,11 @@ impl<'a> Prepared<'a> {
             flags.packs.as_ref(),
             pack_index.as_ref(),
             state_store.as_ref(),
-            &readiness,
+            (&readiness, flags.pack_store_size.is_some()),
         )?;
         let list_sweep_metrics = list_sweep.as_ref().map(ListSweep::metrics);
+        let evictor = pack_evict::open(flags.pack_store_size, packs.as_ref(), &readiness);
+        let evict_metrics = evictor.as_ref().map(PackEvictor::metrics);
         let list_sweeps = list_sweep_metrics
             .as_ref()
             .map(|metrics| metrics.finished());
@@ -1153,6 +1166,7 @@ impl<'a> Prepared<'a> {
                 executor: executor.as_ref().map(|built| Arc::clone(&built.metrics)),
                 janitor: janitor_metrics,
                 list_sweep: list_sweep_metrics,
+                evict: evict_metrics,
             },
         ));
         // The storage health, if there are members.
@@ -1235,6 +1249,7 @@ impl<'a> Prepared<'a> {
         background.extend(job_task);
         background.extend(janitor.map(|janitor| janitor.run().boxed()));
         background.extend(list_sweep.map(|sweep| sweep.run().boxed()));
+        background.extend(evictor.map(|evictor| evictor.run().boxed()));
 
         let shutdown = shutdown()?;
         let stopper = Arc::clone(&drain);
@@ -1417,6 +1432,8 @@ struct Counters {
     janitor: Option<Arc<JanitorMetrics>>,
     /// The collector of tree lists.
     list_sweep: Option<Arc<ListSweepMetrics>>,
+    /// The evictor of the pack store.
+    evict: Option<Arc<EvictMetrics>>,
 }
 
 /// `GET /metrics`: what the service counts, in the Prometheus text format, history's
@@ -1437,6 +1454,7 @@ fn metrics_route(
         executor,
         janitor,
         list_sweep,
+        evict,
     } = counters;
     let tls = Arc::new(tls);
     let render = move || {
@@ -1445,7 +1463,7 @@ fn metrics_route(
         let executor = executor.clone();
         let job_read = job_read.clone();
         let (janitor, closes) = (janitor.clone(), Arc::clone(&closes));
-        let list_sweep = list_sweep.clone();
+        let (list_sweep, evict) = (list_sweep.clone(), evict.clone());
         async move {
             let mut text = backend.render_metrics();
             closes.render(&mut text);
@@ -1462,6 +1480,9 @@ fn metrics_route(
             }
             if let Some(list_sweep) = list_sweep {
                 list_sweep.render(&mut text);
+            }
+            if let Some(evict) = evict {
+                evict.render(&mut text);
             }
             crate::metrics::scrape_health(&mut text, members.as_ref()).await;
             kbf_tls::render_metrics(tls.iter(), &mut text);
@@ -1547,6 +1568,7 @@ mod handoff;
 mod janitor;
 mod job_read;
 mod list_sweep;
+mod pack_evict;
 mod pack_flags;
 pub mod removed;
 mod start_wait;

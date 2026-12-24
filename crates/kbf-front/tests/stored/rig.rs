@@ -12,6 +12,7 @@ use kbf_objstore::ObjectStore;
 use kbf_pack::{PackKeys, WriterKind};
 use kbf_pack_index::action::{ActionEntry, ActionPut, ActionStore};
 use kbf_pack_index::directory::NewDirectory;
+use kbf_pack_index::evict::{Cold, Evicted, Evicting, Held};
 use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_pack_index::{
     BlobDigest, Forgot, Location, NewPack, PackIndex, PackIndexError, PackInfo, Recorded,
@@ -41,6 +42,7 @@ pub struct Index {
     fail_directories: AtomicU32,
     fail_record_directories: AtomicU32,
     fail_forget: AtomicU32,
+    used_before_evict: AtomicU32,
     keeps_no_directories: AtomicBool,
     /// Whether a record of Directory rows waits (inside the index call) until released.
     holds_records: Mutex<bool>,
@@ -61,6 +63,7 @@ impl Index {
             fail_directories: AtomicU32::new(0),
             fail_record_directories: AtomicU32::new(0),
             fail_forget: AtomicU32::new(0),
+            used_before_evict: AtomicU32::new(0),
             keeps_no_directories: AtomicBool::new(false),
             holds_records: Mutex::new(false),
             released: Condvar::new(),
@@ -110,6 +113,12 @@ impl Index {
     /// The next `n` forgets of a pack fail.
     pub fn fail_forget(&self, n: u32) {
         self.fail_forget.store(n, SeqCst);
+    }
+
+    /// The next `n` evictions of a pack find it used since it was listed, as a client's use
+    /// between the listing and the eviction does: `Evicted::Used`, and the pack is kept.
+    pub fn use_before_evict(&self, n: u32) {
+        self.used_before_evict.store(n, SeqCst);
     }
 
     /// The next `n` records fail.
@@ -223,6 +232,34 @@ impl PackIndex for Index {
             return Err(PackIndexError::NotMigrated);
         }
         self.inner.record_directories(directories)
+    }
+
+    fn held(&self) -> Result<Held, PackIndexError> {
+        self.inner.held()
+    }
+
+    fn coldest(
+        &self,
+        unused_for: Duration,
+        never_used: bool,
+        limit: usize,
+    ) -> Result<Vec<Cold>, PackIndexError> {
+        self.inner.coldest(unused_for, never_used, limit)
+    }
+
+    fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
+        if fires(&self.used_before_evict) {
+            return Ok(Evicted::Used);
+        }
+        self.inner.evict_pack(key, unused_for)
+    }
+
+    fn evicting(&self, limit: usize) -> Result<Vec<Evicting>, PackIndexError> {
+        self.inner.evicting(limit)
+    }
+
+    fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
+        self.inner.evicted(key)
     }
 }
 

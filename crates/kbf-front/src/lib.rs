@@ -151,14 +151,15 @@ pub use crate::lease::{LEASE_KIND_KEY, LEASE_KINDS, Lease, LeaseError, VmLease};
 pub use crate::meta_log::{Leadership, MemoryMetaLog, MetaLog, MetaLogError};
 pub use crate::operations::OperationsService;
 pub use crate::proxy::{
-    Claim, Claimed, Clock, CommitError, DEFAULT_INFLIGHT_BYTES, DEFAULT_UPLOAD_IDLE_TIMEOUT,
-    Direction, Held, Ingested, IssuedKeySet, IssuedPackKey, IssuedPutDir, LargeRead,
+    CLIENT_TRUST, Claim, Claimed, Clock, CommitError, DEFAULT_INFLIGHT_BYTES,
+    DEFAULT_UPLOAD_IDLE_TIMEOUT, Direction, EVICT_FROM_PERCENT, EVICT_SPARE, EVICT_TO_PERCENT,
+    EvictError, EvictPlan, Held, Ingested, IssuedKeySet, IssuedPackKey, IssuedPutDir, LargeRead,
     LargeWriteThrough, MAX_COMMIT_BLOBS, MAX_PACKED_BLOB_BYTES, MAX_UNTRUSTED_BLOB_BYTES,
     MAX_UNTRUSTED_LARGE_BYTES, MAX_UNTRUSTED_MANIFEST_BYTES, MAX_UNTRUSTED_PACK_BYTES,
     MAX_UNTRUSTED_READ_BYTES, MAX_UPLOAD_IDLE_TIMEOUT, MIN_SECRET_BYTES, Meter, Method, MintError,
-    Owner, Owners, PackKeyMint, PackMetrics, PackSettings, PackStore, Packs, Pieces, Proxy,
-    RejectReason, StoreError, Stored, UntrustedLimits, VerifyingKeys, ingest, ingest_put_dir,
-    ingest_put_dir_with, ingest_set, large_key,
+    Owner, Owners, PackEvictRound, PackKeyMint, PackMetrics, PackSettings, PackStore, Packs,
+    Pieces, Proxy, RejectReason, StoreError, Stored, UntrustedLimits, VerifyingKeys, ingest,
+    ingest_put_dir, ingest_put_dir_with, ingest_set, large_key,
 };
 pub use crate::recorder::{
     ActionLabel, DEFAULT_INVOCATION_MEMORY, ExecuteCall, RECORDER_CHANNEL, Recorder, Recording,

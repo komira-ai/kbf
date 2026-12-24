@@ -20,6 +20,13 @@
 //! read from the rows and not from `live_blobs`, which is the count the record left less the
 //! rows `drop_location` removed.
 //!
+//! **Last uses.** A record writes the pack's last use (`used_us`, migration 6), and the
+//! statements of `locate` and `find_missing` write the use of the packs they find in the same
+//! statement, as [`evict`] says; that module has eviction's own statements. On a schema
+//! before migration 6, which [`PostgresPackIndex::open`] reads, the three calls run the
+//! statements of the release before, which write no use, and the eviction calls are
+//! [`PackIndexError::NotMigrated`].
+//!
 //! Without the flag nothing opens this index and no row of either table is read or written.
 
 use std::sync::Arc;
@@ -32,6 +39,7 @@ use kbf_state::postgres::{Conn, ExtensionPool, Loan, PostgresConfig, store_error
 
 use crate::cells::{LivePack, ObjectCells, Unlisted};
 use crate::directory::NewDirectory;
+use crate::evict::{Cold, Evicted, Evicting, Held, HeldTree, TreesHeld, USE_QUANTUM};
 use crate::{
     BlobDigest, Forgot, Location, NewPack, PackBlob, PackIndex, PackIndexError, PackInfo, Recorded,
     check_batch, count, micros, micros_of,
@@ -42,6 +50,7 @@ mod action;
 mod backend;
 mod cells;
 mod directory;
+mod evict;
 #[cfg(any(test, feature = "test-support"))]
 pub use backend::PostgresPackBackend;
 
@@ -52,8 +61,14 @@ const TABLES: &str = "SELECT to_regclass('pack') IS NOT NULL AND to_regclass('bl
 const NOW: &str = "SELECT floor(extract(epoch from clock_timestamp()) * 1000000)::bigint";
 
 /// `$1` key, `$2` writer, `$3` size, `$4` the time, `$5` blob count: the new pack's id, or
-/// no row when the key is recorded already.
+/// no row when the key is recorded already. The time is its first use too.
 const INSERT_PACK: &str = concat!(
+    "INSERT INTO pack (key, writer, size, created_us, blob_count, live_blobs, used_us) ",
+    "VALUES ($1, $2, $3, $4, $5, 0, $4) ON CONFLICT (key) DO NOTHING RETURNING pack_id"
+);
+
+/// [`INSERT_PACK`] on a schema before migration 6, which has no `used_us`.
+const INSERT_PACK_BEFORE_USES: &str = concat!(
     "INSERT INTO pack (key, writer, size, created_us, blob_count, live_blobs) ",
     "VALUES ($1, $2, $3, $4, $5, 0) ON CONFLICT (key) DO NOTHING RETURNING pack_id"
 );
@@ -88,24 +103,6 @@ const MATCHED: &str = concat!(
     "SELECT count(*) FROM UNNEST($1::bytea[], $2::bigint[], $3::bigint[]) ",
     "AS r(hash, size, off) JOIN blob b ON b.hash = r.hash AND b.size = r.size ",
     "WHERE b.pack_id = $4::bigint AND b.off = r.off"
-);
-
-/// `$1` hashes, `$2` sizes: for each digest that has a row, its place in the question, its
-/// pack's key, offset, length and touch time.
-const LOCATE: &str = concat!(
-    "SELECT r.ord, p.key, b.off, b.size, b.last_touch_us ",
-    "FROM UNNEST($1::bytea[], $2::bigint[]) ",
-    "WITH ORDINALITY AS r(hash, size, ord) ",
-    "JOIN blob b ON b.hash = r.hash AND b.size = r.size ",
-    "JOIN pack p ON p.pack_id = b.pack_id"
-);
-
-/// `$1` hashes, `$2` sizes: the place in the question of each digest without a row.
-const MISSING: &str = concat!(
-    "SELECT r.ord FROM UNNEST($1::bytea[], $2::bigint[]) ",
-    "WITH ORDINALITY AS r(hash, size, ord) ",
-    "WHERE NOT EXISTS (SELECT 1 FROM blob b WHERE b.hash = r.hash AND b.size = r.size) ",
-    "ORDER BY r.ord"
 );
 
 /// `$1` hashes, `$2` sizes, `$3` the time: sets the touch time of the blobs with a row. The
@@ -231,27 +228,35 @@ pub struct PostgresPackIndex {
     pool: ExtensionPool,
     config: PostgresConfig,
     clock: Option<Arc<dyn Clock>>,
+    /// Whether the schema has the last uses (migration 6), as [`PostgresPackIndex::open`]
+    /// found it.
+    uses: bool,
 }
 
 impl PostgresPackIndex {
     /// Connects, with connections of its own (at most `config`'s limit), and checks that the
     /// server flushes commits, that the state schema is one this build supports and that it
-    /// has the pack tables. It creates nothing: `kbf-installer` owns the schema.
+    /// has the pack tables. It creates nothing: `kbf-installer` owns the schema. It reads
+    /// whether the schema has the last uses (migration 6), as [`evict`] says.
     ///
     /// # Errors
     /// [`PackIndexError::Store`] when the server cannot be reached or refuses the schema;
     /// [`PackIndexError::NotMigrated`] when the schema has no pack tables.
     pub fn open(config: &PostgresConfig) -> Result<PostgresPackIndex, PackIndexError> {
         let pool = ExtensionPool::open(config)?;
-        let index = PostgresPackIndex {
+        let mut index = PostgresPackIndex {
             pool,
             config: config.clone(),
             clock: None,
+            uses: false,
         };
         let mut session = index.session()?;
         let row = session.conn().query_one(TABLES, &[]).map_err(failed)?;
         let found: bool = row.get(0);
+        let row = session.conn().query_one(evict::USES, &[]).map_err(failed)?;
+        let uses: bool = row.get(0);
         drop(session);
+        index.uses = uses;
         if found {
             Ok(index)
         } else {
@@ -296,14 +301,23 @@ impl PostgresPackIndex {
         pack: &NewPack,
         rows: &Rows,
         now: i64,
+        uses: bool,
     ) -> Result<Recorded, PackIndexError> {
         let size = big(pack.size);
         let blob_count = int(rows.hashes.len());
         let args: [&(dyn ToSql + Sync); 5] = [&pack.key, &pack.writer, &size, &now, &blob_count];
-        let made = client.query_opt(INSERT_PACK, &args).map_err(failed)?;
+        let insert = if uses {
+            INSERT_PACK
+        } else {
+            INSERT_PACK_BEFORE_USES
+        };
+        let made = client.query_opt(insert, &args).map_err(failed)?;
         let Some(made) = made else {
             return Self::recorded_before(client, pack, rows);
         };
+        if uses {
+            Self::refuse_evicting(client, &pack.key)?;
+        }
         let pack_id: i64 = made.get(0);
         let args: [&(dyn ToSql + Sync); 5] =
             [&rows.hashes, &rows.sizes, &rows.offsets, &pack_id, &now];
@@ -345,7 +359,10 @@ impl PostgresPackIndex {
             info.live_blobs,
         );
         let offered = (pack.writer.as_str(), pack.size, blob_count, matched);
-        if declared != offered {
+        // A tree list's recorded size may count its L2 sidecar too (`hold_trees`): the list
+        // offered again at its own size, or less, is the same list.
+        let tree = info.blob_count == 0 && blob_count == 0 && info.writer == pack.writer;
+        if declared != offered && !(tree && pack.size <= info.size) {
             return Err(PackIndexError::Conflict {
                 key: pack.key.clone(),
             });
@@ -365,7 +382,7 @@ impl PackIndex for PostgresPackIndex {
         let now = self.now(session.conn())?;
         let client = session.conn();
         client.batch_execute("BEGIN").map_err(failed)?;
-        let recorded = Self::record_in(client, pack, &rows, now);
+        let recorded = Self::record_in(client, pack, &rows, now, self.uses);
         let end = match &recorded {
             Ok(_) => "COMMIT",
             Err(_) => "ROLLBACK",
@@ -376,6 +393,12 @@ impl PackIndex for PostgresPackIndex {
         }
         let recorded = recorded?;
         ended.map_err(failed)?;
+        // The use is written on a connection of its own, after the record's: this one goes back
+        // first, so a pool of one connection does not wait on itself.
+        drop(session);
+        if self.uses && !recorded.created {
+            self.record_use(&pack.key)?;
+        }
         Ok(recorded)
     }
 
@@ -389,8 +412,16 @@ impl PackIndex for PostgresPackIndex {
     fn locate(&self, digests: &[BlobDigest]) -> Result<Vec<Option<Location>>, PackIndexError> {
         check_batch(digests.len())?;
         let (hashes, sizes) = unnest(digests);
+        let (now, quantum) = (self.injected_now(), micros(USE_QUANTUM));
         let mut session = self.session()?;
-        let found = session.conn().query(LOCATE, &[&hashes, &sizes]);
+        let found = if self.uses {
+            let args: [&(dyn ToSql + Sync); 4] = [&hashes, &sizes, &now, &quantum];
+            session.conn().query(evict::LOCATE, &args)
+        } else {
+            session
+                .conn()
+                .query(evict::LOCATE_BEFORE_USES, &[&hashes, &sizes])
+        };
         let found = found.map_err(failed)?;
         let mut located = vec![None; digests.len()];
         for row in &found {
@@ -407,8 +438,16 @@ impl PackIndex for PostgresPackIndex {
     fn find_missing(&self, digests: &[BlobDigest]) -> Result<Vec<BlobDigest>, PackIndexError> {
         check_batch(digests.len())?;
         let (hashes, sizes) = unnest(digests);
+        let (now, quantum) = (self.injected_now(), micros(USE_QUANTUM));
         let mut session = self.session()?;
-        let found = session.conn().query(MISSING, &[&hashes, &sizes]);
+        let found = if self.uses {
+            let args: [&(dyn ToSql + Sync); 4] = [&hashes, &sizes, &now, &quantum];
+            session.conn().query(evict::MISSING, &args)
+        } else {
+            session
+                .conn()
+                .query(evict::MISSING_BEFORE_USES, &[&hashes, &sizes])
+        };
         let found = found.map_err(failed)?;
         let missing = found.iter().map(|row| digests[ordinal(row.get(0))]);
         Ok(missing.collect())
@@ -511,5 +550,40 @@ impl PackIndex for PostgresPackIndex {
         limit: usize,
     ) -> Result<Vec<LivePack>, PackIndexError> {
         self.read_live_packs(after, limit)
+    }
+
+    fn held(&self) -> Result<Held, PackIndexError> {
+        self.migrated()?;
+        self.read_held()
+    }
+
+    fn coldest(
+        &self,
+        unused_for: Duration,
+        never_used: bool,
+        limit: usize,
+    ) -> Result<Vec<Cold>, PackIndexError> {
+        self.migrated()?;
+        self.read_coldest(unused_for, never_used, limit)
+    }
+
+    fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
+        self.migrated()?;
+        self.evict(key, unused_for)
+    }
+
+    fn evicting(&self, limit: usize) -> Result<Vec<Evicting>, PackIndexError> {
+        self.migrated()?;
+        self.read_evicting(limit)
+    }
+
+    fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
+        self.migrated()?;
+        self.delete_evicting(key)
+    }
+
+    fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
+        self.migrated()?;
+        self.hold(trees)
     }
 }

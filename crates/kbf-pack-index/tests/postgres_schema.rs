@@ -162,9 +162,38 @@ fn a_database_at_the_action_cache_takes_the_directory_migration_alone() {
     assert_eq!(names[3..], [(4, "directory", "expand")]);
 }
 
+/// The pack a release before the last uses wrote: its own statements, without `used_us`, which
+/// that release does not know, through `client` on the store's schema.
+fn an_older_release_records(client: &mut Client, key: &str, blob: &BlobDigest) {
+    let size = i64::try_from(blob.size).expect("a small blob");
+    client
+        .batch_execute("SET search_path TO kbf_state")
+        .expect("the store's schema");
+    let row = client
+        .query_one(
+            "INSERT INTO pack (key, writer, size, created_us, blob_count, live_blobs) \
+             VALUES ($1, 'f/fe', 26, 1, 1, 0) RETURNING pack_id",
+            &[&key],
+        )
+        .expect("the older release's pack row");
+    let pack_id: i64 = row.get(0);
+    client
+        .execute(
+            "INSERT INTO blob (hash, size, pack_id, off, last_touch_us) VALUES ($1, $2, $3, 0, 1)",
+            &[&blob.hash.to_vec(), &size, &pack_id],
+        )
+        .expect("the older release's blob row");
+    client
+        .execute(
+            "UPDATE pack SET live_blobs = 1 WHERE pack_id = $1",
+            &[&pack_id],
+        )
+        .expect("the older release's live count");
+}
+
 /// Asserts that a database at the Directory rows' migration (the release before the L2 cells) is
-/// brought to the release's latest by running the L2 cells' migration alone: the earlier rows
-/// are untouched, the new row is `l2_cells`, an expand step, the pack rows written before are
+/// brought to the L2 cells by running the L2 cells' migration alone: the earlier rows are
+/// untouched, the new row is `l2_cells`, an expand step, the pack rows written before are
 /// still read, and the two new tables are empty and usable.
 #[test]
 fn a_database_at_the_directory_rows_takes_the_l2_cells_migration_alone() {
@@ -175,24 +204,16 @@ fn a_database_at_the_directory_rows_takes_the_l2_cells_migration_alone() {
         hash: [9; 32],
         size: 10,
     };
-    let pack = NewPack {
-        key: "cas/f/fe/1/1".to_owned(),
-        writer: "f/fe".to_owned(),
-        size: 26,
-        blobs: vec![PackBlob {
-            digest: blob,
-            offset: 0,
-        }],
-    };
-    let index = PostgresPackIndex::open(&config).expect("opens at migration 4");
-    index.record_pack(&pack).expect("the older release writes");
     let mut client = Client::connect(&db.url(), NoTls).expect("connects");
+    an_older_release_records(&mut client, "cas/f/fe/1/1", &blob);
     let before = recorded(&mut client);
-    let out = state_schema::apply(&config, &schema::embedded(), schema::latest()).expect("applies");
+    let out = state_schema::apply(&config, &schema::embedded(), schema::L2_CELLS_VERSION)
+        .expect("applies");
     assert_eq!(
         (out.from, out.to, out.ran),
-        (Some(4), schema::latest(), vec![5])
+        (Some(4), schema::L2_CELLS_VERSION, vec![5])
     );
+    let index = PostgresPackIndex::open(&config).expect("opens at migration 5");
     let live = index
         .live_packs(None, 10)
         .expect("reads after the migration");
@@ -206,4 +227,83 @@ fn a_database_at_the_directory_rows_takes_the_l2_cells_migration_alone() {
         .map(|(v, n, k, _)| (*v, n.as_str(), k.as_str()))
         .collect();
     assert_eq!(names[4..], [(5, "l2_cells", "expand")]);
+}
+
+/// Asserts that a database at the L2 cells (the release before the last uses) is brought to
+/// the release's latest by running the last uses' migration alone: the earlier rows are
+/// untouched, the new row is `pack_use`, an expand step, and a pack the older release wrote is
+/// listed with no recorded use (so that eviction takes it first) and then found, which is its
+/// use; and that the older
+/// release's own statements still record a pack on the new schema (its rows carry no use).
+#[test]
+fn a_database_at_the_l2_cells_takes_the_last_uses_migration_alone() {
+    let (db, config) = a_database_the_old_runner_migrated();
+    state_schema::apply(&config, &schema::embedded(), schema::L2_CELLS_VERSION)
+        .expect("the release before the last uses");
+    let blob = BlobDigest {
+        hash: [9; 32],
+        size: 10,
+    };
+    let mut client = Client::connect(&db.url(), NoTls).expect("connects");
+    an_older_release_records(&mut client, "cas/f/fe/1/1", &blob);
+    let before = recorded(&mut client);
+    let out = state_schema::apply(&config, &schema::embedded(), schema::latest()).expect("applies");
+    assert_eq!(
+        (out.from, out.to, out.ran),
+        (Some(5), schema::latest(), vec![6])
+    );
+    let after = recorded(&mut client);
+    assert_eq!(after[..5], before[..]);
+    let names: Vec<(i32, &str, &str)> = after
+        .iter()
+        .map(|(v, n, k, _)| (*v, n.as_str(), k.as_str()))
+        .collect();
+    assert_eq!(names[5..], [(6, "pack_use", "expand")]);
+    let later = BlobDigest {
+        hash: [8; 32],
+        size: 10,
+    };
+    an_older_release_records(&mut client, "cas/f/fe/1/2", &later);
+    let index = PostgresPackIndex::open(&config).expect("opens at migration 6");
+    let listed = |index: &PostgresPackIndex| -> Vec<(String, bool)> {
+        let cold = index.coldest(std::time::Duration::ZERO, true, 10);
+        let cold = cold.expect("lists");
+        cold.into_iter()
+            .map(|c| (c.key, c.used_us.is_some()))
+            .collect()
+    };
+    // Neither has a use: both are listed, in the order they were recorded (`pack_id`).
+    assert_eq!(
+        listed(&index),
+        [
+            ("cas/f/fe/1/1".to_owned(), false),
+            ("cas/f/fe/1/2".to_owned(), false)
+        ]
+    );
+    assert_eq!(
+        index.find_missing(&[blob, later]).expect("asks"),
+        Vec::<BlobDigest>::new()
+    );
+    // The lookup that found both is a use of each, written at one time: the order is still
+    // `pack_id`'s.
+    assert_eq!(
+        listed(&index),
+        [
+            ("cas/f/fe/1/1".to_owned(), true),
+            ("cas/f/fe/1/2".to_owned(), true)
+        ]
+    );
+    let pack = NewPack {
+        key: "cas/f/fe/1/3".to_owned(),
+        writer: "f/fe".to_owned(),
+        size: 26,
+        blobs: vec![PackBlob {
+            digest: BlobDigest {
+                hash: [7; 32],
+                size: 10,
+            },
+            offset: 0,
+        }],
+    };
+    assert!(index.record_pack(&pack).expect("records").created);
 }

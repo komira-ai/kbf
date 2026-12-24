@@ -19,7 +19,17 @@
 //!    before the page's deletes): an operation whose job is queued or running, or will be
 //!    submitted again, keeps its list whatever its age; and
 //! 3. the pack index records no pack under its key: an object with the bytes of a list that is
-//!    also a large blob of the CAS is kept.
+//!    also a large blob of the CAS is kept, and so is a list recorded for the pack store's
+//!    evictor, which deletes it.
+//!
+//! **With the pack store's evictor** (`--pack-store-size-bytes`), a pass also holds each list it
+//! keeps in the pack index (`kbf_pack_index::PackIndex::hold_trees`): a list the index does not
+//! record (written before the lists were recorded) is recorded with the time the store says it
+//! was written, its bytes and its sidecar's, and no use, so the evictor counts it and evicts it
+//! before every object that has a use; a recorded list grows to count its sidecar. The
+//! collector still deletes the old lists no one records, so it runs, with
+//! `--executor-list-sweep-apply`, wherever the evictor does: the evictor deletes only what the
+//! index records.
 //!
 //! **A list taken up after the rows were read.** A list is written create-only, so the store's
 //! time is its first write's: a list an identical tree takes up again a day later is old though
@@ -271,7 +281,8 @@ impl ListSweepFlags {
     }
 }
 
-/// The collector the flags ask for, if they ask for one.
+/// The collector the flags ask for, if they ask for one, holding the lists it keeps for the
+/// pack store's evictor when `evicts` (`--pack-store-size-bytes` is given).
 ///
 /// # Errors
 /// The collector is on and there are no pack flags, no pack index or no state store, or as
@@ -281,7 +292,7 @@ pub(super) fn open(
     pack_flags: Option<&PackFlags>,
     index: Option<&Arc<dyn PackIndex>>,
     state: Option<&Arc<dyn kbf_state::Store>>,
-    readiness: &Arc<Readiness>,
+    (readiness, evicts): (&Arc<Readiness>, bool),
 ) -> Result<Option<ListSweep>, Box<dyn Error>> {
     let Some(flags) = flags else {
         return Ok(None);
@@ -295,7 +306,7 @@ pub(super) fn open(
     };
     let rows = Arc::new(Rows::new(Arc::clone(state), "list-sweep"));
     let sweep = flags.open(pack_flags, Arc::clone(index), rows, Arc::clone(readiness))?;
-    Ok(Some(sweep))
+    Ok(Some(if evicts { sweep.holding_trees() } else { sweep }))
 }
 
 /// The counters of every pass, and the lists by age of the last whole one. Every family is
@@ -310,7 +321,7 @@ pub struct ListSweepMetrics {
 }
 
 /// The counters: name (after `kbf_tree_list_sweep_`, before `_total`) and help.
-const COUNTERS: [(&str, &str); 15] = [
+const COUNTERS: [(&str, &str); 17] = [
     (
         "passes",
         "Passes this frontend led that reached the end of the listing of cas/l2/",
@@ -343,6 +354,14 @@ const COUNTERS: [(&str, &str); 15] = [
     (
         "kept_unparsed",
         "Sidecar keys kept because they name no list id",
+    ),
+    (
+        "held_lists",
+        "Lists the pack index did not record, recorded with no use for the pack store's evictor",
+    ),
+    (
+        "grown_lists",
+        "Recorded lists whose recorded size grew to count their sidecar",
     ),
     ("deleted_lists", "Tree lists deleted"),
     ("deleted_list_bytes", "Bytes of the tree lists deleted"),
@@ -388,6 +407,8 @@ impl ListSweepMetrics {
             report.named,
             report.recorded,
             report.unparsed,
+            report.held,
+            report.grown,
             report.deleted_lists,
             report.deleted_bytes,
             report.deleted_sidecars,
@@ -486,6 +507,14 @@ impl ListSweep {
         }
     }
 
+    /// This collector holding the lists it keeps in the pack index ([`PassConfig::hold`]): the
+    /// frontend's pack store has an evictor.
+    #[must_use]
+    pub fn holding_trees(mut self) -> Self {
+        self.pass.config.hold = true;
+        self
+    }
+
     /// What the passes count.
     #[must_use]
     pub fn metrics(&self) -> Arc<ListSweepMetrics> {
@@ -518,6 +547,8 @@ impl ListSweep {
                 young = report.young,
                 named = report.named,
                 recorded = report.recorded,
+                held = report.held,
+                grown = report.grown,
                 deleted_lists = deleted.0,
                 deleted_bytes = deleted.1,
                 would_delete_lists = would.0,

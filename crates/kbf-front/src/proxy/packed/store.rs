@@ -257,6 +257,8 @@ pub struct Packs {
     /// The build nodes asked for each L2 sidecar the packs' sidecars write
     /// ([`Packs::with_sidecar_warm`]); none, none is asked.
     sidecar_warm: Option<Arc<crate::action_tree::SidecarWarm>>,
+    /// Whether the tree lists stored through the packs are recorded ([`Packs::hold_trees`]).
+    pub(super) holds_trees: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl fmt::Debug for Packs {
@@ -330,6 +332,7 @@ impl Packs {
             store_writes: settings.store_writes,
             known: Arc::default(),
             sidecar_warm: None,
+            holds_trees: Arc::default(),
         })
     }
 
@@ -426,6 +429,7 @@ impl Packs {
         }
         self.store_metrics.render(out);
         self.waits.render(out);
+        self.waits.render_full(out);
     }
 
     /// The retries of these packs' calls to their store. Another caller of the same store (an
@@ -917,6 +921,10 @@ impl LargeStore for Packs {
 
     fn delete<'a>(&'a self, key: &'a ObjectKey) -> BoxFuture<'a, Result<(), ObjectStoreError>> {
         self.store.delete(key)
+    }
+
+    fn hold_tree<'a>(&'a self, key: &'a ObjectKey, len: u64) -> BoxFuture<'a, ()> {
+        Box::pin(self.record_tree(key, len))
     }
 
     fn read_range<'a>(

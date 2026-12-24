@@ -207,3 +207,39 @@ fn the_labels_are_distinct() {
         assert_eq!(cause as usize, n, "{cause:?} is out of order in ALL");
     }
 }
+
+/// Asserts that a refusal for want of room is told from the answers it is not: a 507 is full
+/// under any code (or none), `XMinioStorageFull` is full under any status, and a 503 `SlowDown`
+/// or `ServiceUnavailable`, a 500, a request that got no answer, a missing object and an existing
+/// one are not.
+#[test]
+fn a_refusal_for_want_of_room_is_full() {
+    let reset = ObjectStoreError::Transport(Arc::new(std::io::Error::other("reset")));
+    let full = [
+        service(507, "InsufficientStorage"),
+        service(507, ""),
+        service(507, "XMinioStorageFull"),
+        service(507, "SlowDown"),
+        service(500, "XMinioStorageFull"),
+        service(503, "XMinioStorageFull"),
+        service(400, "XMinioStorageFull"),
+    ];
+    for error in full {
+        assert!(is_full(&error), "{error}");
+    }
+    let not_full = [
+        service(503, "SlowDown"),
+        service(503, "ServiceUnavailable"),
+        service(500, "InternalError"),
+        service(506, "VariantAlsoNegotiates"),
+        service(508, "LoopDetected"),
+        service(403, "AccessDenied"),
+        service(500, "xminiostoragefull"),
+        reset,
+        ObjectStoreError::NotFound(key()),
+        ObjectStoreError::AlreadyExists(key()),
+    ];
+    for error in not_full {
+        assert!(!is_full(&error), "{error}");
+    }
+}

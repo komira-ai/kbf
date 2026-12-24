@@ -749,7 +749,10 @@ the page's deletes; a 401 or 403 ends the pass, and so do 5 store calls failing 
 (`..._pass_errors_total`). Every pass, a dry run too, counts the lists it found and their bytes by
 age in whole days (`kbf_tree_list_sweep_lists{age_days="0"}` to `{age_days="7+"}`, and
 `kbf_tree_list_sweep_list_bytes`, from the last pass that reached the end of the listing), and
-`kbf_tree_list_sweep_apply` says whether passes delete. The two key files are tier store GC keys
+`kbf_tree_list_sweep_apply` says whether passes delete. On a frontend with
+`--pack-store-size-bytes`, each pass also records the lists it keeps for the pack store's
+evictor (`..._held_lists_total`, `..._grown_lists_total`; see "Evicting from the pack store"
+below), and a recorded list is then the evictor's to delete. The two key files are tier store GC keys
 (`--gc-key-file` there), the first of the prefix exactly `cas/l/`, the second of exactly `cas/l2/`,
 each owned by the server's user, mode 0600 or 0400; they sign the requests to the store of
 `--pack-store-endpoint`, which the collector needs, as it needs `--pack-index` and the state
@@ -917,7 +920,86 @@ What it does itself, with those three:
 The flags of such a frontend are the `[scheduler]` and `[executor]` keys of its `kbf.toml`, the
 same as any frontend's, less `storage`: see
 [jobs-on-jobscheduler-and-tierstore.md](../design/jobs-on-jobscheduler-and-tierstore.md).
-Neither the rows of `action_result` nor the `cas/l/` objects have a collector yet.
+The rows of `action_result` have no collector; an entry whose outputs were evicted is a cache
+miss, and the action runs again.
+
+#### Evicting from the pack store
+
+A store with a limit fills, and then refuses every write: every upload and every job's output
+fails. With `--pack-store-size-bytes`, the leading frontend evicts what kbf holds there before
+it is full. Without the flag nothing is evicted.
+
+**What is counted.** What kbf holds is what the pack index records: every pack, every large
+blob (`cas/l/<sha256>`) and every tree list a job is given, by the size recorded with it, and
+the objects being evicted that are not deleted yet (`SELECT sum(size) FROM pack` plus the
+same of `pack_evicting`). Base trees' objects and manifests are not recorded, are not counted
+and are never evicted.
+
+A tree list is recorded by the frontend that writes it, once the frontend has an evictor, at
+the list's bytes. The tree-list collector (`--executor-list-sweep-*`, below) holds the rest for
+the evictor: on a frontend with `--pack-store-size-bytes`, each pass records every list it keeps
+that the index does not (one written before this release, or by a frontend with no evictor) at
+the bytes of the list and of its sidecar (`cas/l2/<id>`), with the time the store says the list
+was written and no use, and grows a recorded list's size to count its sidecar. Until the
+collector's first whole pass after a start (passes start an hour apart by default) those lists
+are not counted. A list with no sidecar is never listed by the collector, so it is neither
+counted nor evicted.
+
+**Run the collector with the evictor.** Wherever the evictor runs, run the tree-list collector
+too, with `--executor-list-sweep-apply`: the evictor deletes only what the index records, and
+the collector deletes the old lists no one records. A list the collector holds is recorded, so
+from then on the evictor, not the collector, deletes it.
+
+**The size.** No S3 store reports its size to a client, so the flag is the store's size as kbf
+counts it: the logical bytes of the objects kbf may keep there. A SeaweedFS store is full when
+either its disks or its volume slots run out, whichever comes first, so take the smaller:
+
+    raw  = min(sum of the volume disks' bytes x (1 - minFreeSpace),
+               the volume servers' volume slots x volumeSizeLimitMB x 1 MiB)
+    size = raw / copies - other collections' bytes
+
+where `minFreeSpace` is the volume servers' `-minFreeSpace` as a fraction, the volume slots are
+the sum of the volume servers' `-max` (each server's `Max` in the master's `/dir/status`),
+`volumeSizeLimitMB` is the master's `-volumeSizeLimitMB`, `copies` is the number of copies the
+collection's replication keeps (`000` is 1, `001` is 2), and the logical bytes of any other
+collection on the same volume servers are taken off. Set it only once every frontend
+runs a release with eviction: an earlier release records no uses, so an object used only
+through it looks unused.
+
+**The rule.** Once a minute, and at once when the store refuses a write for want of room (a
+507, or `XMinioStorageFull`), the leader measures. At 90% of the size or more it evicts the
+least recently used objects until what is held is 80% of the size or less. An object's last use
+is its record, a record of it again, and every lookup or FindMissingBlobs that finds one of its
+blobs, written at most once a minute. No object used within the last 51 minutes is evicted:
+Buck2's trust of a "present" answer (`cas_ttl_secs`, 300 s), the 45 minutes it adds before it
+asks again, and the minute within which a use is not written, so no blob a client still takes
+as held is evicted under it. When nothing
+else is that cold, the round stops short and `kbf_pack_evict_short_bytes` says by how much.
+Objects an earlier release recorded, and the lists the collector holds, have no recorded use:
+they go first, oldest written first, and only once the leader has run for 51 minutes.
+
+**Rows first.** Each object is forgotten in the pack index first, in one transaction that also
+notes its key in `pack_evicting`; only then is the object deleted, and the note removed. From
+the forget on, FindMissingBlobs reports its blobs missing, so a client uploads them again, and
+an action-cache entry that names one of them is a miss, so the action runs again; the key is
+not recorded again until the delete is done. A frontend that stops between the two, or a
+delete the store refuses, leaves the note: the next round, on whichever frontend leads, deletes
+the object of every note before it measures. Nothing is left unrecorded and undeleted.
+
+**When the bytes come back.** SeaweedFS marks a deleted object's bytes as garbage; the room is
+writable only once the master's vacuum compacts the volume, which it does periodically for a
+volume whose garbage is above `-garbageThreshold` (0.3 by default). Until then the store's
+free room lags what kbf counts. To watch it happen, read-only: `GET /dir/status` on the master
+(each data node's `Free`) and `GET /vol/status` on the master (each volume's
+`DeletedByteCount` against its `Size`, the garbage ratio). An operator who cannot wait for the
+periodic vacuum compacts sooner from `weed shell`: `volume.vacuum -garbageThreshold=<lower>`,
+for example `0.1`, compacts every volume whose garbage is above that ratio.
+
+**Watching it.** `kbf_pack_store_used_bytes` and `kbf_pack_store_size_bytes` on the leader,
+`kbf_pack_evicted_objects_total` and `kbf_pack_evicted_bytes_total`,
+`kbf_pack_evict_short_bytes`, `kbf_pack_evict_failures_total`, on every frontend
+`kbf_pack_store_full_total` ([api.md](../api.md)), and the collector's
+`kbf_tree_list_sweep_held_lists_total` and `kbf_tree_list_sweep_grown_lists_total`. The tables are the installer's migration 6.
 
 ### The one-port proxy
 

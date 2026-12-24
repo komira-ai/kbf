@@ -4,8 +4,9 @@
 //!
 //! **One statement per call.** A read is one `SELECT`; a record of cells is one `INSERT ... ON
 //! CONFLICT DO NOTHING`, and only when it inserted nothing a second `SELECT` of the row that
-//! is there (rows are never changed or removed, so it exists) tells the same cells from other
-//! ones; a record of an unlisted tree is one upsert.
+//! is there tells the same cells from other ones (rows are never changed, and removed only with
+//! their object's eviction: a record that meets a row removed between its two statements fails
+//! as the store failing, and a repeat of it inserts); a record of an unlisted tree is one upsert.
 //!
 //! **Outside the head lock**, like the pack index: the statements touch `object_cells`,
 //! `unlisted_tree` and, for [`crate::PackIndex::live_packs`], read `pack`.

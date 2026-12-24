@@ -65,13 +65,15 @@ use tonic::transport::Endpoint;
 pub use self::meter::{Direction, Meter, Method};
 pub use self::owners::{Owner, Owners};
 pub use self::packed::{
-    Claim, Claimed, Clock, CommitError, DEFAULT_INFLIGHT_BYTES, DEFAULT_UPLOAD_IDLE_TIMEOUT, Held,
-    Ingested, IssuedKeySet, IssuedPackKey, IssuedPutDir, LargeRead, LargeWriteThrough,
-    MAX_COMMIT_BLOBS, MAX_PACKED_BLOB_BYTES, MAX_UNTRUSTED_BLOB_BYTES, MAX_UNTRUSTED_LARGE_BYTES,
-    MAX_UNTRUSTED_MANIFEST_BYTES, MAX_UNTRUSTED_PACK_BYTES, MAX_UNTRUSTED_READ_BYTES,
-    MAX_UPLOAD_IDLE_TIMEOUT, MIN_SECRET_BYTES, MintError, PackKeyMint, PackMetrics, PackSettings,
-    PackStore, Packs, Pieces, RejectReason, StoreError, UntrustedLimits, VerifyingKeys, ingest,
-    ingest_put_dir, ingest_put_dir_with, ingest_set, large_key,
+    CLIENT_TRUST, Claim, Claimed, Clock, CommitError, DEFAULT_INFLIGHT_BYTES,
+    DEFAULT_UPLOAD_IDLE_TIMEOUT, EVICT_FROM_PERCENT, EVICT_SPARE, EVICT_TO_PERCENT, EvictError,
+    EvictPlan, Held, Ingested, IssuedKeySet, IssuedPackKey, IssuedPutDir, LargeRead,
+    LargeWriteThrough, MAX_COMMIT_BLOBS, MAX_PACKED_BLOB_BYTES, MAX_UNTRUSTED_BLOB_BYTES,
+    MAX_UNTRUSTED_LARGE_BYTES, MAX_UNTRUSTED_MANIFEST_BYTES, MAX_UNTRUSTED_PACK_BYTES,
+    MAX_UNTRUSTED_READ_BYTES, MAX_UPLOAD_IDLE_TIMEOUT, MIN_SECRET_BYTES, MintError, PackEvictRound,
+    PackKeyMint, PackMetrics, PackSettings, PackStore, Packs, Pieces, RejectReason, StoreError,
+    UntrustedLimits, VerifyingKeys, ingest, ingest_put_dir, ingest_put_dir_with, ingest_set,
+    large_key,
 };
 pub(crate) use self::stored::Absent;
 pub use self::stored::Stored;

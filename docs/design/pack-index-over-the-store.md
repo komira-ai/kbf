@@ -586,8 +586,16 @@ correctness. Two things will matter for it:
 - **What 6.1 means for it.** Every pack it deletes may be an output some live Buck2 daemon holds. That costs that
   daemon a failed build and a restart (6.2). Its retention should be long against how long builders keep daemons.
 
-metadata-in-postgres.md 2.3's sketch of a collector is superseded by this section. Until that design exists, no pack is
-collected.
+metadata-in-postgres.md 2.3's sketch of a collector is superseded by this section.
+
+**Built since: eviction by last use.** The `verified_us` clock of this design is not built. Eviction from a store with a
+limit is (`crates/kbf-front/src/proxy/packed/evict.rs`; the runbook is kbf-modes.md, "Evicting from the pack store").
+It keeps both rules above with a clock of its own: each pack has a last use (`pack.used_us`, migration 6), written by its
+record, a record of it again, and every lookup and FindMissingBlobs answer that finds one of its blobs, at most once a
+minute. It never evicts a pack used within `cas_ttl_secs` + 45 min + that minute, since every present answer writes the
+use it is made from. It forgets the rows before it deletes the object, noting the key in `pack_evicting` until the delete
+is done, so a pack it evicts is missing to every client from the forget on. 6.1 still applies to a daemon that holds an
+evicted output by digest past its trust.
 
 ## 11. Compatibility and failure modes
 

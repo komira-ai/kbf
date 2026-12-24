@@ -21,6 +21,9 @@ use crate::executor::tests::Faulty;
 #[path = "flag_tests.rs"]
 mod flag_tests;
 
+#[path = "hold_tests.rs"]
+mod hold_tests;
+
 /// The second a pass is judged at.
 pub(super) const NOW: u64 = 2_000_000_000;
 /// A day, in seconds.
@@ -174,6 +177,7 @@ fn config() -> PassConfig {
         page: PageSize::new(2).expect("a page"),
         pause: Duration::ZERO,
         max_consecutive_failures: 3,
+        hold: false,
     }
 }
 
@@ -706,6 +710,8 @@ async fn the_metrics_render_every_family() {
             "kbf_tree_list_sweep_kept_named_total 0",
             "kbf_tree_list_sweep_kept_recorded_total 0",
             "kbf_tree_list_sweep_kept_unparsed_total 0",
+            "kbf_tree_list_sweep_held_lists_total 0",
+            "kbf_tree_list_sweep_grown_lists_total 0",
             "kbf_tree_list_sweep_deleted_lists_total 1",
             "kbf_tree_list_sweep_deleted_list_bytes_total 300",
             "kbf_tree_list_sweep_deleted_sidecars_total 1",

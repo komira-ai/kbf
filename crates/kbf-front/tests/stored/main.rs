@@ -27,6 +27,7 @@ mod cut_short;
 mod denied;
 mod directories;
 mod empty_blob;
+mod evict;
 mod execute_walk;
 mod failover;
 mod large;
