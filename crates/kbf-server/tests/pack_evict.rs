@@ -380,11 +380,11 @@ async fn held_just_under_ninety_percent_is_kept() {
     assert!(!rig.forgotten(&cold));
 }
 
-/// Asserts that a store over its size whose every pack was used within the last 50 minutes
+/// Asserts that a store over its size whose every pack was used within the last 51 minutes
 /// loses none: nothing is evicted, the bytes that could not be freed are the shortfall, and a
 /// blob of such a pack is still found.
 #[tokio::test]
-async fn packs_used_within_fifty_minutes_are_spared() {
+async fn packs_used_within_fifty_one_minutes_are_spared() {
     let rig = Rig::new();
     let digest = rig.put(1, 3000).await;
     rig.clock.advance(Duration::from_secs(49 * 60));
@@ -412,9 +412,8 @@ async fn an_evicted_blob_is_uploaded_again() {
     assert!(!rig.forgotten(&cold));
 }
 
-/// Asserts that a write the store refuses for want of room (a 507) wakes a round at once: with
-/// the clock of tokio paused, a second round finishes after the refused put and the store's
-/// count of refusals is 1, so the round was the refusal's wake and not the timer's.
+/// Asserts that a write the store refuses for want of room (a 507) is that write's failure,
+/// counted once in the store's refusals, and that the evictor goes on to its next round after it.
 #[tokio::test(start_paused = true)]
 async fn a_write_refused_for_want_of_room_wakes_a_round() {
     let rig = Rig::new();

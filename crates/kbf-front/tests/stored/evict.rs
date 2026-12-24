@@ -304,21 +304,21 @@ async fn a_leader_that_loses_the_lead_before_its_first_page_evicts_nothing() {
     assert_eq!(rig.store.keys().await.len(), 10);
 }
 
-/// Asserts that the rows go before the object: with the store failing every call, the round
-/// fails with the delete of the first pack (`EvictError::Delete`) after its rows were forgotten
+/// Asserts that the rows go before the object: in a store of 10 packs' room holding 9, one pack
+/// is to go; with the store failing every call, the round fails with the delete of the first pack (`EvictError::Delete`) after its rows were forgotten
 /// (a client is told its blob is missing, the second pack's is not) while its object is still in
 /// the store; once the store answers, the next round finishes that delete (`finished` 1), and the
 /// object is gone.
 #[tokio::test]
 async fn the_rows_go_before_the_object_and_the_next_round_finishes_a_failed_delete() {
     let rig = Rig::unretried().await;
-    let packs = fill(&rig, 10).await;
+    let packs = fill(&rig, 9).await;
     let each = packs[0].size;
     let all = digests(&packs);
     age(&rig);
     rig.store.fail_over_for(HOUR);
 
-    let refused = try_evict(&rig, 11 * each, &|| true).await;
+    let refused = try_evict(&rig, 10 * each, &|| true).await;
 
     match refused.expect_err("the store failed") {
         EvictError::Delete { key, .. } => assert_eq!(key, packs[0].key),
@@ -327,17 +327,17 @@ async fn the_rows_go_before_the_object_and_the_next_round_finishes_a_failed_dele
     let gone = missing(&rig, &all).await.expect("asked");
     assert_eq!(gone, vec![all[0]]);
     assert!(rig.store.held(&packs[0].key).await.is_some());
-    assert_eq!(held(&rig).bytes, 10 * each, "its bytes are still counted");
+    assert_eq!(held(&rig).bytes, 9 * each, "its bytes are still counted");
     let waiting = rig.index.inner.evicting(10).expect("listed");
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].key, packs[0].key);
 
     rig.store.fail_over_for(Duration::ZERO);
-    let round = evict(&rig, 11 * each).await;
+    let round = evict(&rig, 10 * each).await;
 
     let want = EvictRound {
         led: true,
-        held: 9 * each,
+        held: 8 * each,
         finished: 1,
         ..EvictRound::default()
     };

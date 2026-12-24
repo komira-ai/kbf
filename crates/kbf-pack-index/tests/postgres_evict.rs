@@ -141,7 +141,7 @@ fn micros(d: Duration) -> i64 {
 /// A pack row as an older release wrote it: the columns of migration 2 and no `used_us`.
 fn write_as_older_release(client: &mut Client, key: &str, size: i64, created_us: i64) {
     let sql = "INSERT INTO kbf_state.pack (key, writer, size, created_us, blob_count, live_blobs) \
-               VALUES ($1, 'older', $2, $3, 0, 0)";
+               VALUES ($1, 'older', $2, $3, 1, 0)";
     client
         .execute(sql, &[&key, &size, &created_us])
         .expect("the older release's insert");
@@ -302,7 +302,7 @@ fn the_migration_makes_the_column_the_index_and_the_table_the_rules_name() {
     let columns = |client: &mut Client, table: &str| -> Vec<(String, String, String)> {
         let sql = "SELECT column_name::text, data_type::text, is_nullable::text \
                    FROM information_schema.columns \
-                   WHERE table_schema = 'kbf_state' AND table_name = $1 \
+                   WHERE table_schema = 'kbf_state' AND table_name = $1::text \
                    ORDER BY ordinal_position";
         let rows = client.query(sql, &[&table]).expect("the catalog");
         rows.iter()
