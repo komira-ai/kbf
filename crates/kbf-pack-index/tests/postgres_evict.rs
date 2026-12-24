@@ -161,7 +161,7 @@ fn database() -> (
     clock.advance(Duration::from_secs(3 * 3600));
     let index = PostgresPackIndex::open(&config)
         .expect("opens")
-        .with_clock(Arc::clone(&clock));
+        .with_clock(Arc::clone(&clock) as _);
     let client = Client::connect(&db.url(), NoTls).expect("connects");
     (db, index, clock, client)
 }
