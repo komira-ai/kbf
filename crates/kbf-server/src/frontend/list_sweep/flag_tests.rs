@@ -336,3 +336,62 @@ async fn a_frontend_with_the_collector_flags_collects_the_store_as_it_serves() {
     let plain = flags_of(&pack_flags(rig.s3.endpoint(), dir.path()));
     assert_eq!(plain.list_sweep, None);
 }
+
+/// Asserts the whole path with the pack store's evictor: a frontend started with the collector's
+/// flags and `--pack-store-size-bytes` holds the young list it keeps for the evictor (it deletes
+/// the old one, as without the evictor), and `GET /metrics` renders the evictor's families,
+/// the size it was given among them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frontend_with_the_evictor_holds_the_lists_it_keeps_and_renders_the_evictor() {
+    let rig = Rig::new().await;
+    let dir = scratch_dir("list-sweep-evictor");
+    rig.list(1, 300, 1).await;
+    rig.list(2, 300, 4_000_000_000).await;
+    let flags = sweep_flags(dir.path());
+    let mut more = pack_flags(rig.s3.endpoint(), dir.path());
+    more.extend([
+        format!(
+            "--executor-list-sweep-key-file={}",
+            flags.key_file.display()
+        ),
+        format!(
+            "--executor-list-sweep-sidecar-key-file={}",
+            flags.sidecar_key_file.display()
+        ),
+        "--executor-list-sweep-apply".to_owned(),
+        "--pack-store-size-bytes=1000000000".to_owned(),
+    ]);
+    let frontend_flags = flags_of(&more);
+    let state = crate::StateStore {
+        store: Arc::clone(&rig.state) as Arc<dyn kbf_state::Store>,
+        members: crate::members::MembershipConfig::default(),
+        history: None,
+    };
+    let shutdown = boxed(|| Ok(pending::<()>()));
+    let prepared = Prepared::new(&frontend_flags).expect("prepared");
+    let index = index();
+    let handle = prepared
+        .start(Some(state), Some(Arc::clone(&index)), shutdown, None)
+        .expect("starts");
+    let api = handle.api.expect("the operator API");
+    let mut passes = handle.list_sweeps().expect("a collector");
+    let served = tokio::spawn(handle.serve());
+
+    while *passes.borrow_and_update() == 0 {
+        passes.changed().await.expect("the collector runs");
+    }
+    let text = scrape(api).await;
+
+    let keys = rig.keys();
+    assert!(!keys.contains(&list_key(1)), "{keys:?}");
+    assert!(keys.contains(&list_key(2)), "{keys:?}");
+    let held = index.pack(&list_key(2)).expect("asked").expect("held");
+    assert_eq!(held.size, 340, "the list's 300 bytes and its sidecar's 40");
+    for line in [
+        "kbf_tree_list_sweep_held_lists_total 1\n",
+        "kbf_pack_store_size_bytes 1000000000\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+    served.abort();
+}

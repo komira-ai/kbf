@@ -590,7 +590,7 @@ pub fn e10_an_eviction_is_finished_once<B: PackBackend>(backend: &B) {
         !index.evicted(A).expect("evicted"),
     );
     same(
-        "E10 the entry was still listed or the pack not evicted by the call that finished it",
+        "E10 the finished entry was still listed, or its object still counted in what is held",
         (evicting(&index, 10), held(&index)),
         (
             Vec::new(),
@@ -862,9 +862,15 @@ pub fn e16_held_trees_are_recorded_unused_and_grown<B: PackBackend>(backend: &B)
             .map(|c| c.into_iter().map(|c| c.key).collect::<Vec<_>>()),
         Ok(names(&[A, TREE])),
     );
+    let listed = cold(&index, Duration::ZERO, MAX_BATCH);
+    same(
+        "E16 the listing did not have the two held lists, the pack and the tree list",
+        listed.len(),
+        4,
+    );
     same(
         "E16 the held lists did not come first, of no use, at the sizes given",
-        cold(&index, Duration::ZERO, MAX_BATCH)[..2].to_vec(),
+        listed[..2].to_vec(),
         vec![unused(one_list, 50), unused(two_list, 60)],
     );
     same(

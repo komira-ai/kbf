@@ -232,7 +232,8 @@ fn a_database_at_the_directory_rows_takes_the_l2_cells_migration_alone() {
 /// Asserts that a database at the L2 cells (the release before the last uses) is brought to
 /// the release's latest by running the last uses' migration alone: the earlier rows are
 /// untouched, the new row is `pack_use`, an expand step, and a pack the older release wrote is
-/// still found, with no recorded use, so that eviction takes it first; and that the older
+/// listed with no recorded use (so that eviction takes it first) and then found, which is its
+/// use; and that the older
 /// release's own statements still record a pack on the new schema (its rows carry no use).
 #[test]
 fn a_database_at_the_l2_cells_takes_the_last_uses_migration_alone() {
@@ -264,15 +265,34 @@ fn a_database_at_the_l2_cells_takes_the_last_uses_migration_alone() {
     };
     an_older_release_records(&mut client, "cas/f/fe/1/2", &later);
     let index = PostgresPackIndex::open(&config).expect("opens at migration 6");
+    let listed = |index: &PostgresPackIndex| -> Vec<(String, bool)> {
+        let cold = index.coldest(std::time::Duration::ZERO, true, 10);
+        let cold = cold.expect("lists");
+        cold.into_iter()
+            .map(|c| (c.key, c.used_us.is_some()))
+            .collect()
+    };
+    // Neither has a use: both are listed, in the order they were recorded (`pack_id`).
+    assert_eq!(
+        listed(&index),
+        [
+            ("cas/f/fe/1/1".to_owned(), false),
+            ("cas/f/fe/1/2".to_owned(), false)
+        ]
+    );
     assert_eq!(
         index.find_missing(&[blob, later]).expect("asks"),
         Vec::<BlobDigest>::new()
     );
-    let cold = index
-        .coldest(std::time::Duration::ZERO, true, 10)
-        .expect("lists");
-    let keys: Vec<&str> = cold.iter().map(|c| c.key.as_str()).collect();
-    assert_eq!(keys, ["cas/f/fe/1/1", "cas/f/fe/1/2"]);
+    // The lookup that found both is a use of each, written at one time: the order is still
+    // `pack_id`'s.
+    assert_eq!(
+        listed(&index),
+        [
+            ("cas/f/fe/1/1".to_owned(), true),
+            ("cas/f/fe/1/2".to_owned(), true)
+        ]
+    );
     let pack = NewPack {
         key: "cas/f/fe/1/3".to_owned(),
         writer: "f/fe".to_owned(),

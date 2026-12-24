@@ -115,6 +115,7 @@ pub struct Spy {
     overstated: Mutex<Vec<(String, u64)>>,
     hidden: Mutex<Vec<String>>,
     failing_len: Mutex<Vec<String>>,
+    failing_delete: Mutex<Vec<String>>,
     put_status: AtomicU32,
     stall_streams: AtomicBool,
     puts: AtomicU32,
@@ -179,6 +180,7 @@ impl Spy {
             overstated: Mutex::new(Vec::new()),
             hidden: Mutex::new(Vec::new()),
             failing_len: Mutex::new(Vec::new()),
+            failing_delete: Mutex::new(Vec::new()),
             put_status: AtomicU32::new(500),
             stall_streams: AtomicBool::new(false),
             puts: AtomicU32::new(0),
@@ -378,6 +380,15 @@ impl Spy {
     pub fn fail_len_of(&self, key: &str) {
         let mut failing = self
             .failing_len
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        failing.push(key.to_owned());
+    }
+
+    /// The delete of `key` fails (every time it is asked), and the object stays.
+    pub fn fail_delete_of(&self, key: &str) {
+        let mut failing = self
+            .failing_delete
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         failing.push(key.to_owned());
@@ -625,6 +636,15 @@ impl ObjectStore for Spy {
         }
         self.failing_over()?;
         self.in_outage().await?;
+        let failing = self
+            .failing_delete
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|named| named == key.as_str());
+        if failing {
+            return Err(injected());
+        }
         self.inner.delete(key).await
     }
 

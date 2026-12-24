@@ -98,8 +98,8 @@ pub struct PackEvictRound {
     pub short: u64,
 }
 
-/// Why a round ended early. What it did before stays done, and what it forgot and did not
-/// delete is finished by the next round.
+/// Why a round ended early. What it did stays done and counted ([`Packs::evict_round`]), and
+/// what it forgot and did not delete is finished by the next round.
 #[derive(Debug, thiserror::Error)]
 pub enum EvictError {
     /// The pack index failed.
@@ -121,23 +121,35 @@ impl Packs {
     /// `plan.size` or more, the least recently used objects are forgotten and deleted until it
     /// holds [`EVICT_TO_PERCENT`] or less.
     ///
-    /// # Errors
-    /// [`EvictError`]: the index failed, or the store did not delete an object; the round ends
-    /// there.
-    pub async fn evict_round(&self, plan: &EvictPlan<'_>) -> Result<PackEvictRound, EvictError> {
+    /// The answer is what the round did, which stays done whether or not it ended early, and
+    /// how it ended: an [`EvictError`] when the index failed or the store did not delete an
+    /// object. A round that ends early still counts every delete that succeeded before it
+    /// ended, those in flight with the one that failed among them.
+    pub async fn evict_round(
+        &self,
+        plan: &EvictPlan<'_>,
+    ) -> (PackEvictRound, Result<(), EvictError>) {
+        let mut round = PackEvictRound::default();
+        let ended = self.run_round(plan, &mut round).await;
+        (round, ended)
+    }
+
+    /// [`Packs::evict_round`], counting into `round` as it goes.
+    async fn run_round(
+        &self,
+        plan: &EvictPlan<'_>,
+        round: &mut PackEvictRound,
+    ) -> Result<(), EvictError> {
         if !(plan.leading)() {
-            return Ok(PackEvictRound::default());
+            return Ok(());
         }
-        let mut round = PackEvictRound {
-            led: true,
-            ..PackEvictRound::default()
-        };
-        round.finished = self.finish_evicting().await?;
+        round.led = true;
+        self.finish_evicting(&mut round.finished).await?;
         let held = self.ask(|index| index.held()).await?;
         round.held = held.bytes;
         let (bytes, size) = (u128::from(held.bytes), u128::from(plan.size));
         if bytes * 100 < size * u128::from(EVICT_FROM_PERCENT) {
-            return Ok(round);
+            return Ok(());
         }
         let target = size * u128::from(EVICT_TO_PERCENT) / 100;
         let mut need = u64::try_from(bytes.saturating_sub(target)).unwrap_or(u64::MAX);
@@ -155,9 +167,7 @@ impl Packs {
                 covered = covered.saturating_add(cold.size);
                 take.push(cold);
             }
-            let (objects, freed) = self.evict_these(take, spare).await?;
-            round.objects += objects;
-            round.bytes = round.bytes.saturating_add(freed);
+            let (objects, freed) = self.evict_these(take, spare, round).await?;
             need = need.saturating_sub(freed);
             if objects == 0 {
                 // Nothing left that is cold enough, or what was listed was used since.
@@ -165,7 +175,7 @@ impl Packs {
                 break;
             }
         }
-        Ok(round)
+        Ok(())
     }
 
     /// From now on, records every tree list stored through these packs, and every clone of
@@ -203,48 +213,65 @@ impl Packs {
         offload(move || call(&*index)).await
     }
 
-    /// Deletes the object of every note an earlier round left, and removes the note: the
-    /// objects finished.
-    async fn finish_evicting(&self) -> Result<u64, EvictError> {
-        let mut finished = 0;
+    /// Deletes the object of every note an earlier round left, and removes the note, counting
+    /// each finished in `finished`. The first failure of a page, in the order of the notes, is
+    /// the answer, once every one in flight has ended; the others are counted.
+    async fn finish_evicting(&self, finished: &mut u64) -> Result<(), EvictError> {
         loop {
             let page = self.ask(|index| index.evicting(MAX_BATCH)).await?;
             if page.is_empty() {
-                return Ok(finished);
+                return Ok(());
             }
             let done: Vec<Result<(), EvictError>> = stream::iter(page)
                 .map(|note| self.delete_noted(note))
                 .buffered(DELETES_IN_FLIGHT)
                 .collect()
                 .await;
+            let mut first = None;
             for each in done {
-                each?;
-                finished += 1;
+                match each {
+                    Ok(()) => *finished += 1,
+                    Err(error) => first = first.or(Some(error)),
+                }
+            }
+            if let Some(error) = first {
+                return Err(error);
             }
         }
     }
 
     /// Forgets each of `cold` that is still not used within `spare`, deletes its object, and
-    /// removes its note: the objects and bytes evicted. The first failure, in the order of
-    /// `cold`, is the answer, once every one in flight has ended.
+    /// removes its note, counting each evicted in `round`: the objects and bytes evicted. The
+    /// first failure, in the order of `cold`, is the answer, once every one in flight has
+    /// ended; the evictions that succeeded are counted all the same.
     async fn evict_these(
         &self,
         cold: Vec<Cold>,
         spare: Duration,
+        round: &mut PackEvictRound,
     ) -> Result<(u64, u64), EvictError> {
         let done: Vec<Result<Option<u64>, EvictError>> = stream::iter(cold)
             .map(|cold| self.evict_one(cold, spare))
             .buffered(DELETES_IN_FLIGHT)
             .collect()
             .await;
-        let (mut objects, mut bytes) = (0, 0_u64);
+        let (mut objects, mut bytes, mut first) = (0, 0_u64, None);
         for each in done {
-            if let Some(size) = each? {
-                objects += 1;
-                bytes = bytes.saturating_add(size);
+            match each {
+                Ok(Some(size)) => {
+                    objects += 1;
+                    bytes = bytes.saturating_add(size);
+                }
+                Ok(None) => {}
+                Err(error) => first = first.or(Some(error)),
             }
         }
-        Ok((objects, bytes))
+        round.objects += objects;
+        round.bytes = round.bytes.saturating_add(bytes);
+        match first {
+            None => Ok((objects, bytes)),
+            Some(error) => Err(error),
+        }
     }
 
     /// Forgets `cold` unless it was used within `spare`, then deletes its object: its size,
@@ -268,15 +295,16 @@ impl Packs {
 
     /// Deletes the object of `note`, and a tree list's L2 sidecar with it, then removes the
     /// note. The sidecar's delete is not the round's failure: one left behind is small, and
-    /// nothing reads it without its list.
+    /// nothing reads it without its list. A key no object can have (the index takes any text,
+    /// the store does not) has no object to delete, and its note is removed.
     async fn delete_noted(&self, note: Evicting) -> Result<(), EvictError> {
-        let failed = |source: ObjectStoreError| EvictError::Delete {
-            key: note.key.clone(),
-            source,
-        };
-        let object = ObjectKey::new(note.key.clone())
-            .map_err(|e| failed(ObjectStoreError::Protocol(e.to_string())))?;
-        self.store.delete(&object).await.map_err(failed)?;
+        if let Ok(object) = ObjectKey::new(note.key.clone()) {
+            let deleted = self.store.delete(&object).await;
+            deleted.map_err(|source| EvictError::Delete {
+                key: note.key.clone(),
+                source,
+            })?;
+        }
         let sidecar = note.key.strip_prefix(LIST_PREFIX).filter(|_| note.tree);
         let sidecar = sidecar.and_then(|id| ObjectKey::new(format!("{SIDECAR_PREFIX}{id}")).ok());
         if let Some(sidecar) = sidecar

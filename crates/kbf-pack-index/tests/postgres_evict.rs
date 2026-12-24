@@ -234,12 +234,12 @@ fn a_pack_an_older_release_wrote_is_ranked_and_evicted_by_when_it_was_recorded()
     assert_eq!(
         index.evict_pack("cas/f/old/1/2", MINUTES_10),
         Ok(Evicted::Used),
-        "a row with no use recorded less than unused_for ago was evicted"
+        "a row with no use recorded less than unused_for ago was not answered Used"
     );
     assert_eq!(
         index.evict_pack("cas/f/old/1/1", MINUTES_10),
         Ok(Evicted::Forgotten { rows: 0 }),
-        "a row with no use recorded long ago was not evicted"
+        "a row with no use recorded long ago was not answered Forgotten"
     );
 }
 

@@ -42,6 +42,7 @@ pub struct Index {
     fail_directories: AtomicU32,
     fail_record_directories: AtomicU32,
     fail_forget: AtomicU32,
+    used_before_evict: AtomicU32,
     keeps_no_directories: AtomicBool,
     /// Whether a record of Directory rows waits (inside the index call) until released.
     holds_records: Mutex<bool>,
@@ -62,6 +63,7 @@ impl Index {
             fail_directories: AtomicU32::new(0),
             fail_record_directories: AtomicU32::new(0),
             fail_forget: AtomicU32::new(0),
+            used_before_evict: AtomicU32::new(0),
             keeps_no_directories: AtomicBool::new(false),
             holds_records: Mutex::new(false),
             released: Condvar::new(),
@@ -111,6 +113,12 @@ impl Index {
     /// The next `n` forgets of a pack fail.
     pub fn fail_forget(&self, n: u32) {
         self.fail_forget.store(n, SeqCst);
+    }
+
+    /// The next `n` evictions of a pack find it used since it was listed, as a client's use
+    /// between the listing and the eviction does: `Evicted::Used`, and the pack is kept.
+    pub fn use_before_evict(&self, n: u32) {
+        self.used_before_evict.store(n, SeqCst);
     }
 
     /// The next `n` records fail.
@@ -240,6 +248,9 @@ impl PackIndex for Index {
     }
 
     fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
+        if fires(&self.used_before_evict) {
+            return Ok(Evicted::Used);
+        }
         self.inner.evict_pack(key, unused_for)
     }
 

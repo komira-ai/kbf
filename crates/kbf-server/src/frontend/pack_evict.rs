@@ -97,14 +97,16 @@ impl EvictMetrics {
         self.rounds.subscribe()
     }
 
-    /// Counts the outcome of a round, then the round.
-    fn finished(&self, round: &Result<PackEvictRound, kbf_front::EvictError>) {
-        match round {
-            Ok(round) => {
+    /// Counts what a round evicted, whether or not it ended early, and how it ended, then the
+    /// round. The measure and the shortfall are those of a round that ended; one that failed
+    /// leaves the last ones.
+    fn finished(&self, round: &PackEvictRound, ended: &Result<(), kbf_front::EvictError>) {
+        self.evicted_objects
+            .fetch_add(round.objects, Ordering::Relaxed);
+        self.evicted_bytes.fetch_add(round.bytes, Ordering::Relaxed);
+        match ended {
+            Ok(()) => {
                 self.used.store(round.held, Ordering::Relaxed);
-                self.evicted_objects
-                    .fetch_add(round.objects, Ordering::Relaxed);
-                self.evicted_bytes.fetch_add(round.bytes, Ordering::Relaxed);
                 self.short.store(round.short, Ordering::Relaxed);
             }
             Err(error) => {
@@ -220,8 +222,8 @@ impl PackEvictor {
                 never_used: started.elapsed() >= EVICT_SPARE,
                 leading: &*self.is_leader,
             };
-            let round = self.packs.evict_round(&plan).await;
-            self.metrics.finished(&round);
+            let (round, ended) = self.packs.evict_round(&plan).await;
+            self.metrics.finished(&round, &ended);
             tokio::select! {
                 () = tokio::time::sleep(EVICT_EVERY) => {}
                 () = waits.full() => {}

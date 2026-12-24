@@ -90,7 +90,8 @@ async fn unrecorded_lists_past_ninety_percent_are_held_and_evicted() {
         never_used: true,
         leading: &leading,
     };
-    let round = packs.evict_round(&plan).await.expect("a round");
+    let (round, ended) = packs.evict_round(&plan).await;
+    ended.expect("a round");
 
     assert_eq!(
         round,
@@ -145,6 +146,21 @@ async fn a_recorded_list_grows_to_count_its_sidecar() {
         rig.index.record_pack(&recorded).map(|r| r.created),
         Ok(false)
     );
+}
+
+/// Asserts that a list the pass deletes is not held: with the evictor on, an old list no one
+/// records is deleted with its sidecar, and the index is left empty, not given a row for an
+/// object that is gone.
+#[tokio::test]
+async fn a_list_the_pass_deletes_is_not_held() {
+    let rig = Rig::new().await;
+    rig.list(1, 1000, OLD).await;
+
+    let report = holding(&rig, true).sweep_once().await;
+
+    assert_eq!((report.deleted_lists, report.held, report.grown), (1, 0, 0));
+    assert_eq!(rig.index.held(), Ok(Held::default()));
+    assert!(rig.keys().is_empty(), "{:?}", rig.keys());
 }
 
 /// Asserts that a collector of a frontend with no evictor records nothing: the lists it keeps

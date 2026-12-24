@@ -10,10 +10,9 @@ use crate::{BlobDigest, PackInfo, micros};
 /// Writes `now` as the last use of the pack under `key`, unless its last use is within
 /// [`USE_QUANTUM`] of `now`.
 pub(super) fn used(state: &mut State, key: &str, now: i64) {
-    let stale = now.saturating_sub(micros(USE_QUANTUM));
-    if let Some(row) = state.packs.get_mut(key)
-        && row.used_us.is_none_or(|used| used < stale)
-    {
+    let stale_before = now.saturating_sub(micros(USE_QUANTUM));
+    let recorded = state.packs.get_mut(key);
+    if let Some(row) = recorded.filter(|row| row.used_us.is_none_or(|used| used < stale_before)) {
         row.used_us = Some(now);
     }
 }

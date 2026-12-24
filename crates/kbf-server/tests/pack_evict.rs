@@ -16,7 +16,7 @@ use kbf_objstore::{
 use kbf_pack::{PackKeys, WriterKind};
 use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_pack_index::{BlobDigest, PackIndex};
-use kbf_server::frontend::{self, EvictMetrics, FrontendFlags, PackEvictor};
+use kbf_server::frontend::{self, EVICT_EVERY, EvictMetrics, FrontendFlags, PackEvictor};
 use kbf_state::ManualClock;
 use kbf_types::Digest;
 
@@ -84,10 +84,12 @@ fn a_size_without_a_pack_store_is_refused() {
 }
 
 /// A memory store that answers a create-only write 507 InsufficientStorage while it is armed,
-/// as a SeaweedFS volume server with no room does, and otherwise is a memory store.
+/// as a SeaweedFS volume server with no room does, refuses every delete while told to, and
+/// otherwise is a memory store.
 struct Roomy {
     inner: MemoryStore,
     full: AtomicBool,
+    refuses_deletes: AtomicBool,
 }
 
 impl ObjectStore for Roomy {
@@ -120,6 +122,13 @@ impl ObjectStore for Roomy {
     }
 
     async fn delete(&self, key: &ObjectKey) -> Result<(), ObjectStoreError> {
+        if self.refuses_deletes.load(Ordering::SeqCst) {
+            return Err(ObjectStoreError::Service {
+                status: 403,
+                code: "AccessDenied".to_owned(),
+                message: "no deletes".to_owned(),
+            });
+        }
         self.inner.delete(key).await
     }
 
@@ -150,6 +159,7 @@ impl Rig {
                 object_lock: false,
             }),
             full: AtomicBool::new(false),
+            refuses_deletes: AtomicBool::new(false),
         });
         let clock = Arc::new(ManualClock::default());
         let index = Arc::new(MemoryPackIndex::new(Arc::clone(&clock) as _));
@@ -413,21 +423,75 @@ async fn an_evicted_blob_is_uploaded_again() {
 }
 
 /// Asserts that a write the store refuses for want of room (a 507) is that write's failure,
-/// counted once in the store's refusals, and that the evictor goes on to its next round after it.
+/// counted once in the store's refusals, and that it wakes a round at once: a follower's first
+/// round evicts nothing from a full store; once it leads, the refusal wakes a second round, which
+/// evicts the cold pack, before the paused runtime clock has reached the interval of the rounds,
+/// so no timer started it.
 #[tokio::test(start_paused = true)]
 async fn a_write_refused_for_want_of_room_wakes_a_round() {
     let rig = Rig::new();
-    rig.put(1, 700).await;
-    let mut started = rig.start(1_000_000);
+    let cold = rig.put(1, 700).await;
+    rig.clock.advance(Duration::from_secs(3 * 3600));
+    rig.put(2, 300).await;
+    rig.leader.store(false, Ordering::SeqCst);
+    let mut started = rig.start(rig.held());
     started.rounds(1).await;
+    let first = tokio::time::Instant::now();
+    assert_eq!(
+        value(&started.render(), "kbf_pack_evicted_objects_total"),
+        0
+    );
     assert_eq!(rig.packs.store_waits().refused_full(), 0);
+    rig.leader.store(true, Ordering::SeqCst);
     rig.store.full.store(true, Ordering::SeqCst);
     let bytes = Bytes::from_static(b"refused for want of room");
     let digest = kbf_segments::sha256(&bytes);
+
     let refused = rig.packs.put(vec![(digest, bytes)]).await;
+    started.rounds(2).await;
+
     assert!(refused.is_err());
     assert_eq!(rig.packs.store_waits().refused_full(), 1);
+    assert!(
+        tokio::time::Instant::now() < first + EVICT_EVERY,
+        "the second round waited for the timer, not the refusal"
+    );
+    assert_eq!(
+        value(&started.render(), "kbf_pack_evicted_objects_total"),
+        1
+    );
+    assert!(rig.forgotten(&cold));
+}
+
+/// Asserts that a round that fails is counted and the evictor goes on: with every delete
+/// refused, the first round forgets the cold pack and fails on its delete, so it counts one
+/// failure, evicts nothing, and still advances the round counter; the next round, with deletes
+/// answered, finishes that delete, fails nothing more and measures what is held.
+#[tokio::test(start_paused = true)]
+async fn a_failed_round_is_counted_and_the_next_round_runs() {
+    let rig = Rig::new();
+    let cold = rig.put(1, 700).await;
+    rig.clock.advance(Duration::from_secs(3 * 3600));
+    rig.put(2, 300).await;
+    let packs = rig.objects().await;
+    rig.store.refuses_deletes.store(true, Ordering::SeqCst);
+    let mut started = rig.start(rig.held());
+
+    started.rounds(1).await;
+    let out = started.render();
+    rig.store.refuses_deletes.store(false, Ordering::SeqCst);
+
+    assert_eq!(value(&out, "kbf_pack_evict_failures_total"), 1);
+    assert_eq!(value(&out, "kbf_pack_evicted_objects_total"), 0);
+    assert!(rig.forgotten(&cold));
+    assert_eq!(
+        rig.objects().await,
+        packs,
+        "the cold pack's object is still there"
+    );
     started.rounds(2).await;
     let out = started.render();
-    assert_eq!(value(&out, "kbf_pack_store_size_bytes"), 1_000_000);
+    assert_eq!(value(&out, "kbf_pack_evict_failures_total"), 1);
+    assert_eq!(rig.objects().await, packs - 1);
+    assert_eq!(value(&out, "kbf_pack_store_used_bytes"), rig.held());
 }

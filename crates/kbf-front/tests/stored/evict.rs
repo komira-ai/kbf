@@ -15,8 +15,8 @@ use futures::FutureExt as _;
 use kbf_front::large_backfill::LargeStore as _;
 use kbf_front::{EVICT_SPARE, EvictError, EvictPlan, PackEvictRound};
 use kbf_objstore::ObjectKey;
-use kbf_pack_index::PackIndex as _;
 use kbf_pack_index::evict::{Evicted, Held};
+use kbf_pack_index::{NewPack, PackIndex as _};
 use kbf_types::Digest;
 use tonic::Code;
 
@@ -76,16 +76,18 @@ fn age(rig: &Rig) {
 
 /// A round over a store of `size` bytes, as the leader runs it.
 async fn evict(rig: &Rig, size: u64) -> PackEvictRound {
-    let round = try_evict(rig, size, &|| true).await;
-    round.expect("a round")
+    let (round, ended) = try_evict(rig, size, &|| true).await;
+    ended.expect("a round");
+    round
 }
 
-/// A round over a store of `size` bytes, `leading` saying whether this frontend leads.
+/// A round over a store of `size` bytes, `leading` saying whether this frontend leads: what it
+/// did, and how it ended.
 async fn try_evict(
     rig: &Rig,
     size: u64,
     leading: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<PackEvictRound, EvictError> {
+) -> (PackEvictRound, Result<(), EvictError>) {
     let plan = EvictPlan {
         size,
         spare: EVICT_SPARE,
@@ -267,9 +269,10 @@ async fn a_follower_evicts_nothing_and_says_it_did_not_lead() {
     let each = packs[0].size;
     age(&rig);
 
-    let round = try_evict(&rig, 11 * each, &|| false).await;
+    let (round, ended) = try_evict(&rig, 11 * each, &|| false).await;
 
-    assert_eq!(round.expect("a round"), PackEvictRound::default());
+    ended.expect("a round");
+    assert_eq!(round, PackEvictRound::default());
     assert!(
         missing(&rig, &digests(&packs))
             .await
@@ -290,9 +293,9 @@ async fn a_leader_that_loses_the_lead_before_its_first_page_evicts_nothing() {
     let asked = AtomicUsize::new(0);
     let first_only = || asked.fetch_add(1, SeqCst) == 0;
 
-    let round = try_evict(&rig, 11 * each, &first_only).await;
+    let (round, ended) = try_evict(&rig, 11 * each, &first_only).await;
 
-    let round = round.expect("a round");
+    ended.expect("a round");
     assert_eq!((round.objects, round.bytes), (0, 0));
     assert!(asked.load(SeqCst) >= 2, "asked again before the page");
     assert!(
@@ -318,8 +321,17 @@ async fn the_rows_go_before_the_object_and_the_next_round_finishes_a_failed_dele
     age(&rig);
     rig.store.fail_over_for(HOUR);
 
-    let refused = try_evict(&rig, 10 * each, &|| true).await;
+    let (round, refused) = try_evict(&rig, 10 * each, &|| true).await;
 
+    let measured = PackEvictRound {
+        led: true,
+        held: 9 * each,
+        ..PackEvictRound::default()
+    };
+    assert_eq!(
+        round, measured,
+        "nothing was deleted, so nothing is counted"
+    );
     match refused.expect_err("the store failed") {
         EvictError::Delete { key, .. } => assert_eq!(key, packs[0].key),
         other => panic!("not a refused delete: {other}"),
@@ -534,4 +546,177 @@ async fn a_write_refused_for_want_of_room_wakes_the_evictor() {
     assert_eq!(waits.refused_full(), 1);
     assert_eq!(waits.full().now_or_never(), Some(()));
     assert_eq!(waits.full().now_or_never(), None);
+}
+
+/// Asserts that a round that ends on a refused delete still counts the deletes that succeeded:
+/// in a store of 10 packs' room holding 10, the two oldest are to go; the store refuses the
+/// delete of the second, so the round ends with that refusal (`EvictError::Delete` naming it)
+/// and counts the first, which it deleted, as evicted; the second's note waits for the next
+/// round.
+#[tokio::test]
+async fn a_round_that_ends_on_a_refused_delete_counts_the_deletes_that_succeeded() {
+    let rig = Rig::unretried().await;
+    let packs = fill(&rig, 10).await;
+    let each = packs[0].size;
+    age(&rig);
+    rig.store.fail_delete_of(&packs[1].key);
+
+    let (round, ended) = try_evict(&rig, 10 * each, &|| true).await;
+
+    match ended.expect_err("a delete was refused") {
+        EvictError::Delete { key, .. } => assert_eq!(key, packs[1].key),
+        other => panic!("not a refused delete: {other}"),
+    }
+    let want = PackEvictRound {
+        led: true,
+        held: 10 * each,
+        objects: 1,
+        bytes: each,
+        ..PackEvictRound::default()
+    };
+    assert_eq!(round, want);
+    assert!(rig.store.held(&packs[0].key).await.is_none());
+    assert!(rig.store.held(&packs[1].key).await.is_some());
+    assert_eq!(waiting(&rig), [packs[1].key.clone()]);
+}
+
+/// Asserts that the deletes an earlier round left are counted one by one: of two notes whose
+/// objects are still in the store, the store refuses the delete of the second; the round ends
+/// with that refusal, counts the first as finished, and leaves the second's note.
+#[tokio::test]
+async fn finishing_the_notes_counts_those_deleted_before_a_refusal() {
+    let rig = Rig::unretried().await;
+    let packs = fill(&rig, 2).await;
+    age(&rig);
+    for pack in &packs {
+        let forgot = rig.index.evict_pack(&pack.key, EVICT_SPARE);
+        assert_eq!(forgot.expect("forgotten"), Evicted::Forgotten { rows: 1 });
+    }
+    rig.store.fail_delete_of(&packs[1].key);
+
+    let (round, ended) = try_evict(&rig, 100 * packs[0].size, &|| true).await;
+
+    match ended.expect_err("a delete was refused") {
+        EvictError::Delete { key, .. } => assert_eq!(key, packs[1].key),
+        other => panic!("not a refused delete: {other}"),
+    }
+    let want = PackEvictRound {
+        led: true,
+        finished: 1,
+        ..PackEvictRound::default()
+    };
+    assert_eq!(round, want);
+    assert!(rig.store.held(&packs[0].key).await.is_none());
+    assert_eq!(waiting(&rig), [packs[1].key.clone()]);
+}
+
+/// Asserts that a sidecar the store does not delete does not fail the round: the tree list is
+/// evicted and counted and its note removed, and the sidecar is left in the store.
+#[tokio::test]
+async fn a_sidecar_the_store_does_not_delete_is_left_and_the_list_is_evicted() {
+    let rig = Rig::unretried().await;
+    let id = blob_len(12, 3).0.hash_hex();
+    let (list, sidecar) = (format!("cas/l/{id}"), format!("cas/l2/{id}"));
+    rig.store.seed(&list, &[7; 300]).await;
+    rig.store.seed(&sidecar, b"its sidecar").await;
+    rig.stored.packs().hold_trees();
+    let key = ObjectKey::new(&list).expect("a key");
+    rig.stored.packs().hold_tree(&key, 300).await;
+    age(&rig);
+    rig.store.fail_delete_of(&sidecar);
+
+    let round = evict(&rig, 300).await;
+
+    let want = PackEvictRound {
+        led: true,
+        held: 300,
+        objects: 1,
+        bytes: 300,
+        ..PackEvictRound::default()
+    };
+    assert_eq!(round, want);
+    assert_eq!(rig.store.keys().await, [sidecar]);
+    assert!(waiting(&rig).is_empty());
+    assert_eq!(held(&rig), Held::default());
+}
+
+/// Asserts that a tree list the index fails to record is left unrecorded and its write goes on:
+/// with one record failing, the list is not in the index; the next record of it is.
+#[tokio::test]
+async fn a_tree_list_the_index_fails_to_record_is_not_counted_and_the_next_record_is() {
+    let rig = Rig::new().await;
+    let list = format!("cas/l/{}", blob_len(13, 3).0.hash_hex());
+    let key = ObjectKey::new(&list).expect("a key");
+    rig.stored.packs().hold_trees();
+    rig.index.fail_record(1);
+
+    rig.stored.packs().hold_tree(&key, 300).await;
+
+    assert_eq!(rig.index.inner.pack(&list), Ok(None));
+    rig.stored.packs().hold_tree(&key, 300).await;
+    let recorded = rig.index.inner.pack(&list).map(|p| p.map(|p| p.size));
+    assert_eq!(recorded, Ok(Some(300)));
+}
+
+/// Asserts that an object the index records under a key no object can have (a `..` segment;
+/// the index takes any text) is forgotten with no delete: the round evicts and counts it, and
+/// leaves no note that every later round would fail on.
+#[tokio::test]
+async fn a_key_no_object_can_have_is_forgotten_without_a_delete() {
+    let rig = Rig::new().await;
+    let odd = NewPack {
+        key: "cas/f/w/../1".to_owned(),
+        writer: "w".to_owned(),
+        size: 100,
+        blobs: Vec::new(),
+    };
+    rig.index.inner.record_pack(&odd).expect("recorded");
+    age(&rig);
+
+    let round = evict(&rig, 100).await;
+
+    let want = PackEvictRound {
+        led: true,
+        held: 100,
+        objects: 1,
+        bytes: 100,
+        ..PackEvictRound::default()
+    };
+    assert_eq!(round, want);
+    assert!(waiting(&rig).is_empty());
+    assert_eq!(held(&rig), Held::default());
+}
+
+/// Asserts that a pack found used between the listing and its eviction (`Evicted::Used`) is
+/// passed over, not counted and not deleted by that eviction, and the round goes on: in a store
+/// of 10 packs' room holding 10, the two oldest are to go; one of the first page's two
+/// evictions answers `Used`, so the round lists again and evicts the pack that answer kept,
+/// two objects in all, and the third pack stays.
+#[tokio::test]
+async fn a_pack_used_before_its_eviction_is_passed_over_and_the_round_goes_on() {
+    let rig = Rig::new().await;
+    let packs = fill(&rig, 10).await;
+    let each = packs[0].size;
+    age(&rig);
+    rig.index.use_before_evict(1);
+
+    let round = evict(&rig, 10 * each).await;
+
+    let want = PackEvictRound {
+        led: true,
+        held: 10 * each,
+        objects: 2,
+        bytes: 2 * each,
+        ..PackEvictRound::default()
+    };
+    assert_eq!(round, want);
+    assert!(rig.store.held(&packs[0].key).await.is_none());
+    assert!(rig.store.held(&packs[1].key).await.is_none());
+    assert!(rig.store.held(&packs[2].key).await.is_some());
+}
+
+/// The keys whose eviction is noted and not finished.
+fn waiting(rig: &Rig) -> Vec<String> {
+    let notes = rig.index.inner.evicting(10).expect("listed");
+    notes.into_iter().map(|note| note.key).collect()
 }
