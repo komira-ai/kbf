@@ -13,8 +13,12 @@
 //! is written once a quantum), locking them in id order and skipping a row another
 //! transaction holds: a read never waits on a write, and two never wait on each other.
 //!
-//! **A schema without the table.** It is created by migration 6. A call on it before is
-//! [`PackIndexError::NotMigrated`].
+//! **A schema before migration 6.** [`PostgresPackIndex::open`] reads whether the schema has
+//! `pack_evicting` ([`USES`]). On one that has not, a record, `locate` and `find_missing` run
+//! the release before's statements ([`LOCATE_BEFORE_USES`], [`MISSING_BEFORE_USES`]), which
+//! write no use, and the five calls are [`PackIndexError::NotMigrated`]: a release runs on a
+//! database its installer has not migrated yet, and evicts once it has and the index is
+//! opened again.
 
 use std::time::Duration;
 
@@ -43,6 +47,27 @@ macro_rules! using {
         )
     };
 }
+
+/// Whether the schema has the last uses: `pack_evicting`, which migration 6 creates with
+/// `pack.used_us`.
+pub(super) const USES: &str = "SELECT to_regclass('pack_evicting') IS NOT NULL";
+
+/// [`LOCATE`] on a schema before migration 6: `$1` hashes, `$2` sizes, and no use written.
+pub(super) const LOCATE_BEFORE_USES: &str = concat!(
+    "SELECT r.ord, p.key, b.off, b.size, b.last_touch_us ",
+    "FROM UNNEST($1::bytea[], $2::bigint[]) ",
+    "WITH ORDINALITY AS r(hash, size, ord) ",
+    "JOIN blob b ON b.hash = r.hash AND b.size = r.size ",
+    "JOIN pack p ON p.pack_id = b.pack_id"
+);
+
+/// [`MISSING`] on a schema before migration 6: `$1` hashes, `$2` sizes, and no use written.
+pub(super) const MISSING_BEFORE_USES: &str = concat!(
+    "SELECT r.ord FROM UNNEST($1::bytea[], $2::bigint[]) ",
+    "WITH ORDINALITY AS r(hash, size, ord) ",
+    "WHERE NOT EXISTS (SELECT 1 FROM blob b WHERE b.hash = r.hash AND b.size = r.size) ",
+    "ORDER BY r.ord"
+);
 
 /// `$1` hashes, `$2` sizes, `$3` the time, `$4` the quantum: for each digest that has a row,
 /// its place in the question, its pack's key, offset, length and touch time.
@@ -112,6 +137,15 @@ const EVICTING: &str =
 const EVICTED: &str = "DELETE FROM pack_evicting WHERE key = $1";
 
 impl PostgresPackIndex {
+    /// [`PackIndexError::NotMigrated`] on a schema before migration 6, for the five calls.
+    pub(super) fn migrated(&self) -> Result<(), PackIndexError> {
+        if self.uses {
+            Ok(())
+        } else {
+            Err(PackIndexError::NotMigrated)
+        }
+    }
+
     /// The injected clock's time, for the statements that read the database's when it is
     /// null.
     pub(super) fn injected_now(&self) -> Option<i64> {

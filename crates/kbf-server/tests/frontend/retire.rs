@@ -6,10 +6,11 @@
 //! on it; the open executions of a drain are in `frontend_drain.rs`. The routes'
 //! answers on a frontend with no state store need no Postgres.
 
+use kbf_pack_index::schema::test_database;
 use kbf_server::api::FRONTEND_RETIRE;
 use kbf_server::frontend::start_frontend;
 use kbf_server::{Drain, ServeError, StateStoreUri};
-use kbf_state::postgres::{PostgresConfig, PostgresStore, TestDatabase, test_database};
+use kbf_state::postgres::{PostgresConfig, PostgresStore, TestDatabase};
 use serde_json::json;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -213,7 +214,7 @@ fn off_runtime<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     })
 }
 
-/// A database of its own on the test server, with the state schema, made and dropped off
+/// A database of its own on the test server, with the schema a kbf release embeds, made and dropped off
 /// the runtime (see [`off_runtime`]), so that it is also dropped when a test fails.
 struct Database(Option<TestDatabase>);
 

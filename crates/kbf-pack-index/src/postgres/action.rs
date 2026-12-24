@@ -60,10 +60,11 @@ impl PostgresPackIndex {
         packs: &[(usize, &NewPack, Rows)],
         total: usize,
         now: i64,
+        uses: bool,
     ) -> Result<ActionPut, PackIndexError> {
         let mut recorded: Vec<Option<Recorded>> = vec![None; total];
         for (place, pack, rows) in packs {
-            recorded[*place] = Some(Self::record_in(client, pack, rows, now)?);
+            recorded[*place] = Some(Self::record_in(client, pack, rows, now, uses)?);
         }
         let (hash, size) = (action.hash.to_vec(), big(action.size));
         let args: [&(dyn ToSql + Sync); 4] = [&hash, &size, &result, &now];
@@ -109,7 +110,15 @@ impl ActionStore for PostgresPackIndex {
         let now = self.now(session.conn())?;
         let client = session.conn();
         client.batch_execute("BEGIN").map_err(failed)?;
-        let put = Self::put_in(client, action, result, &checked, packs.len(), now);
+        let put = Self::put_in(
+            client,
+            action,
+            result,
+            &checked,
+            packs.len(),
+            now,
+            self.uses,
+        );
         let end = match &put {
             Ok(_) => "COMMIT",
             Err(_) => "ROLLBACK",

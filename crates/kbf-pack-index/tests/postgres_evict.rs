@@ -1,8 +1,9 @@
 //! The eviction of packs on a real Postgres server: the conformance clauses (the ones
 //! `tests/evict_memory.rs` runs against the in-memory index), and what is Postgres's alone: a
 //! pack row an older release wrote has no last use and is ranked and evicted by the time it was
-//! recorded, an older release's record still works on the new schema, and the migration's
-//! column, index and table are the ones the rules are specified by.
+//! recorded, an older release's record still works on the new schema, this release still
+//! records and reads on a schema before the migration and refuses to evict there, and the
+//! migration's column, index and table are the ones the rules are specified by.
 //!
 //! The tests need a server and fail without one: `KBF_TEST_POSTGRES_URL` names a database
 //! they may create and drop schemas in. Every time is the manual clock's.
@@ -24,9 +25,10 @@ use kbf_pack_index::evict_conformance::{
 };
 use kbf_pack_index::postgres::{PostgresPackBackend, PostgresPackIndex};
 use kbf_pack_index::schema::{self as pack_schema, test_database};
-use kbf_pack_index::{BlobDigest, NewPack, PackBlob, PackIndex};
+use kbf_pack_index::{BlobDigest, NewPack, PackBlob, PackIndex, PackIndexError};
 use kbf_state::ManualClock;
-use kbf_state::postgres::PostgresConfig;
+use kbf_state::postgres::schema as state_schema;
+use kbf_state::postgres::{PostgresConfig, TestDatabase};
 use postgres::{Client, NoTls};
 
 fn backend() -> PostgresPackBackend {
@@ -278,6 +280,72 @@ fn an_older_releases_record_still_works_on_the_new_schema() {
     let row = client.query_one(older_query, &[]).expect("the older query");
     assert_eq!(row.get::<_, String>(0), "cas/f/old/1/1");
     assert_eq!(row.get::<_, i64>(2), 26);
+}
+
+/// Asserts that an index opened on a schema at the L2 cells (the release before the last uses)
+/// records, records again, locates and finds missing as that release does, that the five
+/// eviction calls are `NotMigrated` there, and that once migration 6 has run an index opened
+/// again counts the pack as held and lists it as never used: a release runs on a database its
+/// installer has not migrated yet.
+#[test]
+fn a_schema_before_the_last_uses_records_and_reads_and_refuses_to_evict() {
+    let db = TestDatabase::empty();
+    let config = PostgresConfig::parse(&db.url()).expect("parses");
+    state_schema::apply(
+        &config,
+        &pack_schema::embedded(),
+        pack_schema::L2_CELLS_VERSION,
+    )
+    .expect("the release before the last uses");
+    let index = PostgresPackIndex::open(&config).expect("opens before migration 6");
+    let blob = BlobDigest {
+        hash: [5; 32],
+        size: 10,
+    };
+    let pack = NewPack {
+        key: "cas/f/fe/1/1".to_owned(),
+        writer: "f/fe".to_owned(),
+        size: 26,
+        blobs: vec![PackBlob {
+            digest: blob,
+            offset: 0,
+        }],
+    };
+    assert!(index.record_pack(&pack).expect("records").created);
+    assert!(!index.record_pack(&pack).expect("records again").created);
+    let located = index.locate(&[blob]).expect("locates");
+    assert_eq!(
+        located[0].as_ref().map(|l| l.pack_key.as_str()),
+        Some("cas/f/fe/1/1")
+    );
+    let other = BlobDigest {
+        hash: [6; 32],
+        size: 10,
+    };
+    assert_eq!(index.find_missing(&[blob, other]), Ok(vec![other]));
+    assert_eq!(index.held(), Err(PackIndexError::NotMigrated));
+    assert_eq!(
+        index.coldest(Duration::ZERO, true, 10),
+        Err(PackIndexError::NotMigrated)
+    );
+    assert_eq!(
+        index.evict_pack(&pack.key, Duration::ZERO),
+        Err(PackIndexError::NotMigrated)
+    );
+    assert_eq!(index.evicting(10), Err(PackIndexError::NotMigrated));
+    assert_eq!(index.evicted(&pack.key), Err(PackIndexError::NotMigrated));
+    drop(index);
+    state_schema::apply(
+        &config,
+        &pack_schema::embedded(),
+        pack_schema::PACK_USE_VERSION,
+    )
+    .expect("migration 6");
+    let again = PostgresPackIndex::open(&config).expect("opens after migration 6");
+    assert_eq!(again.held().map(|h| (h.objects, h.bytes)), Ok((1, 26)));
+    let cold = again.coldest(Duration::ZERO, true, 10).expect("listed");
+    let cold: Vec<(&str, Option<i64>)> = cold.iter().map(|c| (c.key.as_str(), c.used_us)).collect();
+    assert_eq!(cold, [("cas/f/fe/1/1", None)]);
 }
 
 /// Asserts that migration 6 is recorded as `pack_use`, `expand`; that it makes the nullable
