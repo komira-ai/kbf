@@ -12,6 +12,7 @@ use kbf_objstore::ObjectStore;
 use kbf_pack::{PackKeys, WriterKind};
 use kbf_pack_index::action::{ActionEntry, ActionPut, ActionStore};
 use kbf_pack_index::directory::NewDirectory;
+use kbf_pack_index::evict::{Cold, Evicted, Evicting, Held};
 use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_pack_index::{
     BlobDigest, Forgot, Location, NewPack, PackIndex, PackIndexError, PackInfo, Recorded,
@@ -223,6 +224,31 @@ impl PackIndex for Index {
             return Err(PackIndexError::NotMigrated);
         }
         self.inner.record_directories(directories)
+    }
+
+    fn held(&self) -> Result<Held, PackIndexError> {
+        self.inner.held()
+    }
+
+    fn coldest(
+        &self,
+        unused_for: Duration,
+        never_used: bool,
+        limit: usize,
+    ) -> Result<Vec<Cold>, PackIndexError> {
+        self.inner.coldest(unused_for, never_used, limit)
+    }
+
+    fn evict_pack(&self, key: &str, unused_for: Duration) -> Result<Evicted, PackIndexError> {
+        self.inner.evict_pack(key, unused_for)
+    }
+
+    fn evicting(&self, limit: usize) -> Result<Vec<Evicting>, PackIndexError> {
+        self.inner.evicting(limit)
+    }
+
+    fn evicted(&self, key: &str) -> Result<bool, PackIndexError> {
+        self.inner.evicted(key)
     }
 }
 

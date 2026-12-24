@@ -30,7 +30,7 @@ use crate::execute_walk::action_tree;
 use crate::rig::{Rig, blob_len, blob_of, index_form};
 
 /// The result a client gets for `action`.
-async fn get(rig: &Rig, action: &Digest) -> Result<ActionResult, Status> {
+pub async fn get(rig: &Rig, action: &Digest) -> Result<ActionResult, Status> {
     let got = ActionCacheClient::new(rig.front.clone())
         .get_action_result(GetActionResultRequest {
             action_digest: Some(proto(action)),
@@ -41,7 +41,7 @@ async fn get(rig: &Rig, action: &Digest) -> Result<ActionResult, Status> {
 }
 
 /// A result whose one output file is `output`.
-fn names(output: &Digest) -> ActionResult {
+pub fn names(output: &Digest) -> ActionResult {
     ActionResult {
         output_files: vec![OutputFile {
             path: "out".to_owned(),
@@ -53,14 +53,14 @@ fn names(output: &Digest) -> ActionResult {
 }
 
 /// Uploads every blob of `blobs` as a client does.
-async fn upload(rig: &Rig, blobs: &[(Digest, Bytes)]) {
+pub async fn upload(rig: &Rig, blobs: &[(Digest, Bytes)]) {
     let items = blobs.iter().map(|(d, b)| item(d, b)).collect();
     update(rig, items).await.expect("uploaded");
 }
 
 /// An Execution service over the rig's backend whose dispatch queues what it is given, and that
 /// queue.
-fn service(rig: &Rig) -> (ExecutionService<Queue>, Arc<Queue>) {
+pub fn service(rig: &Rig) -> (ExecutionService<Queue>, Arc<Queue>) {
     let (_, closing) = kbf_front::closing();
     let queue = Arc::new(Queue::default());
     let service = ExecutionService::with_authorizers(
@@ -73,7 +73,7 @@ fn service(rig: &Rig) -> (ExecutionService<Queue>, Arc<Queue>) {
 }
 
 /// The code an Execute of `action` is answered with: OK once its stream is open.
-async fn execute(service: &ExecutionService<Queue>, action: &Digest) -> Code {
+pub async fn execute(service: &ExecutionService<Queue>, action: &Digest) -> Code {
     let request = ExecuteRequest {
         instance_name: "main".to_owned(),
         action_digest: Some(proto(action)),

@@ -71,6 +71,8 @@ pub mod directory;
 #[cfg(any(test, feature = "test-support"))]
 pub mod directory_conformance;
 #[cfg(any(test, feature = "test-support"))]
+pub mod evict_conformance;
+#[cfg(any(test, feature = "test-support"))]
 pub mod memory;
 #[cfg(feature = "postgres")]
 pub mod postgres;

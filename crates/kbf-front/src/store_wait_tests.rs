@@ -972,3 +972,6 @@ async fn each_retry_is_logged_with_its_call_its_cause_and_its_wait() {
         assert!(line.contains(field), "{field}: {line}");
     }
 }
+
+#[path = "store_wait_full_tests.rs"]
+mod full;
