@@ -152,7 +152,7 @@ impl Rig {
             full: AtomicBool::new(false),
         });
         let clock = Arc::new(ManualClock::default());
-        let index = Arc::new(MemoryPackIndex::new(Arc::clone(&clock)));
+        let index = Arc::new(MemoryPackIndex::new(Arc::clone(&clock) as _));
         let dynamic: Arc<dyn PackIndex> = Arc::clone(&index) as Arc<dyn PackIndex>;
         let keys = PackKeys::new(WriterKind::Frontend, "fe1", "boot1").expect("keys");
         let packs =
@@ -166,9 +166,9 @@ impl Rig {
         }
     }
 
-    /// Stores one blob of `len` bytes, made of `salt`, in a pack of its own.
-    async fn put(&self, salt: u8, len: usize) -> Digest {
-        let bytes = Bytes::from(vec![salt; len]);
+    /// Stores one blob of `len` bytes, every byte `fill`, in a pack of its own.
+    async fn put(&self, fill: u8, len: usize) -> Digest {
+        let bytes = Bytes::from(vec![fill; len]);
         let digest = kbf_segments::sha256(&bytes);
         self.packs
             .put(vec![(digest, bytes)])
@@ -335,7 +335,7 @@ async fn at_the_boundary() -> (Rig, Digest, u64) {
     for len in 10..400 {
         rig.put(2, len).await;
         let held = rig.held();
-        if held % 9 == 0 {
+        if held.is_multiple_of(9) {
             return (rig, cold, held / 9 * 10);
         }
     }
