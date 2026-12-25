@@ -6,6 +6,7 @@
 //! hosts do to the test. Time is real, and the executor reads its jobs every few milliseconds:
 //! a test waits for an event, bounded, and never asserts how long anything took.
 
+mod arch;
 mod classes;
 mod driver;
 mod fuse;
