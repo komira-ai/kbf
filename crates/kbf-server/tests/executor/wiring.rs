@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use js_proto::v1::{NetworkLevel, mount};
+use js_proto::v1::{JobSpec, NetworkLevel, mount};
 use kbf_front::action_tree::{BaseFacts, BaseTree};
 use kbf_front::prepare_run::{ClosureLimits, PrepareTook, collect_closure_keeping};
 use kbf_front::{
-    Backend, Cache, CacheStorage, Described, Dispatch as _, Finished, PackKeyMint, PackSettings,
-    Packs, Recorder, SegmentsConfig, Stage, Submission, VerifiedBlob,
+    Backend, Cache, CacheStorage, Described, Dispatch as _, Finished, MemoryMetaLog, PackKeyMint,
+    PackSettings, Packs, Recorder, SegmentsConfig, Stage, Submission, VerifiedBlob,
 };
 use kbf_job_client::fake::{Call, FakeJobServer, TOKEN};
 use kbf_objstore::{Capabilities, MemoryStore, ObjectKey, ObjectStore as _};
@@ -24,12 +24,13 @@ use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_proto::reapi::platform::Property;
 use kbf_proto::reapi::{Action, Command, Directory, Platform};
 use kbf_server::executor::{
-    Metrics, MintedDir, PrepareError, PreparedPutDir, RunPrepare, RunSource, Running, TASK_IN_TREE,
+    Executor, Metrics, MintedDir, PrepareError, PreparedPutDir, RunPrepare, RunSource, Running,
+    TASK_IN_TREE,
 };
 use kbf_server::frontend;
 use kbf_state::ManualClock;
+use kbf_testkit::dir::TestDir;
 use kbf_types::{ActionKey, Digest};
-use prost::Message as _;
 
 use crate::rig::{PROMPT, machine};
 
@@ -105,8 +106,209 @@ impl RunPrepare for Preparing {
     }
 }
 
-fn wire(digest: &Digest) -> kbf_proto::reapi::Digest {
+pub fn wire(digest: &Digest) -> kbf_proto::reapi::Digest {
     kbf_front::digest_to_proto(digest)
+}
+
+/// The executor as the `--executor` flags build it, running over the frontend's own seams (the
+/// CAS and the action cache of a node, packs over an object store, the directory mint) and a job
+/// service in this process with one x86_64 Linux host, `host-1`.
+pub struct Wired {
+    /// The node: the CAS an action is read from, and the action cache a result is written to.
+    pub node: Arc<Cache<MemoryMetaLog, MemoryStore>>,
+    /// The frontend's view of the node and the packs.
+    pub backend: Backend,
+    pub fake: FakeJobServer,
+    /// The preparation of the runs: a run it was never asked for has no put directory.
+    preparing: Arc<Preparing>,
+    objects: Arc<MemoryStore>,
+    metrics: Arc<Metrics>,
+    pub executor: Arc<Executor>,
+    running: Running,
+    /// Holds the job service's token file.
+    _dir: TestDir,
+}
+
+impl Wired {
+    pub async fn start() -> Self {
+        // The cache lingers before it writes a batch, on the clock: the blobs are stored while
+        // it still runs by itself.
+        let node = Arc::new(Cache::memory());
+        let dir = TestDir::under(env!("CARGO_TARGET_TMPDIR"), "kbf-server-wiring");
+        let fake = FakeJobServer::start().await.expect("a loopback port");
+        fake.add_host("host-1", machine(64, "x86_64"));
+        let token = dir.path().join("job-token");
+        std::fs::write(&token, TOKEN).expect("written");
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("mode");
+
+        let argv = [
+            "frontend".to_owned(),
+            "--storage=http://127.0.0.1:1".to_owned(),
+            "--state-store=postgres:///kbf?host=/run/postgresql".to_owned(),
+            "--pack-index".to_owned(),
+            "--pack-store-endpoint=http://127.0.0.1:9".to_owned(),
+            "--pack-store-bucket=packs".to_owned(),
+            "--pack-store-credentials-file=/nowhere".to_owned(),
+            // What the flags need beside the executor: only parsed here, the test prepares its own
+            // runs.
+            "--task-secret-file=/nowhere/secret".to_owned(),
+            "--task-out-root=/mnt/ts/put".to_owned(),
+            "--executor=js-agent".to_owned(),
+            format!("--executor-job-url={}", fake.origin()),
+            format!("--executor-job-token-file={}", token.display()),
+            "--executor-frontend-id=front-1".to_owned(),
+            format!("--executor-base-image={IMAGE}"),
+            format!("--executor-kbf-image={KBF_IMAGE}"),
+            "--executor-base-tree=/nowhere/base-tree".to_owned(),
+            "--executor-base-tree-url=".to_owned(),
+            // The manifest form: the base below is published unlisted, and the job's layer is a
+            // host directory of the trees.
+            "--executor-input-tree=manifests".to_owned(),
+        ];
+        let matches = frontend::command()
+            .try_get_matches_from(argv)
+            .expect("flags");
+        let flags = frontend::parse(&matches).expect("a frontend's flags");
+        let mut js = flags.executor.js.expect("js-agent");
+        js.config.poll = Duration::from_millis(5);
+        // The base tree the frontend publishes before it starts the executor.
+        let base = BaseTree::new(
+            BASE_ROOT,
+            BaseFacts {
+                entries: 1,
+                depth: 1,
+            },
+        )
+        .expect("a base");
+        js.published.set(base).expect("set once");
+
+        // The frontend's seams: packs over an object store, the CAS of a node, the directory mint.
+        let objects = Arc::new(MemoryStore::new(Capabilities {
+            conditional_put: true,
+            object_lock: false,
+        }));
+        let index: Arc<dyn PackIndex> =
+            Arc::new(MemoryPackIndex::new(Arc::new(ManualClock::default())));
+        let keys = PackKeys::new(WriterKind::Frontend, "fe1", "boot1").expect("keys");
+        let packs =
+            Packs::new(Arc::clone(&objects), index, keys, PackSettings::default()).expect("packs");
+        let storage = Arc::new(CacheStorage::new(
+            Arc::clone(&node),
+            SegmentsConfig::DEFAULT,
+        ));
+        let backend = Backend::remote_over(storage, Some(packs.clone()));
+        let preparing = Arc::new(Preparing {
+            mint: PackKeyMint::new(SECRET).expect("a mint"),
+            backend: backend.clone(),
+            asked: Mutex::new(Vec::new()),
+        });
+        let source = RunSource {
+            mint: PackKeyMint::new(SECRET).expect("a mint"),
+            prepare: preparing.clone(),
+        };
+        let front = js.front(packs, backend.clone(), source);
+
+        let metrics = Arc::new(Metrics::default());
+        let executor = js
+            .build(
+                Arc::new(front),
+                Arc::clone(&metrics),
+                None,
+                Recorder::off(),
+                Duration::from_secs(600),
+            )
+            .expect("an executor");
+        let running = Running::spawn(&executor);
+        Self {
+            node,
+            backend,
+            fake,
+            preparing,
+            objects,
+            metrics,
+            executor: Arc::new(executor),
+            running,
+            _dir: dir,
+        }
+    }
+
+    /// Stores `message` in the CAS and returns its digest.
+    pub async fn store(&self, message: &impl prost::Message) -> Digest {
+        let blob = VerifiedBlob::hashed(Bytes::from(message.encode_to_vec()));
+        let digest = blob.digest();
+        self.node.store_blobs(vec![blob]).await.expect("stored");
+        digest
+    }
+
+    /// The first job the job service took, once it has one: its id and its spec.
+    pub async fn submitted(&self) -> (String, JobSpec) {
+        let submitted = async {
+            loop {
+                if let Some(job) = self.fake.jobs().first() {
+                    let spec = self.fake.submitted(&job.id).expect("a job");
+                    return (job.id.clone(), spec);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(PROMPT, submitted)
+            .await
+            .expect("the job is submitted")
+    }
+
+    /// The runs a put directory was minted for: the lease, the action and the wall of each.
+    pub fn minted(&self) -> Vec<(String, Digest, Duration)> {
+        self.preparing.asked.lock().expect("asked").clone()
+    }
+
+    /// Does what the host and the task tool do for `job`, a run of `action` under `lease`: the
+    /// action exits `exit_code` with no output, its pack is committed in `pack_dir`, the put
+    /// directory it was issued, and the job ends well.
+    pub async fn runs(
+        &self,
+        job: &str,
+        (lease, action): (&str, Digest),
+        pack_dir: &str,
+        exit_code: i32,
+    ) {
+        let manifest = TaskManifest {
+            lease: lease.to_owned(),
+            action,
+            exit_code,
+            stdout: None,
+            stderr: None,
+            output_files: Vec::new(),
+            output_directories: Vec::new(),
+            output_symlinks: Vec::new(),
+            timing: Timing::default(),
+            usage: Usage::default(),
+            packs: 1,
+            large: vec![],
+            inputs: None,
+            objects: None,
+        };
+        let pack = write_pack(&manifest, &[]).expect("a pack");
+        let object = ObjectKey::new(format!("{pack_dir}/pack")).expect("an object key");
+        self.objects
+            .put_new(&object, Bytes::from(pack), None)
+            .await
+            .expect("written");
+        assert!(self.fake.place(job, "host-1"));
+        assert!(self.fake.starting(job));
+        assert!(self.fake.run(job));
+        assert!(self.fake.finish(job, 0));
+    }
+}
+
+/// The put directory `spec` mounts, as its object keys name it.
+pub fn put_dir_of(spec: &JobSpec) -> String {
+    let source = spec.mounts.first().and_then(|m| m.source.clone());
+    let Some(mount::Source::HostPath(out)) = source else {
+        panic!("no host directory mounted: {:?}", spec.mounts);
+    };
+    out.strip_prefix("/mnt/ts/put/")
+        .expect("under the put root")
+        .to_owned()
 }
 
 /// Catches an executor that does not work end to end as the frontend builds it. The flags
@@ -117,21 +319,10 @@ fn wire(digest: &Digest) -> kbf_proto::reapi::Digest {
 /// result the caller gets; and stopping the executor cancels no job, as none is left to cancel.
 #[tokio::test]
 async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams() {
-    // The cache lingers before it writes a batch, on the clock: the blobs are stored while it
-    // still runs by itself.
-    let node = Arc::new(Cache::memory());
+    let wired = Wired::start().await;
     // The action the caller sent: a command, and an action naming its image and a timeout.
-    let store = |message: Vec<u8>| {
-        let node = Arc::clone(&node);
-        async move {
-            let blob = VerifiedBlob::hashed(Bytes::from(message));
-            let digest = blob.digest();
-            node.store_blobs(vec![blob]).await.expect("stored");
-            digest
-        }
-    };
-    let command = store(Command::default().encode_to_vec()).await;
-    let root = store(Directory::default().encode_to_vec()).await;
+    let command = wired.store(&Command::default()).await;
+    let root = wired.store(&Directory::default()).await;
     let action = Action {
         command_digest: Some(wire(&command)),
         input_root_digest: Some(wire(&root)),
@@ -147,95 +338,10 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
         }),
         ..Action::default()
     };
-    let action = store(action.encode_to_vec()).await;
+    let action = wired.store(&action).await;
 
-    let dir = kbf_testkit::dir::TestDir::under(env!("CARGO_TARGET_TMPDIR"), "kbf-server-wiring");
-    let fake = FakeJobServer::start().await.expect("a loopback port");
-    fake.add_host("host-1", machine(64, "x86_64"));
-    let token = dir.path().join("job-token");
-    std::fs::write(&token, TOKEN).expect("written");
-    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("mode");
-
-    let argv = [
-        "frontend".to_owned(),
-        "--storage=http://127.0.0.1:1".to_owned(),
-        "--state-store=postgres:///kbf?host=/run/postgresql".to_owned(),
-        "--pack-index".to_owned(),
-        "--pack-store-endpoint=http://127.0.0.1:9".to_owned(),
-        "--pack-store-bucket=packs".to_owned(),
-        "--pack-store-credentials-file=/nowhere".to_owned(),
-        // What the flags need beside the executor: only parsed here, the test prepares its own
-        // runs.
-        "--task-secret-file=/nowhere/secret".to_owned(),
-        "--task-out-root=/mnt/ts/put".to_owned(),
-        "--executor=js-agent".to_owned(),
-        format!("--executor-job-url={}", fake.origin()),
-        format!("--executor-job-token-file={}", token.display()),
-        "--executor-frontend-id=front-1".to_owned(),
-        format!("--executor-base-image={IMAGE}"),
-        format!("--executor-kbf-image={KBF_IMAGE}"),
-        "--executor-base-tree=/nowhere/base-tree".to_owned(),
-        "--executor-base-tree-url=".to_owned(),
-        // The manifest form: the base below is published unlisted, and the job's layer is a
-        // host directory of the trees.
-        "--executor-input-tree=manifests".to_owned(),
-    ];
-    let matches = frontend::command()
-        .try_get_matches_from(argv)
-        .expect("flags");
-    let flags = frontend::parse(&matches).expect("a frontend's flags");
-    let mut js = flags.executor.js.expect("js-agent");
-    js.config.poll = Duration::from_millis(5);
-    // The base tree the frontend publishes before it starts the executor.
-    let base = BaseTree::new(
-        BASE_ROOT,
-        BaseFacts {
-            entries: 1,
-            depth: 1,
-        },
-    )
-    .expect("a base");
-    js.published.set(base).expect("set once");
-
-    // The frontend's seams: packs over an object store, the CAS of a node, the directory mint.
-    let objects = Arc::new(MemoryStore::new(Capabilities {
-        conditional_put: true,
-        object_lock: false,
-    }));
-    let index: Arc<dyn PackIndex> =
-        Arc::new(MemoryPackIndex::new(Arc::new(ManualClock::default())));
-    let keys = PackKeys::new(WriterKind::Frontend, "fe1", "boot1").expect("keys");
-    let packs =
-        Packs::new(Arc::clone(&objects), index, keys, PackSettings::default()).expect("packs");
-    let storage = Arc::new(CacheStorage::new(
-        Arc::clone(&node),
-        SegmentsConfig::DEFAULT,
-    ));
-    let backend = Backend::remote_over(storage, Some(packs.clone()));
-    let preparing = Arc::new(Preparing {
-        mint: PackKeyMint::new(SECRET).expect("a mint"),
-        backend: backend.clone(),
-        asked: Mutex::new(Vec::new()),
-    });
-    let source = RunSource {
-        mint: PackKeyMint::new(SECRET).expect("a mint"),
-        prepare: preparing.clone(),
-    };
-    let front = js.front(packs, backend, source);
-
-    let metrics = Arc::new(Metrics::default());
-    let executor = js
-        .build(
-            Arc::new(front),
-            Arc::clone(&metrics),
-            None,
-            Recorder::off(),
-            Duration::from_secs(600),
-        )
-        .expect("an executor");
-    let running = Running::spawn(&executor);
-
-    let ticket = executor
+    let ticket = wired
+        .executor
         .submit(Submission {
             key: ActionKey {
                 instance: "main".to_owned(),
@@ -258,32 +364,15 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
     let mut stage = ticket.stage;
 
     // The job is submitted.
-    let submitted = async {
-        loop {
-            if let Some(job) = fake.jobs().first() {
-                return (job.id.clone(), fake.submitted(&job.id).expect("a job"));
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    let (job, spec) = tokio::time::timeout(PROMPT, submitted)
-        .await
-        .expect("the job is submitted");
-    let (build, asked_action, wall) = preparing.asked.lock().expect("asked")[0].clone();
+    let (job, spec) = wired.submitted().await;
+    let (build, asked_action, wall) = wired.minted()[0].clone();
     assert_eq!(asked_action, action);
     assert_eq!(
         wall,
         Duration::from_secs(90 + 300),
         "the action's timeout and the margin"
     );
-    let source = spec.mounts.first().and_then(|m| m.source.clone());
-    let Some(mount::Source::HostPath(out)) = source else {
-        panic!("no host directory mounted: {:?}", spec.mounts);
-    };
-    let pack_dir = out
-        .strip_prefix("/mnt/ts/put/")
-        .expect("under the put root")
-        .to_owned();
+    let pack_dir = put_dir_of(&spec);
     assert!(
         pack_dir.starts_with(&format!("cas/b/{build}/")),
         "{pack_dir}"
@@ -320,32 +409,7 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
 
     // The task commits its pack in the directory it was issued, and exits 0: the action ran,
     // and exited 5.
-    let manifest = TaskManifest {
-        lease: build.clone(),
-        action,
-        exit_code: 5,
-        stdout: None,
-        stderr: None,
-        output_files: Vec::new(),
-        output_directories: Vec::new(),
-        output_symlinks: Vec::new(),
-        timing: Timing::default(),
-        usage: Usage::default(),
-        packs: 1,
-        large: vec![],
-        inputs: None,
-        objects: None,
-    };
-    let pack = write_pack(&manifest, &[]).expect("a pack");
-    let object = ObjectKey::new(format!("{pack_dir}/pack")).expect("an object key");
-    objects
-        .put_new(&object, Bytes::from(pack), None)
-        .await
-        .expect("written");
-    assert!(fake.place(&job, "host-1"));
-    assert!(fake.starting(&job));
-    assert!(fake.run(&job));
-    assert!(fake.finish(&job, 0));
+    wired.runs(&job, (&build, action), &pack_dir, 5).await;
 
     let done = tokio::time::timeout(
         PROMPT,
@@ -361,7 +425,7 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
     assert_eq!(result.exit_code, 5);
 
     let mut counted = String::new();
-    metrics.render(&mut counted);
+    wired.metrics.render(&mut counted);
     for row in [
         "kbf_executor_jobs_submitted_total 1\n",
         "kbf_executor_runs_total{outcome=\"ran\"} 1\n",
@@ -370,8 +434,9 @@ async fn an_action_runs_end_to_end_through_the_flags_and_the_frontends_own_seams
         assert!(counted.contains(row), "{row} in {counted}");
     }
 
-    running.stop().await;
-    let cancelled = fake
+    wired.running.stop().await;
+    let cancelled = wired
+        .fake
         .calls()
         .iter()
         .filter(|call| matches!(call, Call::CancelJob(_)))
