@@ -923,6 +923,48 @@ same as any frontend's, less `storage`: see
 The rows of `action_result` have no collector; an entry whose outputs were evicted is a cache
 miss, and the action runs again.
 
+#### Results of another architecture from before the refusal
+
+Since v0.0.184 a frontend refuses an action whose `ISA`, `Arch` or `arch` names another
+architecture than its hosts' ([platform-properties.md](../platform-properties.md#where-an-action-runs)),
+so no new row holds such a result. A frontend of an earlier release ran the action on the hosts it
+had and wrote the result under the action's key. Such a row is still served: a lookup answers from
+the row, before an executor sees the action, and does not compare architectures. Drop these rows
+before a build that names another architecture (`ISA=arm-a64`, say) uses the frontend's action
+cache, and before an executor of another `--executor-arch` shares it.
+
+A row does not say which architecture its action asked for or which host ran it, and
+`kbf cluster purge-host` finds only jobs the job service still keeps (seven days by default). What
+tells is the time the row was written: a run of a frontend that refuses replaces the row and its
+time. So the rows to drop are among those written before the time `T` at which the last frontend
+of a release before v0.0.184 had stopped and the jobs it had submitted had ended (a later frontend
+takes such a job up and writes its row). Count and list them, read-only, with `psql` on the state
+store's database; `kbf_state` is the default schema:
+
+```sql
+SELECT count(*) FROM kbf_state.action_result
+ WHERE written_us < extract(epoch FROM timestamptz 'T') * 1000000;
+
+SELECT encode(hash, 'hex') || '/' || size AS action, to_timestamp(written_us / 1000000.0) AS written
+  FROM kbf_state.action_result
+ WHERE written_us < extract(epoch FROM timestamptz 'T') * 1000000
+ ORDER BY written_us;
+```
+
+The list holds every row of that age, most of them right. When the digests of the wrong ones are
+known (`buck2 log what-ran` of the build that sent them prints each action's digest), drop those
+alone:
+
+```sql
+DELETE FROM kbf_state.action_result WHERE hash = decode('<64 hex digits>', 'hex') AND size = <size>;
+```
+
+Otherwise drop every row of the list, with the `WHERE` of the count. A dropped row is safe: only the
+row goes, and the action runs once more the next time it is needed. The wrong ones are refused then.
+
+This is for the table of a frontend with no storage node. With `--storage` the entries are in the
+storage nodes' metadata log, and no call lists or removes one there.
+
 #### Evicting from the pack store
 
 A store with a limit fills, and then refuses every write: every upload and every job's output

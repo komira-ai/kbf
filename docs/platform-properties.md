@@ -59,7 +59,9 @@ architecture (`--executor-arch`) in a container, or, for an action that names a 
 of the job service's. An action whose `ISA`, `Arch` or `arch` names another architecture is
 refused with `INVALID_ARGUMENT` (`no capable worker: the action's platform asks for an arm64 host,
 and this executor runs its Linux actions on x86_64 hosts only (--executor-arch)`) before anything
-of it runs, so its result is never made on, and cached from, a host of another architecture. Only
+of it runs, so its result is never made on, and cached from, a host of another architecture. A
+result a release before v0.0.184 cached that way is still served until its row is dropped
+([kbf-modes.md](deploy/kbf-modes.md#results-of-another-architecture-from-before-the-refusal)). Only
 the architecture is held: an ISA level (`x86-64-v3`) is read as its architecture, and the host's
 level is not compared. Buck2 and Bazel name the platform with `OSFamily`:
 

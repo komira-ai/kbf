@@ -282,9 +282,11 @@ naming no `container-image`.
   `Command` for clients older than REAPI 2.2). Absent means `action`; any value other
   than `action` or `whole_machine` is `INVALID_ARGUMENT`. A property name that is empty
   or appears twice is `INVALID_ARGUMENT` as well.
-- The front turns the platform into a request (above). A malformed one is
-  `INVALID_ARGUMENT`. One no kbf daemon can ever run, an `os` other than `linux` or
-  `macos` or an `ISA` naming another architecture, is `FAILED_PRECONDITION` at once.
+- The executor turns the platform into a request (above). A malformed one, one no kbf host
+  can ever run (an `os` other than `linux` or `macos`, or an `ISA` naming neither x86_64 nor
+  arm64), and one that names another architecture than the executor's hosts' are each
+  `INVALID_ARGUMENT` at once: see
+  [platform-properties.md](../platform-properties.md#where-an-action-runs).
 - **Matching in placement.** The scheduler offers an action only to a live worker whose
   report lists a driver serving its lease kind and satisfies its request; matches are
   memoised per request and kind within a placement round. See
