@@ -44,7 +44,9 @@ fn dir_key(job: &Posted) -> String {
 }
 
 /// Catches a directory the job already committed into being read, and its outputs promoted, from a
-/// result that is not clean: a nonzero exit of the task tool, a cancel by someone else, the
+/// result that is not clean: a nonzero exit of the task tool (12, and 135, a signal: the run
+/// asks the seam for a check of the base tree first, which this rig's seam, keeping the
+/// default, takes and does nothing for), a cancel by someone else, the
 /// wall limit, the memory limit, and a job that says it succeeded with a result that has no
 /// exit code, a nonzero one, a reason other than its exit, or a state other than succeeded.
 /// For each, the first job's directory is never read; the action runs again (or, for
@@ -56,6 +58,7 @@ async fn outputs_are_promoted_only_from_a_clean_result() {
     use ResultReason::{Exit, Memory, Unspecified, WallLimit};
     let endings = [
         (Ending::Exits(12), Then::Rerun),
+        (Ending::Exits(135), Then::Rerun),
         (Ending::Cancelled, Then::Rerun),
         (
             Ending::Scripted(Failed, Failed, WallLimit, Some(137)),
