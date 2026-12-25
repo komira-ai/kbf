@@ -206,7 +206,7 @@ impl Wired {
             mint: PackKeyMint::new(SECRET).expect("a mint"),
             prepare: preparing.clone(),
         };
-        let front = js.front(packs, backend, source);
+        let front = js.front(packs, backend.clone(), source);
 
         let metrics = Arc::new(Metrics::default());
         let executor = js
