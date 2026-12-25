@@ -66,8 +66,13 @@
 //!   against the store ([`TreeWriter::write_checked`]): a pack forgotten has the run answered with
 //!   its blobs missing ([`MintError::Missing`]), which the client uploads again, and a pack not
 //!   yet confirmed lost is named again. An object neither memo nor
-//!   the action's tree names is taken for one of the kbf base tree's, whose objects the frontend
-//!   publishes again ([`PutDirParts::with_republish`]), one publish at a time.
+//!   the action's tree names is taken for one of the kbf base tree's, which the frontend checks
+//!   and publishes again ([`PutDirParts::with_republish`], [`crate::executor::base_check`]), one
+//!   check at a time.
+//! - **The base tree checked** ([`Ingest::base_check`]): after a job ended in a way a lost object
+//!   of the base tree causes, and every [`CHECK_EVERY`](crate::executor::base_check::CHECK_EVERY),
+//!   the base tree's objects are checked against the store and each it lacks is written again
+//!   ([`crate::executor::base_check`]).
 //! - **A tree list a host refused** ([`Ingest::list_refused`], `front_miss.rs`): a job that did
 //!   not start because the host's tierstore found no readable L2 sidecar for its tree list. The
 //!   first time for an action, its remembered trees are dropped and its next tree list is written
@@ -98,6 +103,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::executor::base_check::{BaseCheck, BaseChecks};
 use crate::executor::config::InputTree;
 use crate::executor::front_cache::Bounded;
 use crate::executor::metrics::Metrics;
@@ -337,26 +343,29 @@ pub struct PutDirParts {
     /// The kbf base tree every action tree is written over: set when the frontend has published
     /// it, before the executor is started.
     pub base: Arc<OnceLock<BaseTree>>,
-    /// What publishes the base tree again, set when the frontend has published it: called when a
-    /// job did not start for an object the store lost that is not one of the action tree's own.
+    /// What publishes the base tree again, set when the frontend has published it: called by
+    /// each check of the base tree ([`Ingest::base_check`]), as when a job did not start for an
+    /// object the store lost that is not one of the action tree's own.
     pub republish: Arc<OnceLock<Republish>>,
 }
 
-/// Publishes the kbf base tree again: writes each of its objects the store lacks, or says why it
-/// could not.
+/// The publish of [`Republish`]: how many objects of the base tree the store lacked (each written
+/// again), or why it could not publish.
+type Publishing = BoxFuture<'static, Result<u64, String>>;
+
+/// Publishes the kbf base tree again: checks each of its objects against the store and writes
+/// each the store lacks, and says how many it wrote, or why it could not.
 #[derive(Clone)]
-pub struct Republish(Arc<dyn Fn() -> BoxFuture<'static, Result<(), String>> + Send + Sync>);
+pub struct Republish(Arc<dyn Fn() -> Publishing + Send + Sync>);
 
 impl Republish {
     /// The publish `run` makes, each time it is called.
-    pub fn new(
-        run: impl Fn() -> BoxFuture<'static, Result<(), String>> + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(run: impl Fn() -> Publishing + Send + Sync + 'static) -> Self {
         Self(Arc::new(run))
     }
 
-    /// Publishes the base tree again.
-    pub(crate) async fn run(&self) -> Result<(), String> {
+    /// Publishes the base tree again: the objects the store lacked.
+    pub(crate) async fn run(&self) -> Result<u64, String> {
         (self.0)().await
     }
 }
@@ -452,10 +461,8 @@ pub struct Front {
     earlies: early::Earlies,
     /// The id of the next of them.
     early_ids: AtomicU64,
-    /// Held while the base tree is published again: one publish at a time.
-    republishing: tokio::sync::Mutex<()>,
-    /// What publishes the base tree again.
-    republish: Arc<OnceLock<Republish>>,
+    /// The checks of the base tree, one at a time ([`Ingest::base_check`]).
+    base_checks: BaseChecks,
 }
 
 type Trees = Bounded<(kbf_types::Digest, InputTree), (String, SystemTime)>;
@@ -504,8 +511,7 @@ impl Front {
             misses: Mutex::new(Bounded::new(TREE_ENTRIES)),
             earlies: Arc::default(),
             early_ids: AtomicU64::new(0),
-            republishing: tokio::sync::Mutex::new(()),
-            republish,
+            base_checks: BaseChecks::new(republish),
         }
     }
 
@@ -544,24 +550,6 @@ impl Front {
 
     fn checked(&self) -> MutexGuard<'_, Bounded<kbf_types::Digest, ()>> {
         self.checked.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Publishes the base tree again, if the frontend set what does: one publish at a time, and
-    /// a caller that finds one running waits for it and publishes nothing more.
-    async fn republish_base(&self) {
-        let Some(republish) = self.republish.get() else {
-            return;
-        };
-        let Ok(_alone) = self.republishing.try_lock() else {
-            let _ran = self.republishing.lock().await;
-            return;
-        };
-        match republish.run().await {
-            Ok(()) => tracing::warn!(
-                "published the kbf base tree again: a job's tree named an object the store lost"
-            ),
-            Err(error) => tracing::error!(%error, "could not publish the kbf base tree again"),
-        }
     }
 
     /// The name of the action tree remembered for `action` in `form`, if it is good at `now`.
@@ -696,8 +684,12 @@ impl Ingest for Front {
         };
         tracing::warn!(%action, object = %named_as, named, own, ?loss, "the store answered an object of an action's tree absent: its next tree is written checked");
         if !named && !own {
-            self.republish_base().await;
+            self.base_check(BaseCheck::Lost).await;
         }
+    }
+
+    async fn base_check(&self, why: BaseCheck) {
+        self.base_checks.check(why, &self.metrics).await;
     }
 
     async fn list_refused(&self, action: &Digest) -> MissPath {

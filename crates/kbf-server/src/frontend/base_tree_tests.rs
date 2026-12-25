@@ -339,7 +339,7 @@ async fn the_published_base_is_set_for_the_executor_and_a_failed_one_is_not() {
 
 /// Asserts that a publish sets, for the executor, a publish again of the same bundle into the
 /// same store: once the store lost the tree's root, it writes the root back and nothing else (each
-/// object held costs a length check) and says so in a line; with the bundle gone from the cache it
+/// object held costs a length check), answers that one object was absent, and says so in a line; with the bundle gone from the cache it
 /// fails naming why; and a failed first publish sets none.
 #[tokio::test]
 async fn a_publish_sets_a_publish_again_that_writes_back_what_the_store_lost() {
@@ -353,7 +353,7 @@ async fn a_publish_sets_a_publish_again_that_writes_back_what_the_store_lost() {
     let lines = capture();
 
     let republish = again.get().expect("set for the executor");
-    republish.run().await.expect("published again");
+    let absent = republish.run().await.expect("published again");
 
     assert!(
         objects
@@ -362,6 +362,7 @@ async fn a_publish_sets_a_publish_again_that_writes_back_what_the_store_lost() {
             .expect("a length")
             .is_some()
     );
+    assert_eq!(absent, 1, "the root alone was absent");
     let text = lines.text();
     assert!(text.contains("published the kbf base tree again"), "{text}");
     assert!(text.contains("written=1"), "{text}");
@@ -645,4 +646,63 @@ async fn a_listed_start_records_the_cells_of_every_object_of_the_base() {
 
     let cells = index.object_cells(&keys).expect("cells");
     assert!(cells.iter().all(Option::is_none), "{cells:?}");
+}
+
+/// The exit code a host with no copy of the base tree cached gives a job over the tree `bundled`
+/// in `objects`: 135 (SIGBUS, the task tool cannot be loaded) while the store lacks any object
+/// of it, else 0.
+async fn host_without_a_cache(objects: &MemoryStore, bundled: &Bundled) -> i32 {
+    for object in bundled.objects.iter().chain([&bundled.root]) {
+        if objects
+            .len(&key_of(object))
+            .await
+            .expect("a length")
+            .is_none()
+        {
+            return 135;
+        }
+    }
+    0
+}
+
+/// Asserts the recovery with no restart: the store drops objects of the published base tree
+/// after the start (the file under `/etc` and the root, which no later release wrote), so a
+/// host with no copy cached ends the job with 135 before the task tool can report; the executor
+/// has the base tree checked before the next attempt, which writes back exactly what the store
+/// lost and counts it, and the next job, the tree whole again, answers the callers with its
+/// result.
+#[tokio::test(start_paused = true)]
+async fn a_base_tree_the_store_lost_after_the_start_is_written_again_and_the_next_run_succeeds() {
+    let dir = scratch_dir("base-tree-lost-after-start");
+    let bundled = bundle_dir(&dir, COMMIT, &["linux-x86_64"]);
+    let (packs, objects) = packs();
+    let ready = start(&dir, packs, None);
+    let again = Arc::clone(&ready.republish);
+    ready.publish_as(COMMIT, now).await.expect("published");
+    let rig = crate::executor::tests::Rig::start().await;
+    let republish = again.get().expect("set for the executor").clone();
+    let _ = rig.ingest.republish.set(republish);
+    let lost = [bundled.objects[0].clone(), bundled.root.clone()];
+    for object in &lost {
+        objects.delete(&key_of(object)).await.expect("lost");
+    }
+    let before = held(&objects).await;
+
+    let caller = rig.submit(1);
+    let first = rig.submitted(&caller, 0).await;
+    let first_ended = host_without_a_cache(&objects, &bundled).await;
+    rig.host_finishes(&first, first_ended);
+    let second = rig.submitted(&caller, 1).await;
+    let second_ended = host_without_a_cache(&objects, &bundled).await;
+    rig.host_finishes(&second, second_ended);
+    let done = rig.until_done(&caller).await;
+
+    assert_eq!((first_ended, second_ended), (135, 0));
+    assert!(matches!(done, kbf_front::Finished::Ran(_)), "{done:?}");
+    assert_eq!(
+        held(&objects).await,
+        before + lost.len(),
+        "the lost ones alone"
+    );
+    assert_eq!(rig.counted("kbf_executor_base_tree_absent_total "), 2);
 }

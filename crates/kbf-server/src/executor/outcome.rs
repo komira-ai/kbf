@@ -37,6 +37,7 @@
 //! | failed, reason wall limit | `timeout` | `DEADLINE_EXCEEDED`: the action's own timeout, since nothing cuts a job's wall limit |
 //! | failed, reason memory | `out-of-memory` | killed at its own limit once the job service gave up running it again with a larger booking: `FAILED_PRECONDITION` with reason `ACTION_OUT_OF_MEMORY`, at once and never rerun |
 //! | failed, reason host-memory (the job service placed it again after its host ran out of memory, and gave up) | `host-memory` | `UNAVAILABLE` naming the job's host, at once and never rerun: the farm's fault, not the action's own limit, so never `ACTION_OUT_OF_MEMORY` ([`HOST_MEMORY`]) |
+//! | failed, reason exit, an exit code above 128 (a signal ended the task tool before it could report: 135 is SIGBUS), or 10, 11 or 14 (the task tool's fetch, run or setup failed, before the action's command ran) | `infra` | `UNAVAILABLE`: the task tool exited nonzero; before the rerun the frontend checks the kbf base tree and writes what the store lost ([`BaseCheck::Suspect`](super::BaseCheck::Suspect)) |
 //! | failed, reason exit, any other exit code or result | `infra` | `UNAVAILABLE`: the task tool exited nonzero, rerun |
 //! | failed, any other reason | `infra` | `UNAVAILABLE`: rerun |
 //! | cancelled, with no record in the state store of a frontend's cancel (an operator's, at the job service) | `infra` | `UNAVAILABLE`: rerun |
@@ -59,6 +60,7 @@
 //! | failed to start, any code, its detail naming a manifest of its tree the store answered 404 for (an older manifest an operator deleted, or one the store lost) | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the manifest, and the next attempt's tree is written checked against the store, so every manifest of it is stored again; the run is rerun without spending an attempt, up to [`LIST_REFUSALS`] times in an operation, counted with the refused lists |
 //! | failed to start, any code, its detail naming a span of its tree the store has no object for | `infra` | `UNAVAILABLE`: the frontend drops what its memos say of the pack and tells its packs of the absence, and the next attempt's tree is checked against the store, rerun |
 //! | failed to start, any code, its detail saying the host refused the job's tree list as not mountable (`tree list not supported: <reason>`) or found no list at its key (`no tree list at <key>`) | `list-refused` | `UNAVAILABLE`: the frontend takes its miss path, and the next attempt's tree is written again (the first time) or as manifests (after); the run is rerun without spending an attempt, up to [`LIST_REFUSALS`] times in an operation |
+//! | failed to start, any code, its detail saying tierstore found a tree lost (`the tree is lost`) and naming no object the store lost | `infra` | as its code says (`UNAVAILABLE` for an unnamed one); before the rerun the frontend checks the kbf base tree and writes what the store lost ([`BaseCheck::Suspect`](super::BaseCheck::Suspect)) |
 //! | failed to start egress-unchecked | `infra` | `UNAVAILABLE`: the host's agent could not check the limits of the job's network, rerun |
 //! | failed to start, any other code or detail | `infra` | `UNAVAILABLE`, its message led by the code ([`unnamed`]): rerun |
 //! | in a state this server does not know | `infra` | `UNAVAILABLE`: rerun |
@@ -193,6 +195,7 @@ use kbf_proto::google::rpc::{self, ErrorInfo};
 use prost::Message;
 use tonic::Code;
 
+use super::base_check::{suspect_exit, tree_lost};
 use super::busy::busy;
 use super::refused::Refusal;
 use super::traits::{LostObject, MissPath};
@@ -248,6 +251,18 @@ pub(super) enum Verdict {
     /// The job was cancelled by a frontend, for the operation's callers ([`judge_after`]): the
     /// operation is answered CANCELLED, not run again.
     Cancelled,
+    /// The job ended in a way a lost object of the kbf base tree causes: the frontend checks
+    /// the base tree ([`BaseCheck::Suspect`](super::BaseCheck::Suspect)) before the run ends as `0`.
+    BaseSuspect(Settled),
+}
+
+/// `verdict`, or, when `suspect` and it settles the run, the same end with the base tree checked
+/// first ([`Verdict::BaseSuspect`]).
+fn base_suspect(suspect: bool, verdict: Verdict) -> Verdict {
+    match verdict {
+        Verdict::Settled(settled) if suspect => Verdict::BaseSuspect(settled),
+        verdict => verdict,
+    }
 }
 
 /// A job that did not produce a pack, by what follows.
@@ -542,9 +557,12 @@ fn promote(job: &Job, result: &JobResult) -> Verdict {
                     state.as_str_name()
                 ),
             ),
-            (_, code) => infra(
-                job,
-                &format!("the task tool exited nonzero (exit code {code:?})"),
+            (_, code) => base_suspect(
+                code.is_some_and(suspect_exit),
+                infra(
+                    job,
+                    &format!("the task tool exited nonzero (exit code {code:?})"),
+                ),
             ),
         };
     }
@@ -594,6 +612,12 @@ fn failed_to_start(job: &Job, result: &JobResult) -> Verdict {
         };
         return Verdict::StoreLost { object, settled };
     }
+    let lost = tree_lost(&job.start_failure_detail);
+    base_suspect(lost, failed_to_start_coded(job, result))
+}
+
+/// The verdict on a job that did not start, with its `result`, by its input failure or its code.
+fn failed_to_start_coded(job: &Job, result: &JobResult) -> Verdict {
     if let Some(verdict) = input_failed(job, result) {
         return verdict;
     }

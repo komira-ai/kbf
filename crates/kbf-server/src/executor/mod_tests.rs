@@ -132,6 +132,13 @@ pub(crate) struct FakeIngest {
     /// Every tree started ahead of its run ([`Ingest::start_tree`]): the action and the form
     /// the executor is configured with, in order.
     pub started: Mutex<Vec<(kbf_proto::reapi::Digest, InputTree)>>,
+    /// Every check of the base tree asked for ([`Ingest::base_check`]), in order.
+    pub base_checked: Mutex<Vec<BaseCheck>>,
+    /// What publishes the base tree again: each check asked for runs a real check over it, which
+    /// checks nothing until a test sets it, and counts into the rig's metrics.
+    pub republish: Arc<std::sync::OnceLock<Republish>>,
+    base_checks: base_check::BaseChecks,
+    metrics: Arc<Metrics>,
 }
 
 impl FakeIngest {
@@ -216,6 +223,11 @@ impl Ingest for FakeIngest {
         _finding: kbf_front::HeldFinding,
     ) {
         locked(&self.started).push((action.clone(), configured));
+    }
+
+    async fn base_check(&self, why: BaseCheck) {
+        locked(&self.base_checked).push(why);
+        self.base_checks.check(why, &self.metrics).await;
     }
 }
 
@@ -620,6 +632,8 @@ impl Rig {
             Recorder::off()
         };
         let inputs = Arc::new(FakeInputs::new());
+        let metrics = Arc::new(Metrics::default());
+        let republish = Arc::new(std::sync::OnceLock::new());
         let ingest = Arc::new(FakeIngest {
             script: Mutex::new(VecDeque::new()),
             mint_fails: Mutex::new(VecDeque::new()),
@@ -634,8 +648,11 @@ impl Rig {
             minted_decoded: Mutex::new(Vec::new()),
             list_refused: Mutex::new(Vec::new()),
             started: Mutex::new(Vec::new()),
+            base_checked: Mutex::new(Vec::new()),
+            base_checks: base_check::BaseChecks::new(Arc::clone(&republish)),
+            republish,
+            metrics: Arc::clone(&metrics),
         });
-        let metrics = Arc::new(Metrics::default());
         let mut rig = Self {
             exec: Executor::with_jitter(
                 cfg.clone(),

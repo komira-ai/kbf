@@ -57,6 +57,7 @@
 
 mod api;
 mod arch;
+mod base_check;
 mod busy;
 mod callback;
 mod callers;
@@ -103,6 +104,7 @@ use ops::{Joined, Ops};
 use rows::Rows;
 use run::{Op, Start};
 
+pub use base_check::BaseCheck;
 pub use callback::{CallbackOrigin, CallbackOriginError};
 pub(crate) use callback::{Callbacks, routes as callback_routes};
 pub use class::{

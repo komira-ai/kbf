@@ -9,6 +9,12 @@
 //! liveness row is deleted, so the frontends that go on take up at once what this process leaves.
 //! An executor with no state store has nothing to keep, and its task only waits for the stop.
 //!
+//! A second task beside it has the frontend check the kbf base tree every
+//! [`CHECK_EVERY`](crate::executor::base_check::CHECK_EVERY) until the stop
+//! ([`crate::executor::base_check`]); a check under way when the stop comes ends first, and
+//! one under way when the handle is dropped is cut (its writes are create-only, so a cut one
+//! leaves nothing to undo).
+//!
 //! [`Config::live`]: crate::executor::Config::live
 //! [`Rows::orphans`]: crate::executor::rows::Rows::orphans
 
@@ -18,6 +24,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
+use crate::executor::base_check::{CHECK_EVERY, keep_whole};
 use crate::executor::run::{self, Op, Start};
 use crate::executor::{Executor, Inner};
 
@@ -31,6 +38,10 @@ pub struct Running {
     kept: watch::Receiver<u64>,
     /// Ends the task when the handle is dropped unstopped.
     _abort: crate::serve::AbortOnDrop,
+    /// The checks of the base tree, which [`Running::stop`] waits for.
+    checks: JoinHandle<()>,
+    /// Ends the checks of the base tree when the handle is dropped unstopped.
+    _checks_abort: crate::serve::AbortOnDrop,
 }
 
 impl Running {
@@ -40,7 +51,12 @@ impl Running {
         let (stop, stopped) = watch::channel(false);
         // Only a test keeps the receiver; outside one the sender counts with none.
         let (passes, _kept) = watch::channel(0);
-        let task = tokio::spawn(drive(Arc::clone(executor.inner()), stopped, passes));
+        let inner = executor.inner();
+        let first = Instant::now() + CHECK_EVERY;
+        let checks = keep_whole(Arc::clone(&inner.deps.ingest), stopped.clone(), first);
+        let checks = tokio::spawn(checks);
+        let checks_abort = crate::serve::AbortOnDrop(checks.abort_handle());
+        let task = tokio::spawn(drive(Arc::clone(inner), stopped, passes));
         let abort = crate::serve::AbortOnDrop(task.abort_handle());
         Self {
             stop,
@@ -48,6 +64,8 @@ impl Running {
             #[cfg(test)]
             kept: _kept,
             _abort: abort,
+            checks,
+            _checks_abort: checks_abort,
         }
     }
 
@@ -61,15 +79,23 @@ impl Running {
             .expect("the task ended before that pass");
     }
 
-    /// Stops the task and deletes the liveness row. Nothing is cancelled: an operation still
-    /// open is taken up by another frontend of the store.
+    /// Stops the task and deletes the liveness row, and waits for a check of the base tree
+    /// under way. Nothing is cancelled: an operation still open is taken up by another frontend
+    /// of the store.
     pub async fn stop(self) {
         let Self {
-            stop, task, _abort, ..
+            stop,
+            task,
+            _abort,
+            checks,
+            _checks_abort,
+            ..
         } = self;
         let _ = stop.send(true);
-        if let Err(e) = task.await {
-            tracing::error!(error = %e, "the executor's task ended abnormally");
+        for ended in [task.await, checks.await] {
+            if let Err(e) = ended {
+                tracing::error!(error = %e, "the executor's task ended abnormally");
+            }
         }
     }
 }
