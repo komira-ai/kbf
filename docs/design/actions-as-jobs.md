@@ -242,6 +242,20 @@ init-script helpers, the libraries only those use, and util-linux's `su`, so the
    plus the job service's retention, and no other live tree names them (a newer base tree names the same subtrees
    while the pin has not moved). The per-action roots and `.kbf` manifests are `cas/l/` manifests like the input
    roots', collected with them (section 14).
+6. **Kept whole** [code: `crates/kbf-server/src/executor/base_check.rs`]. The start writes only what the store
+   lacks, so an object whose bytes no release changed (the C library's loader, `/etc/passwd`) is written once and
+   then only read, and a store that drops data no one has written for a while (its retention, not a collector of
+   ours) drops it under a running frontend. A create-only write cannot refresh an object the store holds, so the
+   start cannot keep such objects young; instead the frontend checks the base tree again while it serves, which is
+   the start's publish again (a length check of every object, a write of each the store lacks): every hour; when a
+   job did not start for an object no action tree names (`cannot fetch manifest ...: upstream 404`); and when a
+   job ended in a way a lost base object causes and that names no object, because a host with no copy cached
+   cannot load `kbf-task` at all: the task tool died by a signal (exit above 128, 135 being SIGBUS) or failed
+   before the action's command ran (exit 10, 11 or 14), or the start failed with tierstore's `the tree is lost`.
+   Those ends are checked for at most once a minute after a check ended, and one check runs at a time; the job's
+   own end is unchanged (infra, rerun), and its rerun is submitted after the check. Each object found absent is
+   counted in `kbf_executor_base_tree_absent_total` and a check that finds any says how many in a WARN line, so an
+   operator sees a store dropping the base tree before the farm does.
 
 ### 3.4 The mapping: one action, one job
 
@@ -652,7 +666,8 @@ answers do not change. "Rerun" is a new farm lease and charges `FARM_RERUNS` (2)
 | The job's wall limit (the task itself hung) | `FAILED`, `WALL_LIMIT` | timeout, as today | `DEADLINE_EXCEEDED` |
 | The job's memory limit | `FAILED`, `MEMORY` | the memory ladder, as today | the result after the ladder, or `FAILED_PRECONDITION` with `OUT_OF_MEMORY` |
 | The agent or host is lost | `LOST` | lost, rerun, as today | the rerun's result, or `INTERNAL` |
-| Cancelled by someone else; `kbf-task` exits 10 to 15; the outputs refused at ingest (no `commit`, a manifest for another lease, an object missing or of the wrong size) | as today | infra, rerun, as today | as above |
+| `kbf-task` died by a signal (exit above 128: SIGBUS when the base tree lost a file it is loaded from and its host has no copy cached), exits 10, 11 or 14, or the start failed with tierstore's `the tree is lost` | `FAILED`, `EXIT`, that code; or `FAILED_TO_START` | **new**: infra, rerun; before the rerun the frontend checks the base tree and writes what the store lost (3.3, item 6) | as above |
+| Cancelled by someone else; `kbf-task` exits 12, 13 or 15; the outputs refused at ingest (no `commit`, a manifest for another lease, an object missing or of the wrong size) | as today | infra, rerun, as today | as above |
 | tierstore refuses a write (the grant expired, a key outside the prefix, the node out of space, upstream down past its bound) | `kbf-task` exits 13 | infra, rerun | as above |
 | The action writes more than the scratch volume holds | the action's own `ENOSPC` | the action's result | its nonzero exit, as with a laid-out tree |
 

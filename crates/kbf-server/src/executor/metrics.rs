@@ -3,7 +3,8 @@
 //! after an answer was lost, the operations run again as a new attempt, the jobs cancelled for
 //! their callers, the Mac packs still absent a while after their job ended well, the operations
 //! cancelled because no caller was left on them and those with none now, the operations taken
-//! up from the state store, and the jobs seen on a host that missed its grace; how long the
+//! up from the state store, the jobs seen on a host that missed its grace, and the objects of
+//! the kbf base tree a check found absent ([`crate::executor::base_check`]); how long the
 //! phases of a run ([`crate::executor::phases`]) and the steps of its preparation and submit
 //! ([`crate::executor::steps`]) took; and where the time of an action tree's writes went, and
 //! how many manifests each tree wrote ([`crate::executor::tree_writes`]).
@@ -161,6 +162,8 @@ pub struct Metrics {
     reattached: AtomicU64,
     joined: AtomicU64,
     host_silence_seen: AtomicU64,
+    /// Objects of the kbf base tree a check found absent and wrote again.
+    base_tree_absent: AtomicU64,
     /// Refused tree lists, by the step of the miss path taken ([`MissPath`]).
     list_refused: [AtomicU64; MissPath::ALL.len()],
     phases: PhaseHistograms,
@@ -271,6 +274,11 @@ impl Metrics {
         self.host_silence_seen.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// A check of the kbf base tree found `absent` of its objects absent, and wrote them again.
+    pub(crate) fn base_tree_absent(&self, absent: u64) {
+        self.base_tree_absent.fetch_add(absent, Ordering::Relaxed);
+    }
+
     /// The frontend took `step` of its miss path for an action whose tree list a host refused.
     pub(crate) fn list_refused(&self, step: MissPath) {
         let at = MissPath::ALL
@@ -366,6 +374,11 @@ impl Metrics {
                 "kbf_executor_host_silence_seen_total",
                 "Jobs seen on a host that has missed its grace, once a job",
                 &self.host_silence_seen,
+            ),
+            (
+                "kbf_executor_base_tree_absent_total",
+                "Objects of the kbf base tree a check found the store did not have, each written again",
+                &self.base_tree_absent,
             ),
         ];
         for (name, help, count) in counters {

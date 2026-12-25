@@ -21,9 +21,11 @@
 //!
 //! **Published again.** The store is a general-purpose one, and its objects can vanish while
 //! the frontend holds the base as published. Once published, the same publish is set in the
-//! executor's slot ([`JsAgentFlags::republish`]): when a job did not start for an object the
-//! store lost that is none of its action tree's own, the executor runs it again, which writes
-//! every object of the bundle the store lacks and costs one length check for each it has.
+//! executor's slot ([`JsAgentFlags::republish`]): each check of the base tree runs it again
+//! ([`crate::executor::base_check`]: when a job did not start for an object the store lost that
+//! is none of its action tree's own, when a job ended in a way a lost base object causes, and
+//! every hour), which writes every object of the bundle the store lacks, costs one length check
+//! for each it has, and answers how many it wrote.
 
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -166,8 +168,8 @@ impl Start {
 
 /// The publish of the bundle of `commit` for `platform` into `packs` again, as [`Start`] made it
 /// the first time (listed if `list` says so, its calls made again as `retry` says): the bundle
-/// from the cache, and each of its objects the store lacks written. Nothing is recorded: the
-/// tree is the one recorded the first time.
+/// from the cache, and each of its objects the store lacks written; it answers how many it
+/// wrote. Nothing is recorded: the tree is the one recorded the first time.
 fn again(
     cache: Cache,
     commit: &str,
@@ -189,13 +191,13 @@ fn again(
             let store: Arc<Packs> = packs;
             let published = publish(&dir, &commit, &platform, store, list, &retry).await;
             let published = published.map_err(|e| e.to_string())?;
-            tracing::warn!(
+            tracing::info!(
                 root = published.root.hash_hex(),
                 written = published.written,
                 held = published.held,
                 "published the kbf base tree again"
             );
-            Ok(())
+            Ok(published.written)
         }
         .boxed()
     })

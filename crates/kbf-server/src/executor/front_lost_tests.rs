@@ -35,7 +35,7 @@ fn rig_republishing(republish: Arc<OnceLock<Republish>>) -> (Rig, Arc<DirPrep>) 
 }
 
 /// A publish again that counts its runs and answers `answer`.
-fn counting(runs: &Arc<AtomicUsize>, answer: Result<(), String>) -> Republish {
+fn counting(runs: &Arc<AtomicUsize>, answer: Result<u64, String>) -> Republish {
     let runs = Arc::clone(runs);
     Republish::new(move || {
         runs.fetch_add(1, Ordering::SeqCst);
@@ -63,7 +63,7 @@ async fn mint_tree(rig: &Rig, action: &Digest) -> Result<String, MintError> {
 async fn a_lost_object_of_an_actions_tree_has_its_next_tree_written_checked_once() {
     let runs = Arc::new(AtomicUsize::new(0));
     let republish = Arc::new(OnceLock::new());
-    let _ = republish.set(counting(&runs, Ok(())));
+    let _ = republish.set(counting(&runs, Ok(0)));
     let (rig, prepare) = rig_republishing(republish);
     let action = action_with_input(&rig, "input").await;
     let tree = mint_tree(&rig, &action).await.expect("a tree");
@@ -256,7 +256,7 @@ async fn a_lost_object_of_the_base_has_it_published_again_one_at_a_time() {
             inside.notify_one();
             held.acquire().await.expect("open").forget();
             match run {
-                0 => Ok(()),
+                0 => Ok(1),
                 _ => Err("the bundle is gone".to_owned()),
             }
         }
@@ -362,6 +362,6 @@ async fn a_lost_object_of_an_action_that_is_no_digest_changes_nothing() {
 /// Asserts that a publish again shows as its name alone: it holds a closure, which says nothing.
 #[test]
 fn a_publish_again_shows_as_its_name() {
-    let republish = Republish::new(|| async { Ok(()) }.boxed());
+    let republish = Republish::new(|| async { Ok(0) }.boxed());
     assert_eq!(format!("{republish:?}"), "Republish");
 }

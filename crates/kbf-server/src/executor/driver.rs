@@ -9,6 +9,12 @@
 //! liveness row is deleted, so the frontends that go on take up at once what this process leaves.
 //! An executor with no state store has nothing to keep, and its task only waits for the stop.
 //!
+//! A second task beside it has the frontend check the kbf base tree every
+//! [`CHECK_EVERY`](crate::executor::base_check::CHECK_EVERY) until the stop
+//! ([`crate::executor::base_check`]); a check under way when the stop comes ends first, and
+//! one under way when the handle is dropped is cut (its writes are create-only, so a cut one
+//! leaves nothing to undo).
+//!
 //! [`Config::live`]: crate::executor::Config::live
 //! [`Rows::orphans`]: crate::executor::rows::Rows::orphans
 
@@ -18,6 +24,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
+use crate::executor::base_check::keep_whole;
 use crate::executor::run::{self, Op, Start};
 use crate::executor::{Executor, Inner};
 
@@ -31,6 +38,8 @@ pub struct Running {
     kept: watch::Receiver<u64>,
     /// Ends the task when the handle is dropped unstopped.
     _abort: crate::serve::AbortOnDrop,
+    /// Ends the checks of the base tree when the handle is dropped.
+    _checks: crate::serve::AbortOnDrop,
 }
 
 impl Running {
@@ -40,7 +49,10 @@ impl Running {
         let (stop, stopped) = watch::channel(false);
         // Only a test keeps the receiver; outside one the sender counts with none.
         let (passes, _kept) = watch::channel(0);
-        let task = tokio::spawn(drive(Arc::clone(executor.inner()), stopped, passes));
+        let inner = executor.inner();
+        let checks = keep_whole(Arc::clone(&inner.deps.ingest), stopped.clone());
+        let checks = crate::serve::AbortOnDrop(tokio::spawn(checks).abort_handle());
+        let task = tokio::spawn(drive(Arc::clone(inner), stopped, passes));
         let abort = crate::serve::AbortOnDrop(task.abort_handle());
         Self {
             stop,
@@ -48,6 +60,7 @@ impl Running {
             #[cfg(test)]
             kept: _kept,
             _abort: abort,
+            _checks: checks,
         }
     }
 

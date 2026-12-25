@@ -16,6 +16,7 @@ use kbf_caps::Arch;
 use kbf_front::{DecodedAction, HeldFinding, VmLease};
 use kbf_proto::reapi::{ActionResult, Digest};
 
+use crate::executor::base_check::BaseCheck;
 use crate::executor::config::InputTree;
 use crate::executor::mac::System;
 use crate::executor::size_class::SizeClass;
@@ -178,6 +179,16 @@ pub trait Ingest: Send + Sync {
     /// state.
     async fn lost(&self, action: &Digest, object: &LostObject) {
         let _ = (action, object);
+    }
+
+    /// The kbf base tree may have lost an object, for `why` ([`BaseCheck`]): the frontend checks
+    /// every object of it against the store and writes each one the store lacks
+    /// ([`crate::executor::base_check`]). Called before the operation's next attempt is
+    /// prepared, after a job ended in a way a lost base object causes, and from the executor's
+    /// own task every [`CHECK_EVERY`](crate::executor::base_check::CHECK_EVERY). The default
+    /// checks nothing.
+    async fn base_check(&self, why: BaseCheck) {
+        let _ = why;
     }
 
     /// A job of `action` did not start because the host refused its tree list as not mountable

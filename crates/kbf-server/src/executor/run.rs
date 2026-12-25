@@ -72,6 +72,7 @@ use tonic::Code;
 use super::Inner;
 use super::InputTree;
 use super::api::not_found;
+use super::base_check::BaseCheck;
 use super::class::RunClass;
 use super::follow::Follow;
 use super::metrics::{IngestEnd, RunEnd};
@@ -750,6 +751,12 @@ async fn watch_job(
             // Before the next attempt is prepared: its tree is then written checked.
             let action = reapi_digest(&op.key.action);
             inner.deps.ingest.lost(&action, &object).await;
+            let output = output(inner, op.class, run, job, Some(&result)).await;
+            Ended::Again(settled, Some(output))
+        }
+        Verdict::BaseSuspect(settled) => {
+            // Before the next attempt is submitted: its job then finds the base tree whole.
+            inner.deps.ingest.base_check(BaseCheck::Suspect).await;
             let output = output(inner, op.class, run, job, Some(&result)).await;
             Ended::Again(settled, Some(output))
         }
