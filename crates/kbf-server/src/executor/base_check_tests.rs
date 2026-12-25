@@ -222,6 +222,20 @@ async fn a_suspect_end_within_the_quiet_time_of_a_check_checks_nothing() {
     assert_eq!(ran(), 4, "at the end of the quiet time");
 }
 
+/// Asserts that a check that failed starts no quiet time: it repaired nothing, so the next
+/// suspect end checks again at once.
+#[tokio::test(start_paused = true)]
+async fn a_suspect_end_right_after_a_failed_check_checks_again() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let metrics = Metrics::default();
+    let checks = checks(&runs, Err("the store refused".to_owned()));
+
+    checks.check(BaseCheck::Suspect, &metrics).await;
+    checks.check(BaseCheck::Suspect, &metrics).await;
+
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
 /// Asserts one check at a time: a check asked for while one runs waits for it and checks
 /// nothing more; one asked for after it checks again.
 #[tokio::test]
@@ -280,6 +294,46 @@ async fn the_executor_checks_the_base_tree_every_hour_until_it_stops() {
     running.stop().await;
     rig.advance(CHECK_EVERY).await;
     assert_eq!(checked().len(), 2, "no check after the stop");
+}
+
+/// Asserts that the executor's stop waits for an hourly check under way, which ends its writes,
+/// rather than cutting it.
+#[tokio::test(start_paused = true)]
+async fn the_executors_stop_waits_for_a_check_under_way() {
+    let rig = Rig::start().await;
+    let entered = Arc::new(Notify::new());
+    let gate = Arc::new(Semaphore::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let (inside, held, done) = (
+        Arc::clone(&entered),
+        Arc::clone(&gate),
+        Arc::clone(&finished),
+    );
+    let _ = rig.ingest.republish.set(Republish::new(move || {
+        let (inside, held, done) = (Arc::clone(&inside), Arc::clone(&held), Arc::clone(&done));
+        async move {
+            inside.notify_one();
+            held.acquire().await.expect("open").forget();
+            done.fetch_add(1, Ordering::SeqCst);
+            Ok(0)
+        }
+        .boxed()
+    }));
+    let running = Running::spawn(&rig.exec);
+    rig.advance(CHECK_EVERY).await;
+    entered.notified().await;
+
+    let opened = async {
+        tokio::task::yield_now().await;
+        gate.add_permits(1);
+    };
+    futures::join!(running.stop(), opened);
+
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "the check ended before the stop did"
+    );
 }
 
 /// Asserts that a run whose task tool died by SIGBUS has the base tree checked before the

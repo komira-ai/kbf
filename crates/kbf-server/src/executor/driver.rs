@@ -24,7 +24,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
-use crate::executor::base_check::keep_whole;
+use crate::executor::base_check::{CHECK_EVERY, keep_whole};
 use crate::executor::run::{self, Op, Start};
 use crate::executor::{Executor, Inner};
 
@@ -38,8 +38,10 @@ pub struct Running {
     kept: watch::Receiver<u64>,
     /// Ends the task when the handle is dropped unstopped.
     _abort: crate::serve::AbortOnDrop,
-    /// Ends the checks of the base tree when the handle is dropped.
-    _checks: crate::serve::AbortOnDrop,
+    /// The checks of the base tree, which [`Running::stop`] waits for.
+    checks: JoinHandle<()>,
+    /// Ends the checks of the base tree when the handle is dropped unstopped.
+    _checks_abort: crate::serve::AbortOnDrop,
 }
 
 impl Running {
@@ -50,8 +52,10 @@ impl Running {
         // Only a test keeps the receiver; outside one the sender counts with none.
         let (passes, _kept) = watch::channel(0);
         let inner = executor.inner();
-        let checks = keep_whole(Arc::clone(&inner.deps.ingest), stopped.clone());
-        let checks = crate::serve::AbortOnDrop(tokio::spawn(checks).abort_handle());
+        let first = Instant::now() + CHECK_EVERY;
+        let checks = keep_whole(Arc::clone(&inner.deps.ingest), stopped.clone(), first);
+        let checks = tokio::spawn(checks);
+        let checks_abort = crate::serve::AbortOnDrop(checks.abort_handle());
         let task = tokio::spawn(drive(Arc::clone(inner), stopped, passes));
         let abort = crate::serve::AbortOnDrop(task.abort_handle());
         Self {
@@ -60,7 +64,8 @@ impl Running {
             #[cfg(test)]
             kept: _kept,
             _abort: abort,
-            _checks: checks,
+            checks,
+            _checks_abort: checks_abort,
         }
     }
 
@@ -74,15 +79,23 @@ impl Running {
             .expect("the task ended before that pass");
     }
 
-    /// Stops the task and deletes the liveness row. Nothing is cancelled: an operation still
-    /// open is taken up by another frontend of the store.
+    /// Stops the task and deletes the liveness row, and waits for a check of the base tree
+    /// under way. Nothing is cancelled: an operation still open is taken up by another frontend
+    /// of the store.
     pub async fn stop(self) {
         let Self {
-            stop, task, _abort, ..
+            stop,
+            task,
+            _abort,
+            checks,
+            _checks_abort,
+            ..
         } = self;
         let _ = stop.send(true);
-        if let Err(e) = task.await {
-            tracing::error!(error = %e, "the executor's task ended abnormally");
+        for ended in [task.await, checks.await] {
+            if let Err(e) = ended {
+                tracing::error!(error = %e, "the executor's task ended abnormally");
+            }
         }
     }
 }

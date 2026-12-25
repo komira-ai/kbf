@@ -14,8 +14,8 @@
 //!   command ran, in a way a base tree with an object gone causes ([`suspect_exit`]: a signal,
 //!   as SIGBUS is when a file the tool is loaded from cannot be read, or the task tool's own
 //!   fetch, run or setup failure), or tierstore said a tree is lost ([`tree_lost`]). These
-//!   name no object and most of them are not a loss, so one is skipped while a check ended less
-//!   than [`QUIET`] ago: a farm whose every job ends so checks the tree once a [`QUIET`], not
+//!   name no object and most of them are not a loss, so one is skipped while a check that did
+//!   not fail ended less than [`QUIET`] ago: a farm whose every job ends so checks the tree once a [`QUIET`], not
 //!   once a job;
 //! - **the time** ([`BaseCheck::Periodic`]): every [`CHECK_EVERY`] ([`keep_whole`], on the
 //!   executor's own task), so an object the store dropped is written again within that time
@@ -106,7 +106,8 @@ impl BaseChecks {
 
     /// Checks the base tree for `why`, counting what it finds absent into `metrics`: nothing
     /// when the frontend has not published it, nothing more when a check is running (this waits
-    /// for it), and nothing for a [`BaseCheck::Suspect`] within [`QUIET`] of the last check's end.
+    /// for it), and nothing for a [`BaseCheck::Suspect`] within [`QUIET`] of the end of the last
+    /// check that did not fail.
     pub(crate) async fn check(&self, why: BaseCheck, metrics: &Metrics) {
         let Some(republish) = self.republish.get() else {
             return;
@@ -120,7 +121,10 @@ impl BaseChecks {
             return;
         }
         let checked = republish.run().await;
-        *last = Some(Instant::now());
+        // A check that failed repaired nothing: the next suspect end checks again at once.
+        if checked.is_ok() {
+            *last = Some(Instant::now());
+        }
         let why = why.label();
         match checked {
             Ok(0) => tracing::info!(why, "checked the kbf base tree: the store holds all of it"),
@@ -139,9 +143,14 @@ impl BaseChecks {
     }
 }
 
-/// Has `ingest` check the base tree every [`CHECK_EVERY`] until `stopped` says stop.
-pub(super) async fn keep_whole(ingest: Arc<dyn Ingest>, mut stopped: watch::Receiver<bool>) {
-    let mut tick = tokio::time::interval_at(Instant::now() + CHECK_EVERY, CHECK_EVERY);
+/// Has `ingest` check the base tree at `first` and every [`CHECK_EVERY`] after, until `stopped`
+/// says stop; a check under way then ends first.
+pub(super) async fn keep_whole(
+    ingest: Arc<dyn Ingest>,
+    mut stopped: watch::Receiver<bool>,
+    first: Instant,
+) {
+    let mut tick = tokio::time::interval_at(first, CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {

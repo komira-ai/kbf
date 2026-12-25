@@ -16,8 +16,8 @@ use crate::executor::outcome::{Verdict, judge};
 use crate::executor::size_class::SizeClass;
 use crate::executor::traits::InputsError;
 use crate::executor::{
-    ActionFacts, Config, Ingest, Ingested, InputTree, Inputs, MintError, PackKey, PutDirRoots,
-    RunId, UntrustedLimits, build_id,
+    ActionFacts, BaseCheck, Config, Ingest, Ingested, InputTree, Inputs, MintError, PackKey,
+    PutDirRoots, RunId, UntrustedLimits, build_id,
 };
 
 /// The class of a `cc` build of `root//pkg:t`: `root.pkg.t.cc.build`.
@@ -510,4 +510,13 @@ async fn an_action_that_cannot_be_read_settles_the_run_as_the_callers() {
         panic!("prepared an action that cannot be read");
     };
     assert_eq!(refused, Settled::Invalid("no such action".to_owned()));
+}
+
+/// Asserts that a seam that keeps no base tree takes a check of it and does nothing: the
+/// default of [`Ingest::base_check`], which every fake but the rig's keeps.
+#[tokio::test]
+async fn a_seam_with_no_base_tree_takes_a_check_and_does_nothing() {
+    for why in [BaseCheck::Lost, BaseCheck::Suspect, BaseCheck::Periodic] {
+        Easy.base_check(why).await;
+    }
 }
