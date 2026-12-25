@@ -31,7 +31,6 @@ use kbf_server::frontend;
 use kbf_state::ManualClock;
 use kbf_testkit::dir::TestDir;
 use kbf_types::{ActionKey, Digest};
-use prost::Message as _;
 
 use crate::rig::{PROMPT, machine};
 
