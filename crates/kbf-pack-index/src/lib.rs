@@ -77,6 +77,8 @@ pub mod cells;
 pub mod cells_conformance;
 #[cfg(any(test, feature = "test-support"))]
 pub mod conformance;
+#[cfg(any(test, feature = "test-support"))]
+pub mod crowded;
 pub mod directory;
 #[cfg(any(test, feature = "test-support"))]
 pub mod directory_conformance;
@@ -87,8 +89,10 @@ pub mod evict_conformance;
 pub mod memory;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+pub mod queue;
 #[cfg(feature = "postgres")]
 pub mod schema;
+pub mod share;
 
 /// The most digests (or keys) one call of the index takes.
 pub const MAX_BATCH: usize = 1000;
@@ -572,6 +576,14 @@ pub trait PackIndex: Send + Sync {
     fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
         let _ = trees;
         Err(PackIndexError::Unsupported)
+    }
+
+    /// How the calls of this index take turns at its connections, for an index whose calls
+    /// wait in a line ([`queue::Queued`]); `None` for one whose calls do not.
+    ///
+    /// The default answers `None`.
+    fn queue_stats(&self) -> Option<queue::QueueStats> {
+        None
     }
 }
 
