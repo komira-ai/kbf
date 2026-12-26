@@ -14,6 +14,11 @@
 //! It keeps the cell digests of objects and the trees whose L2 sidecar is not written yet, which
 //! the L2 sidecar of a tree list is made from: see [`cells`].
 //!
+//! A frontend's index has its part of the state store server's connections ([`share`]), and its
+//! calls take turns at them in the order they came ([`queue::Queued`]): a call that finds every
+//! connection in use waits for one and does not fail, and a lookup asking what a waiting lookup
+//! asks takes that lookup's answer.
+//!
 //! [`PackIndex`] is the typed view; `postgres::PostgresPackIndex` (feature `postgres`) keeps
 //! it in tables of the Postgres state store (migration 2, [`schema`]) that are outside the key/value and feed tables
 //! and outside the commit head, so recording blobs never takes the lock that state
@@ -77,6 +82,8 @@ pub mod cells;
 pub mod cells_conformance;
 #[cfg(any(test, feature = "test-support"))]
 pub mod conformance;
+#[cfg(any(test, feature = "test-support"))]
+pub mod crowded;
 pub mod directory;
 #[cfg(any(test, feature = "test-support"))]
 pub mod directory_conformance;
@@ -87,8 +94,10 @@ pub mod evict_conformance;
 pub mod memory;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+pub mod queue;
 #[cfg(feature = "postgres")]
 pub mod schema;
+pub mod share;
 
 /// The most digests (or keys) one call of the index takes.
 pub const MAX_BATCH: usize = 1000;
@@ -572,6 +581,14 @@ pub trait PackIndex: Send + Sync {
     fn hold_trees(&self, trees: &[HeldTree]) -> Result<TreesHeld, PackIndexError> {
         let _ = trees;
         Err(PackIndexError::Unsupported)
+    }
+
+    /// How the calls of this index take turns at its connections, for an index whose calls
+    /// wait in a line ([`queue::Queued`]); `None` for one whose calls do not.
+    ///
+    /// The default answers `None`.
+    fn queue_stats(&self) -> Option<queue::QueueStats> {
+        None
     }
 }
 
