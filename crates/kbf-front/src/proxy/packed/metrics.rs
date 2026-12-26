@@ -1,6 +1,9 @@
 //! What the pack layer counts, rendered with the rest of `GET /metrics`.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use kbf_pack_index::queue::QueueStats;
 
 use super::RejectReason;
 use crate::metrics::{Counter, Families};
@@ -481,4 +484,83 @@ impl PackMetrics {
         }
         *out = families.0;
     }
+}
+
+/// Appends the families of the line the pack index's calls take turns in to `out`, when the
+/// index has one (`stats`); without one it appends nothing.
+pub(super) fn render_queue(stats: Option<QueueStats>, out: &mut String) {
+    let Some(stats) = stats else {
+        return;
+    };
+    let mut families = Families(std::mem::take(out));
+    let share = stats.share;
+    let gauges = [
+        (
+            "kbf_pack_index_connections",
+            "Connections to the state store that the pack index's calls take turns at: \
+             kbf_pack_index_server_max_connections less \
+             kbf_pack_index_server_reserved_connections, divided among \
+             kbf_pack_index_frontends, less kbf_pack_index_store_connections",
+            count(share.connections.get()),
+        ),
+        (
+            "kbf_pack_index_server_max_connections",
+            "The state store server's max_connections, read when the index was opened",
+            u64::from(share.server.max_connections),
+        ),
+        (
+            "kbf_pack_index_server_reserved_connections",
+            "The connections the state store server reserves for other roles \
+             (superuser_reserved_connections and reserved_connections), read when the index \
+             was opened",
+            u64::from(share.server.reserved),
+        ),
+        (
+            "kbf_pack_index_frontends",
+            "The frontends that share the state store server's connections \
+             (--state-store-frontends)",
+            u64::from(share.frontends.get()),
+        ),
+        (
+            "kbf_pack_index_store_connections",
+            "The connections of a frontend's part that its state store keeps in a pool of its \
+             own",
+            u64::from(share.store),
+        ),
+        (
+            "kbf_pack_index_in_use",
+            "Calls of the pack index that have a connection now",
+            count(stats.in_use),
+        ),
+        (
+            "kbf_pack_index_waiting",
+            "Calls of the pack index waiting for a connection now, in the order they came",
+            count(stats.waiting),
+        ),
+    ];
+    for (name, help, value) in gauges {
+        families.gauge(name, help, value);
+    }
+    families.counter(
+        "kbf_pack_index_waits_total",
+        "Calls of the pack index that waited: for a connection, every one being in use, or for \
+         the answer of a waiting call that asked the same",
+        stats.waits,
+    );
+    let name = "kbf_pack_index_wait_seconds_total";
+    let help = "The time those calls waited, in seconds";
+    families.head(name, "counter", help);
+    let _ = writeln!(families.0, "{name} {}", stats.waited.as_secs_f64());
+    families.counter(
+        "kbf_pack_index_coalesced_total",
+        "Calls of the pack index answered by the statement of a waiting call that asked the \
+         same, which they joined instead of taking a connection",
+        stats.coalesced,
+    );
+    *out = families.0;
+}
+
+/// A count as a gauge's value, saturating.
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
 }

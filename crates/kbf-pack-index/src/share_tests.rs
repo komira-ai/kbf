@@ -86,3 +86,20 @@ fn a_share_that_leaves_the_index_none_is_refused_with_its_numbers() {
     let share = Share::of(one_more, frontends(2), 8).expect("one left for the index");
     assert_eq!(share.connections, connections(1));
 }
+
+/// Asserts that the server's settings become its limits: `max_connections` as it is, and as
+/// reserved `superuser_reserved_connections` plus `reserved_connections`, or plus nothing on a
+/// server that has no such setting; a negative setting counts as none.
+#[test]
+fn the_servers_settings_become_its_limits() {
+    let limits = ServerLimits::from_settings;
+    let expect = |max_connections, reserved| ServerLimits {
+        max_connections,
+        reserved,
+    };
+    assert_eq!(limits(100, 3, Some(2)), expect(100, 5));
+    assert_eq!(limits(100, 3, None), expect(100, 3));
+    assert_eq!(limits(100, 3, Some(0)), expect(100, 3));
+    assert_eq!(limits(-1, -3, Some(-2)), expect(0, 0));
+    assert_eq!(limits(i32::MAX, 0, None), expect(2_147_483_647, 0));
+}

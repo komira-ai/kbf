@@ -1,13 +1,15 @@
-//! How many connections the pack index of a frontend has ([`Share`]), and the settings of the
-//! state store's server it is worked out from ([`ServerLimits`]).
+//! How many connections the pack index of a frontend has ([`Share`]): its part of what the
+//! state store's server allows, as the server's own settings say ([`ServerLimits`]), shared out
+//! evenly among the frontends that use it.
 //!
-//! Today the index keeps the state store's default pool of eight connections whatever the
-//! server allows: [`Share::of`] answers that.
+//! The server takes at most `max_connections` at once and keeps `superuser_reserved_connections`
+//! of them, and `reserved_connections` too on a server that has the setting (16 and later), for
+//! roles a frontend does not log in as. What is left is shared evenly among the frontends of the
+//! database, and a frontend's part holds its state store's own pool first; the rest is the pack
+//! index's ([`Share::of`]). A part that leaves the index no connection is refused
+//! ([`ShareError`]), with the numbers it was worked out from.
 
 use std::num::{NonZeroU32, NonZeroUsize};
-
-/// The state store's default pool: the connections the index has today.
-const TODAY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
 
 /// The settings of the state store's server that bound how many connections it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +19,24 @@ pub struct ServerLimits {
     /// The connections it keeps for roles that may use them and a frontend's role may not:
     /// `superuser_reserved_connections`, plus `reserved_connections` where the server has it.
     pub reserved: u32,
+}
+
+impl ServerLimits {
+    /// The limits of a server whose settings are `max_connections`,
+    /// `superuser_reserved_connections` and `reserved_connections` (`None` on a server that has
+    /// no such setting, which reserves none that way). A negative setting counts as 0.
+    #[must_use]
+    pub fn from_settings(
+        max_connections: i32,
+        superuser_reserved: i32,
+        reserved: Option<i32>,
+    ) -> ServerLimits {
+        let count = |setting: i32| u32::try_from(setting).unwrap_or(0);
+        ServerLimits {
+            max_connections: count(max_connections),
+            reserved: count(superuser_reserved).saturating_add(reserved.map_or(0, count)),
+        }
+    }
 }
 
 /// The pack index's part of the server's connections, and the numbers it was worked out from.
@@ -33,21 +53,33 @@ pub struct Share {
 }
 
 impl Share {
-    /// The index's part of the server's connections: today the state store's default pool.
+    /// The index's part of the server's connections: what the server allows less what it
+    /// reserves, divided evenly among `frontends` (rounded down), less the `store` connections
+    /// of the frontend's state store.
     ///
     /// # Errors
-    /// None today.
+    /// [`ShareError`] when that leaves the index no connection.
     pub fn of(
         server: ServerLimits,
         frontends: NonZeroU32,
         store: u32,
     ) -> Result<Share, ShareError> {
-        Ok(Share {
-            server,
-            frontends,
-            store,
-            connections: TODAY,
-        })
+        let each = server.max_connections.saturating_sub(server.reserved) / frontends.get();
+        let left = usize::try_from(each.saturating_sub(store)).unwrap_or(usize::MAX);
+        match NonZeroUsize::new(left) {
+            Some(connections) => Ok(Share {
+                server,
+                frontends,
+                store,
+                connections,
+            }),
+            None => Err(ShareError {
+                server,
+                frontends,
+                store,
+                each,
+            }),
+        }
     }
 }
 

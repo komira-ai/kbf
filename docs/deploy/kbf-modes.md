@@ -69,6 +69,22 @@ state store is refused with a line that says so (exit 2). With the flag off no p
 touched. The tables are an additive schema step: a kbf of the previous release keeps running
 on the migrated schema.
 
+**The pack index's connections.** A frontend's pack index has a pool of connections to the
+state store of its own, beside the state store's pool of 8. Its size is the frontend's part of
+what the Postgres server allows, read from the server at start: `max_connections` less the
+connections the server reserves for other roles (`superuser_reserved_connections`, and
+`reserved_connections` on a server that has it), divided evenly among the frontends of
+`--state-store-frontends` (default 1; the `state-store-frontends` key of `[scheduler]`), less
+the state store's 8. Set `--state-store-frontends` on every frontend to the number of frontends
+that share the database, so that together they stay within the server's limit; other clients of
+the database (the installer, `kbf` tools) are not counted. A part that leaves the index no
+connection is refused at start (exit 2), with the numbers it was worked out from. The index's
+calls take turns at its connections in the order they come: in a burst, a call that finds every
+connection in use waits for one and does not fail; a read of a blob fails only at its caller's
+own deadline. A lookup that asks exactly what a lookup still waiting in line asks takes that
+lookup's answer. The numbers and the waits are in the `kbf_pack_index_*` metrics
+([api.md](../api.md)), and the start logs the part taken.
+
 **Packs** (off by default; the `[packs]` table of `kbf.toml`). With
 `--pack-store-endpoint` (an `http://host:port` S3-compatible object store; given more than once,
 or as an array in `kbf.toml`, it is one store reached through each endpoint in turn, such as the

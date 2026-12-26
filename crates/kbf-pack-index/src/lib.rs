@@ -14,6 +14,11 @@
 //! It keeps the cell digests of objects and the trees whose L2 sidecar is not written yet, which
 //! the L2 sidecar of a tree list is made from: see [`cells`].
 //!
+//! A frontend's index has its part of the state store server's connections ([`share`]), and its
+//! calls take turns at them in the order they came ([`queue::Queued`]): a call that finds every
+//! connection in use waits for one and does not fail, and a lookup asking what a waiting lookup
+//! asks takes that lookup's answer.
+//!
 //! [`PackIndex`] is the typed view; `postgres::PostgresPackIndex` (feature `postgres`) keeps
 //! it in tables of the Postgres state store (migration 2, [`schema`]) that are outside the key/value and feed tables
 //! and outside the commit head, so recording blobs never takes the lock that state
