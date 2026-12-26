@@ -15,9 +15,9 @@
 //! polls, as a busy service's and a refused start's are, so an executor that polls faster waits
 //! less.
 //!
-//! The waits stay inside the action's deadline: its timeout, or the executor's default timeout
-//! when it names none, before its run was prepared, or for an operation taken up from the state
-//! store; counted from when the operation was opened, as a refused start's is
+//! The waits stay inside the action's deadline: its run's time limit ([`super::time_limit`]), or
+//! the executor's default timeout before its run was prepared, or for an operation taken up from
+//! the state store; counted from when the operation was opened, as a refused start's is
 //! ([`super::refused`]). A rerun whose wait would end at or after the deadline is not submitted:
 //! the callers are answered the run's own status, its message saying the deadline left no time
 //! for another attempt ([`past_deadline`]). A caller's cancel ends the wait. The reruns are

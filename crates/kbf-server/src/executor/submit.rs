@@ -25,8 +25,11 @@
 //! It names no CPU, memory or disk, so the job service books it what the history of its size
 //! class says, or, for an action whose platform asks for a whole machine
 //! (`kbf-lease=whole_machine`), it needs the whole host and nothing beside it ([`Booking`]); it
-//! is of a Linux host of the configured architecture in a container, for the action's timeout
-//! and the run margin. An action whose platform names another architecture (`ISA`, `Arch`) is
+//! is of a Linux host of the configured architecture in a container, for the run's time limit
+//! and the run margin. The time limit is the action's timeout, or for an action that names none
+//! a multiple of its class's slowest successful run or, with no such run yet, the longest run
+//! ([`crate::executor::time_limit`]); every job, Linux and Mac, carries it in its
+//! `kbf-time-limit` label. An action whose platform names another architecture (`ISA`, `Arch`) is
 //! refused as the caller's, no capable worker, before its put directory is minted
 //! ([`crate::executor::arch`]), Linux and Mac alike. A whole-host run cannot be a put-directory
 //! job: the job
@@ -86,6 +89,7 @@ use crate::executor::out::{PutDirRoots, TASK_IN_TREE, provider_layer};
 use crate::executor::outcome::Settled;
 use crate::executor::size_class::{SIZE_CLASS_LABEL, SIZE_FALLBACK_LABEL, SizeClass};
 use crate::executor::task::{PackKey, RunId, build_id, put_dir_argv};
+use crate::executor::time_limit::{History, TIME_LIMIT_LABEL, TimeLimit, class_key, os_of};
 use crate::executor::traits::{InputsError, MintError};
 use crate::executor::vm_job::{vm_command, vm_mounts, vm_outputs};
 use crate::executor::{Ingest, Inputs};
@@ -129,8 +133,8 @@ pub fn job_id(frontend: &str, run: RunId) -> String {
 pub(super) struct Prepared {
     pub(super) spec: JobSpec,
     pub(super) key: PackKey,
-    /// The action's timeout, or the executor's default when it names none: the deadline a
-    /// refused start is placed again within ([`super::refused`]).
+    /// The run's time limit ([`TimeLimit`]): the deadline a refused start is placed again
+    /// within ([`super::refused`]).
     pub(super) timeout: Duration,
     /// The form the job's action tree was written in: what the steps after the preparation are
     /// labelled with ([`crate::executor::steps`]).
@@ -220,6 +224,9 @@ pub(super) struct Preparer<'a> {
     pub(super) ingest: &'a Arc<dyn Ingest>,
     /// Where the steps of the preparation are timed.
     pub(super) metrics: &'a Metrics,
+    /// The slowest successful run of each class, which the time limit of an action that names
+    /// no timeout comes from.
+    pub(super) history: &'a History,
 }
 
 /// The job of `run`, which runs `action` with `booking`, with its put directory: `action`'s
@@ -236,7 +243,12 @@ pub(super) async fn prepare(
     ctx.metrics.facts_took(started.elapsed());
     let facts = facts?;
     let class = &facts.size_class;
-    let timeout = facts.timeout.unwrap_or(ctx.cfg.default_timeout);
+    // Only a job labelled with its class teaches the class: not a whole-host or VM job.
+    let taught = (facts.vm.is_none() && booking.class(class).is_some())
+        .then(|| class_key(os_of(&facts.system), class.as_str()));
+    let slowest = taught.and_then(|key| ctx.history.slowest(&key));
+    let limit = TimeLimit::of(facts.timeout, slowest, ctx.cfg);
+    let timeout = limit.limit;
     require(timeout <= ctx.cfg.max_run, || {
         format!("the action's timeout {timeout:?} is over the executor's limit")
     })?;
@@ -253,7 +265,7 @@ pub(super) async fn prepare(
             "a kbf-lease=vm action runs in a Linux VM of the job service: it cannot ask for a Mac"
                 .to_owned()
         })?;
-        let times = (timeout, wall);
+        let times = (limit, wall);
         let action = (action, decoded);
         let asked = (os_version, options);
         return prepare_mac(ctx, run, action, booking, times, asked, (class, sent)).await;
@@ -287,7 +299,7 @@ pub(super) async fn prepare(
         &job,
         run,
         action,
-        (timeout, wall),
+        (limit, wall),
         (booking, class, sent),
     );
     Ok(Prepared {
@@ -305,7 +317,7 @@ fn no_roots(what: &str) -> Settled {
     ))
 }
 
-/// The Mac job of `run`, which runs `action` with `booking` for `times` (the timeout and the
+/// The Mac job of `run`, which runs `action` with `booking` for `times` (the time limit and the
 /// wall limit) on a Mac of at least `os_version` when it names one, with the native `options` it
 /// asked for, labelled with `class`: refused as the caller's when this executor has no Macs, when
 /// the action asks for a newer macOS than they run, when it asks for a whole machine, or when the
@@ -316,7 +328,7 @@ async fn prepare_mac(
     run: RunId,
     (action, decoded): (&Digest, Option<&DecodedAction>),
     booking: Booking,
-    (timeout, wall): (Duration, Duration),
+    (limit, wall): (TimeLimit, Duration),
     (os_version, options): (Option<u32>, MacOptions),
     (class, sent): (&SizeClass, &ActionLabel),
 ) -> Result<Prepared, Settled> {
@@ -347,17 +359,17 @@ async fn prepare_mac(
         roots: pool.roots(linux),
         dir: key.as_str(),
         tree: &tree,
-        args: mac_argv(action, run, timeout),
+        args: mac_argv(action, run, limit.limit),
         needs: booking.needs(),
         wall_seconds: wall_seconds(wall),
-        labels: labels(ctx, Some(class)),
+        labels: labels(ctx, Some(class), limit),
         history_key: class.history_key(sent).unwrap_or_default(),
         options,
     });
     Ok(Prepared {
         spec,
         key,
-        timeout,
+        timeout: limit.limit,
         form: InputTree::Provider,
     })
 }
@@ -385,14 +397,20 @@ pub(super) fn not_minted(error: MintError) -> Settled {
     }
 }
 
-/// The labels of a job: the frontends' name and this process's id, and its size class and the
-/// class of its kind if it has them.
-fn labels(ctx: &Preparer<'_>, class: Option<&SizeClass>) -> BTreeMap<String, String> {
+/// The labels of a job: the frontends' name, this process's id and the run's time `limit`, and
+/// its size class and the class of its kind if it has them.
+fn labels(
+    ctx: &Preparer<'_>,
+    class: Option<&SizeClass>,
+    limit: TimeLimit,
+) -> BTreeMap<String, String> {
     let kind = class.and_then(SizeClass::kind);
     let class = class.map(|class| (SIZE_CLASS_LABEL, class.as_str()));
+    let limit = limit.label();
     [
         (FRONTEND_LABEL, ctx.cfg.frontend.as_str()),
         (INSTANCE_LABEL, ctx.cfg.instance.as_str()),
+        (TIME_LIMIT_LABEL, limit.as_str()),
     ]
     .into_iter()
     .chain(class)
@@ -462,14 +480,14 @@ fn put_dir_spec(
     job: &PutDirJob<'_>,
     run: RunId,
     action: &Digest,
-    (timeout, wall): (Duration, Duration),
+    (limit, wall): (TimeLimit, Duration),
     (booking, class, sent): (Booking, &SizeClass, &ActionLabel),
 ) -> JobSpec {
     let (needs, class, runtime, vm) = runs_in(job.vm, booking, class);
     let (command, args, layers, mounts) = match job.vm {
         None => (
             TASK_IN_TREE.to_owned(),
-            put_dir_argv(action, run, timeout),
+            put_dir_argv(action, run, limit.limit),
             vec![match job.form {
                 InputTree::Manifests => job.roots.layer(job.tree),
                 InputTree::Provider => provider_layer(job.tree),
@@ -479,7 +497,7 @@ fn put_dir_spec(
         // No layer: the guest image is the root, and the tree a mount.
         Some(_) => (
             vm_command(),
-            mac_argv(action, run, timeout),
+            mac_argv(action, run, limit.limit),
             Vec::new(),
             vm_mounts(job.roots, job.dir.as_str(), job.tree),
         ),
@@ -507,7 +525,7 @@ fn put_dir_spec(
         mounts,
         files: Vec::new(),
         priority: 0,
-        labels: labels(ctx, class),
+        labels: labels(ctx, class, limit),
         history_key: history_key(class, sent),
         retry: Some(ONE_ATTEMPT),
         callback: None,

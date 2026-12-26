@@ -70,8 +70,8 @@ const OURS: &str = ".kbf-mac";
 /// The target the crates are fetched for, and the Mac's.
 pub const TARGET: &str = "aarch64-apple-darwin";
 
-/// The action's timeout when `--timeout-secs` is not given: under the farm's default limit of
-/// 3000 s.
+/// The action's timeout when `--timeout-secs` is not given: under the least time limit a
+/// frontend gives an action from its class's history (`--executor-default-timeout-secs`, 3000 s).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 2400;
 
 /// The Mac's programs a build uses: its C compiler and linker, `git`, `xcrun`.

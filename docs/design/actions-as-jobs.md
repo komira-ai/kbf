@@ -270,12 +270,12 @@ init-script helpers, the libraries only those use, and util-linux's `su`, so the
 | `env` | empty | the same |
 | `needs` | `cpu_millis` and `memory_bytes` 0, sized by the job service from the history kept under `history_key` (else the `size-class` label's, 3.5); no `disk_bytes` (D4) | the same |
 | `constraints` | `os=linux`, the configured `arch`, contained | the same |
-| `wall_limit_seconds` | the action's timeout plus the run margin | the same |
+| `wall_limit_seconds` | the run's time limit (the action's timeout, or for one that names none 4 times its class's slowest successful run or, with none, `--executor-max-run-secs`) plus the run margin | the same |
 | `network` | `none` (3.6) | the operator's level, default allow-list |
 | host ports passed through | one: the node's tierstore loopback port, at the same port on the job's loopback (5.2) | none |
 | `files` | the output write grant (5.2; no read grant: nothing is read over the network) | the read grant and the PUT URLs |
 | `history_key` | `<target> <action kind> <output path>` as they are, less a Rust unit's cargo unit hash (3.5) | the same |
-| `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5) | the same |
+| `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5), and `kbf-time-limit`, the run's time limit and where it came from: `action-<ms>` (the action's own timeout), `history-<ms>-<slowest ms>` (from its class's slowest successful run) or `max-run-<ms>` (`--executor-max-run-secs`), which a frontend taking the job up reads to name a kill at the limit (`docs/deploy/kbf-modes.md`, *What bounds an action's run time*) | the same |
 
 **The tree is fixed in the prepared spec.** It is built once, in the executor's `prepare`, from the base tree of the
 running release, and kept in the lease's `Prepared` spec. A submit sent again after a lost answer sends that spec
@@ -419,7 +419,10 @@ With `--tree`, `kbf-task`:
    job never runs another action's tree), and decodes both; there is no read grant and no fetch;
 2. before the Command starts, makes the parent directory of every output path and the working directory under `/kbf-work`
    (in the upper layer), as REAPI asks of the worker;
-3. runs the Command directly in the job (4.4: the job is the sandbox), under the action's timeout;
+3. runs the Command directly in the job (4.4: the job is the sandbox), under the run's time limit, its `--deadline-ms`: the
+   action's own timeout when it names one, else 4 times its class's slowest successful run (held to
+   `--executor-default-timeout-secs` and `--executor-max-run-secs`), else, while its class has no successful run,
+   `--executor-max-run-secs` (`docs/deploy/kbf-modes.md`, *What bounds an action's run time*);
 4. collects the outputs from `/kbf-work` and hands them to the node's tierstore (5.2), and records `"from": "tree"` in the manifest's
    advisory `inputs` statistics (`kbf-task-pack` `InputStats`; the reader that knows `from` ships one release before the
    writer, because `InputStats` refused an unknown member before item 8, D13).
@@ -438,8 +441,10 @@ such file or directory`, from the relay, the init re-exec or the covers of the p
 What `kbf-task` keeps is the guarantee `kbf-outputs` needs, that nothing the Command started is running while its
 outputs are read:
 
-- the Command leads its own process group; when it exits, or when the action's timeout passes (the group is killed
-  with SIGKILL and the run reports exit code 137, as before), the group is killed with SIGKILL and reaped;
+- the Command leads its own process group; when it exits, or when the run's time limit passes (the deadline of item 3
+  of 4.3: the action's own timeout only when it names one; the group is killed with SIGKILL, the manifest says exit
+  code 137, and the frontend answers `DEADLINE_EXCEEDED` naming the limit), the group is killed with SIGKILL and
+  reaped;
 - `kbf-task` is also the subreaper of its descendants (`PR_SET_CHILD_SUBREAPER`; no privilege or capability is
   needed): while the Command runs, every child that is not the Command is reaped as it ends (as an init would, so a
   killed orphan is not left a zombie in its group); once the Command has ended, every child it holds, a process that
@@ -662,7 +667,7 @@ answers do not change. "Rerun" is a new farm lease and charges `FARM_RERUNS` (2)
 | A job's start fails because the store has no object its tree names (the detail ends `<sha256>: upstream 404`, as tierstore's `cannot fetch manifest`, or names the key after `source missing: `, as tierstore's `404 source missing`): the store is general-purpose, and an object can vanish while the frontend's state names it; or a store answers "not found" for a while for an object it holds (a volume server restarting) | `FAILED_TO_START`, any code | **new**: infra, rerun; before the rerun the frontend drops the action's remembered trees and the memo entries that name the object or reach it (for a source key: every memo entry whose manifest names a span of that pack, those above them, and the places in it), tells its packs of a source key's absence, and an object neither names has the base tree published again (one publish at a time); the rerun's tree is written checked: no memo hit, and every pack it names asked after in the store. A pack is forgotten by the pack index (its rows and its own row) only once its absence is confirmed: a second look at least 10 minutes and at most an hour after the first, a pack recorded at least an hour before, a key at most once an hour; until then the rerun names it again | the rerun's result, or as the next row |
 | A run's inputs are not held when its run is prepared or its checked tree is written (the store lost them after the Execute found them held, or a checked tree found their pack gone) | (no job) | **new**: missing, not run again; the pack index no longer names the blobs, so FindMissingBlobs reports them | `FAILED_PRECONDITION` with a `MISSING` violation per blob: the client uploads them again and executes again |
 | The submit is answered with a spec that lacks the layer or the passed-through port (a server older than the layered-root release) | `SubmitJob` answer | **new**: cancel, infra, an error naming the server | as above; fixed by upgrading the server |
-| The action's own timeout (fired inside `kbf-task`: exit 16, a timeout in the manifest), or a SIGKILL `kbf-task` did not send (exit 16, 137 in the manifest) | `FAILED`, `EXIT`, exit 16 | promote, as an exit 0 is: `kbf-task` exits nonzero only so that the job service does not learn the class's use from a run an outside cause cut short | `DEADLINE_EXCEEDED` with the partial result, or the action's exit 137 |
+| The action's own timeout (fired inside `kbf-task`: exit 16, a timeout in the manifest), or a SIGKILL `kbf-task` did not send (exit 16, 137 in the manifest) | `FAILED`, `EXIT`, exit 16 | promote, as an exit 0 is: `kbf-task` exits nonzero only so that the job service does not learn the class's use from a run an outside cause cut short | `DEADLINE_EXCEEDED` with the partial result and reason `ACTION_TIME_LIMIT` when the command ran its whole time limit (the job's `kbf-time-limit` label), else the action's exit 137 |
 | The job's wall limit (the task itself hung) | `FAILED`, `WALL_LIMIT` | timeout, as today | `DEADLINE_EXCEEDED` |
 | The job's memory limit | `FAILED`, `MEMORY` | the memory ladder, as today | the result after the ladder, or `FAILED_PRECONDITION` with `OUT_OF_MEMORY` |
 | The agent or host is lost | `LOST` | lost, rerun, as today | the rerun's result, or `INTERNAL` |
@@ -1205,7 +1210,7 @@ copies the inputs out of the tree instead of running on it.
 - **The job**: the release's `kbf-task` bundle by its darwin manifest digest as the image
   (`--executor-mac-task-bundle`; its entrypoint runs), no layer, constraints of only `os=macos` and `arch=arm64` (no
   `exec`, no `xcode`: the job service runs a macOS job that names an image natively, komira-ai/jobscheduler#1022), no
-  network beyond the Mac's loopback, the native options the action asked for (none by default), a wall limit of the action's timeout plus the run margin (3300 s with the defaults); the action tree
+  network beyond the Mac's loopback, the native options the action asked for (none by default), a wall limit of the run's time limit plus the run margin (as a Linux job's); the action tree
   read-only at `/work/.kbf-tree` and the put mount read-write at `/work/.kbf-out`, both `no_exec`. The tree is a
   mount from tierstore's mount provider (`provider: tierstore`, `ref`: the key of the tree's tree list, as a Linux
   job's provider layer names it), which on a Mac answers with the tree on tierstore's NFS loopback mount, made

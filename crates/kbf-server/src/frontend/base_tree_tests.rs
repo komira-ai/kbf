@@ -594,6 +594,7 @@ fn js_flags(config: crate::executor::Config) -> super::super::JsAgentFlags {
     let image = kbf_types::ImageRef::parse(&image).expect("an image");
     super::super::JsAgentFlags {
         config,
+        max_run: None,
         job_url: String::new(),
         token_file: "/nowhere/token".into(),
         class_token_files: Default::default(),

@@ -49,20 +49,24 @@ pub(super) fn check(js: &mut JsAgentFlags, beside: &Beside<'_>) -> Result<(), St
     })?;
     js.put_retry = put_dir.put_retry;
     js.manifest_writes = put_dir.manifest_writes;
+    let max_run = js.max_run;
     let config = &mut js.config;
     config.task_out = Some(put_dir.roots.clone());
     config.max_object_entries = put_dir.max_object_entries;
     config.max_object_manifest_bytes = put_dir.max_object_manifest_bytes;
     config.object_bytes_per_entry = put_dir.object_bytes_per_entry;
-    fit_wall(config, put_dir.url_slack)
+    fit_wall(config, put_dir.url_slack, max_run)
 }
 
 /// Sets the ceiling the executor holds a run's wall to (the 4 hours a directory's keys may be
-/// good for, less `slack`), and checks the longest run fits it and the settings agree
-/// ([`Config::validate`]).
-fn fit_wall(config: &mut Config, slack: Duration) -> Result<(), String> {
+/// good for, less `slack`) and the longest run to `max_run` (`--executor-max-run-secs`) or,
+/// unset, the longest that fits the ceiling with the run margin, and checks the longest run fits
+/// it and the settings agree ([`Config::validate`]).
+fn fit_wall(config: &mut Config, slack: Duration, max_run: Option<Duration>) -> Result<(), String> {
     let refuse = |why: &str| format!("--executor js-agent: {why}");
     config.key_ceiling = MAX_EXPIRY.saturating_sub(slack);
+    config.max_run =
+        max_run.unwrap_or_else(|| config.key_ceiling.saturating_sub(config.run_margin));
     let longest = config.max_run + config.run_margin;
     if longest > config.key_ceiling {
         return Err(refuse(&format!(

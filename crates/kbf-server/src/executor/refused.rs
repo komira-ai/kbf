@@ -13,8 +13,8 @@
 //! **The bound.** Each refused start waits before the next job is submitted: the executor's poll
 //! the first time, twice that after each refusal, at most [`REFUSED_WAIT_CAP`]. The operation
 //! places its job again while the next job would be submitted before the action's own deadline
-//! (its timeout, or the executor's default timeout when it names none, counted from when the
-//! operation was opened), and at most [`REFUSED_STARTS`] times. Past either, its callers are
+//! (its run's time limit: its timeout, or for an action that names none the limit from its
+//! class's history, [`super::time_limit`]; counted from when the operation was opened), and at most [`REFUSED_STARTS`] times. Past either, its callers are
 //! answered `UNAVAILABLE` with a message that names every refusal it was given and how many
 //! times ([`Refusals::status`]). An operation taken up from the state store counts its refusals
 //! from zero, and takes the default timeout as its action's.

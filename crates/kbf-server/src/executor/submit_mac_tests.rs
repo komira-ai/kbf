@@ -269,8 +269,9 @@ async fn a_mac_jobs_history_key_is_the_target_and_kind_its_client_sent() {
 
 /// Asserts the wall limit of a Mac job is the action's timeout plus the run margin, from the
 /// configured values: a margin and a timeout other than the defaults give their sum, and an
-/// action that names no timeout takes the configured default (3000 s and 300 s by default, so
-/// 3300 s). Catches a Mac job whose wall limit leaves out the margin, or is a fixed number.
+/// action that names no timeout, of a class with no successful run, takes the longest run
+/// (14100 s and 300 s by default, so the 4 hours a put directory's keys may be good for).
+/// Catches a Mac job whose wall limit leaves out the margin, or is a fixed number.
 #[tokio::test(start_paused = true)]
 async fn a_mac_jobs_wall_limit_is_its_timeout_plus_the_run_margin() {
     let mut harness = Harness::new();
@@ -297,8 +298,8 @@ async fn a_mac_jobs_wall_limit_is_its_timeout_plus_the_run_margin() {
     assert_eq!(job.spec.wall_limit_seconds, Some(20 + 77));
     let defaults = crate::executor::Config::new("front");
     assert_eq!(
-        defaults.wall(defaults.default_timeout),
-        Duration::from_secs(3300)
+        defaults.wall(defaults.max_run),
+        Duration::from_secs(4 * 3600)
     );
 }
 
@@ -566,6 +567,7 @@ async fn a_mac_run_hands_its_decode_to_the_mint_and_is_a_tree_list() {
         metrics: &metrics,
         inputs: &inputs,
         ingest: &ingest,
+        history: &crate::executor::time_limit::History::default(),
     };
     let decoded = DecodedAction {
         action: kbf_proto::reapi::Action::default(),

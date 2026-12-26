@@ -39,8 +39,8 @@ const IMAGE: &str = "docker://registry.test/app@sha256:0123456789abcdef012345678
 /// The action tree every run is told to read its root from: 64 hex digits.
 const TREE: &str = "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef";
 
-/// Each action's timeout: 3000 s, the executor's default longest run (`--executor-max-run-secs`),
-/// so no operation here meets its deadline. The faults the tests make last minutes; what they
+/// Each action's timeout: 3000 s, the executor's least time limit from history
+/// (`--executor-default-timeout-secs`), so no operation here meets its deadline. The faults the tests make last minutes; what they
 /// hold is that the faults spend no attempt, and a deadline reached is a different ending.
 pub const TIMEOUT: Duration = Duration::from_secs(3000);
 

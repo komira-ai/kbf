@@ -18,6 +18,12 @@ pub const FAILED_STDERR_LOG_BYTES: usize = 512;
 /// wall limit under that.
 pub const KEY_LIMIT: Duration = Duration::from_secs(4 * 3600);
 
+/// The default of [`Config::run_margin`].
+pub(crate) const RUN_MARGIN: Duration = Duration::from_secs(300);
+
+/// The system a Linux job's constraints name (`os`).
+pub(crate) const LINUX_OS: &str = "linux";
+
 /// The default of [`Config::live`]: how long the liveness row of a process outlives its last
 /// renewal, and so how soon after a process ends another takes up its unfinished operations.
 pub const LIVE: Duration = Duration::from_secs(20);
@@ -63,14 +69,19 @@ pub struct Config {
     pub instance: String,
     /// The CPU architecture a job asks its host for.
     pub arch: String,
-    /// The longest action timeout the executor runs.
+    /// The largest time limit a run is given: the longest timeout an action may name (more is
+    /// refused), the most an action that names none is given from its class's history, and what
+    /// it is given while its class has none ([`crate::executor::time_limit`]). By default the
+    /// longest the keys of a put directory allow with the run margin added: [`KEY_LIMIT`] less
+    /// [`Config::run_margin`] (the flags take `--task-url-slack-secs` off too).
     pub max_run: Duration,
-    /// What a job's wall limit adds to the action's timeout: fetch, pack and upload. The task
+    /// What a job's wall limit adds to the run's time limit: fetch, pack and upload. The task
     /// tool's own deadline bounds only the action's command, so a fetch of a large input tree
     /// or an upload that outlasts this margin ends the job at its wall limit, and is answered
     /// to the caller as a timeout and not rerun: raise it for slower stores.
     pub run_margin: Duration,
-    /// The timeout of an action that names none: at most [`Config::max_run`].
+    /// The least time limit an action that names no timeout is given from its class's history:
+    /// above zero and at most [`Config::max_run`] ([`crate::executor::time_limit`]).
     pub default_timeout: Duration,
     /// The most bytes of a failed job's standard error the frontend writes to its log, at WARN,
     /// the end of the stream. `0` writes none; the whole attached output stays with the result
@@ -163,8 +174,8 @@ impl Config {
             frontend: frontend.to_owned(),
             instance: instance_id(),
             arch: "x86_64".to_owned(),
-            max_run: Duration::from_secs(3000),
-            run_margin: Duration::from_secs(300),
+            max_run: KEY_LIMIT.saturating_sub(RUN_MARGIN),
+            run_margin: RUN_MARGIN,
             default_timeout: Duration::from_secs(3000),
             failed_stderr_log_bytes: FAILED_STDERR_LOG_BYTES,
             poll: Duration::from_millis(250),
@@ -226,7 +237,7 @@ impl Config {
     #[must_use]
     pub fn constraints(&self) -> Constraints {
         Constraints {
-            os: "linux".to_owned(),
+            os: LINUX_OS.to_owned(),
             arch: self.arch.clone(),
             exec: ExecMode::Container.into(),
             // No ISA level, no accelerator, confinement left unspecified (contained), no least
@@ -242,8 +253,9 @@ impl Config {
         }
     }
 
-    /// The wall limit of a job of an action of `timeout`: the action's own, and nothing cuts
-    /// it shorter, so a job stopped at it is the action's timeout.
+    /// The wall limit of a job whose run's time limit is `timeout`: the limit and the run
+    /// margin, and nothing cuts it shorter, so a job stopped at it ran out of its time
+    /// ([`crate::executor::time_limit`]).
     #[must_use]
     pub fn wall(&self, timeout: Duration) -> Duration {
         timeout + self.run_margin

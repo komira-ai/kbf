@@ -89,6 +89,7 @@ use super::rows::{Look, OpRow, Opened, Rows, RowsError};
 use super::steps::Step;
 use super::submit::{Booking, Preparer, not_minted, prepare};
 use super::task::{PackKey, RunId};
+use super::time_limit;
 use super::traits::Ingested;
 
 #[path = "run_line.rs"]
@@ -189,7 +190,7 @@ struct Submitted {
     job: String,
     /// The put directory its pack is committed into.
     key: PackKey,
-    /// The action's timeout: the deadline a refused start is placed again within.
+    /// The run's time limit: the deadline a refused start is placed again within.
     timeout: Duration,
     /// Its completion call, which wakes the reads ([`super::callback`]); none when it has none.
     woken: Option<super::callback::Armed>,
@@ -467,6 +468,7 @@ async fn fresh(
         inputs: &inner.deps.inputs,
         ingest: &inner.deps.ingest,
         metrics,
+        history: &inner.history,
     };
     let booking = Booking::of(op.whole_machine);
     let prepared = tokio::select! {
@@ -761,6 +763,8 @@ async fn watch_job(
             Ended::Again(settled, Some(output))
         }
         Verdict::Ingest => {
+            // Whether the task tool says SIGKILL ended the action: at its time limit, or not.
+            let killed = result.exit_code == Some(super::outcome::TASK_KILLED);
             inner.ops().reading(op.id, true);
             let ingested = ingest_ended(inner, run, &op.key, (&read, &submitted.key), cancel).await;
             inner.ops().reading(op.id, false);
@@ -774,8 +778,11 @@ async fn watch_job(
                     match unreadable(inner, op, run, &read, &result).await {
                         Some(failure) => Ended::Again(Settled::InputFailed(failure), None),
                         None => {
-                            metrics.run_ended(RunEnd::Ran);
-                            Ended::Answer(Finished::Ran(result))
+                            let history = &inner.history;
+                            let (end, finished) =
+                                time_limit::answer(history, &read, killed, result);
+                            metrics.run_ended(end);
+                            Ended::Answer(finished)
                         }
                     }
                 }
@@ -951,6 +958,9 @@ mod store_tests;
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "run_time_limit_tests.rs"]
+mod time_limit_tests;
 #[cfg(test)]
 #[path = "run_tree_tests.rs"]
 mod tree_tests;
