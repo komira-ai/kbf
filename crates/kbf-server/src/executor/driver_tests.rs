@@ -35,6 +35,11 @@ fn row(tag: u8, job: &str, key: Option<&str>) -> OpRow {
 
 /// The job a gone process submitted for attempt `attempt` of `operation`.
 fn gone_job(rig: &Rig, operation: u64, attempt: u32) -> String {
+    gone_job_labelled(rig, operation, attempt, &[])
+}
+
+/// [`gone_job`], with `labels`.
+fn gone_job_labelled(rig: &Rig, operation: u64, attempt: u32, labels: &[(&str, &str)]) -> String {
     let id = job_id(
         &rig.cfg.frontend,
         RunId::new(OperationId(operation), attempt),
@@ -46,10 +51,71 @@ fn gone_job(rig: &Rig, operation: u64, attempt: u32) -> String {
             wall_limit_seconds: Some(360),
             network: NetworkLevel::None.into(),
             constraints: Some(rig.cfg.constraints()),
+            labels: (labels.iter())
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
             ..JobSpec::default()
         })
         .expect("a job");
     id
+}
+
+/// Takes up operation 50 of a gone process, whose job carries `labels`, and answers it as its
+/// host ends the job with the task tool's exit 16 after the action's command ran 300 s.
+async fn taken_up_and_killed(labels: &[(&str, &str)]) -> Finished {
+    let setup = crate::executor::tests::Setup {
+        store: true,
+        record: false,
+    };
+    let rig = Rig::build(setup, |_| {}).await;
+    let job = gone_job_labelled(&rig, 50, 0, labels);
+    rig.rows("gone")
+        .put_op(OperationId(50), &row(1, &job, Some("cas/b/50-0/aa")))
+        .expect("row");
+    let killed = crate::executor::tests::FakeIngest::ran_for(137, 300);
+    locked(&rig.ingest.script).push_back(killed);
+    let running = Running::spawn(&rig.exec);
+    running.kept(1).await;
+    let ticket = rig
+        .exec
+        .wait(&stored_name(OperationId(50)))
+        .expect("open here");
+    let caller = crate::executor::tests::Caller::of(ticket);
+    rig.host_finishes(&job, 16);
+    let finished = rig.until_done(&caller).await;
+    running.stop().await;
+    finished
+}
+
+/// Catches a job taken up from the state store whose kill at its limit is answered as a bare
+/// exit 137: the frontend that takes it up reads the limit and where it came from in the job's
+/// `kbf-time-limit` label, and answers `DEADLINE_EXCEEDED` naming them.
+#[tokio::test(start_paused = true)]
+async fn a_taken_up_job_killed_at_the_limit_its_label_names_is_answered_as_killed_at_it() {
+    let finished = taken_up_and_killed(&[("kbf-time-limit", "max-run-300000")]).await;
+    let Finished::TimedOut { status, partial } = finished else {
+        panic!("not a time limit: {finished:?}");
+    };
+    assert_eq!(status.code, tonic::Code::DeadlineExceeded as i32);
+    assert_eq!(
+        status.message,
+        "the action was killed at its time limit of 300 s, the longest run \
+         (--executor-max-run-secs), as it names no timeout and its class has no successful run \
+         yet; its command ran 300 s"
+    );
+    assert_eq!(partial.exit_code, 137);
+}
+
+/// Catches a job an older release submitted, with no `kbf-time-limit` label, answered as a time
+/// limit it does not name, or refused: taken up and ended by the task tool's exit 16, it is
+/// answered the action's result, exit 137, as before the label.
+#[tokio::test(start_paused = true)]
+async fn a_taken_up_job_of_an_older_release_with_no_limit_label_is_answered_its_result() {
+    let finished = taken_up_and_killed(&[]).await;
+    assert!(
+        matches!(finished, Finished::Ran(ref result) if result.exit_code == 137),
+        "{finished:?}"
+    );
 }
 
 fn live_row(rig: &Rig) -> bool {
@@ -321,16 +387,20 @@ async fn a_liveness_row_that_cannot_be_deleted_expires_on_its_own() {
 /// Asserts a job of a gone process's operation that its host would not start now: the
 /// operation taken up places it again, spending no attempt. Its row holds no timeout of the
 /// action, so its first refusal is held to the executor's default; its later jobs are prepared
-/// again and read the action's, which names none here, so the default (20 s) again, counted from
-/// when it was taken up: refused at every start, it is answered `UNAVAILABLE` naming that
-/// deadline and every refusal.
+/// again and read the action's, which names none here and whose class has no successful run, so
+/// the longest run (20 s here, as the default) again, counted from when it was taken up: refused
+/// at every start, it is answered `UNAVAILABLE` naming that deadline and every refusal.
 #[tokio::test(start_paused = true)]
 async fn a_taken_up_operation_places_a_refused_start_again_within_the_default_timeout() {
     let setup = crate::executor::tests::Setup {
         store: true,
         record: false,
     };
-    let rig = Rig::build(setup, |cfg| cfg.default_timeout = Duration::from_secs(20)).await;
+    let rig = Rig::build(setup, |cfg| {
+        cfg.default_timeout = Duration::from_secs(20);
+        cfg.max_run = Duration::from_secs(20);
+    })
+    .await;
     if let Ok(facts) = rig.inputs.facts.lock().unwrap().as_mut() {
         facts.timeout = None;
     }

@@ -1,4 +1,5 @@
-//! What the executor counts, for `GET /metrics`: how the runs ended, what the ingest made of
+//! What the executor counts, for `GET /metrics`: how the runs ended (among them the runs the
+//! task tool killed at their time limit, `outcome="time_limit"`), what the ingest made of
 //! the packs, and what it asked of the job service: the jobs submitted, those submitted again
 //! after an answer was lost, the operations run again as a new attempt, the jobs cancelled for
 //! their callers, the Mac packs still absent a while after their job ended well, the operations
@@ -32,7 +33,7 @@ pub(crate) enum RunEnd {
     Ran,
     /// An ending for infrastructure reasons: the operation runs again while it has attempts left.
     Infra,
-    /// The action's own timeout.
+    /// The job's wall limit: the action's command, or its fetch or upload, outran its time.
     Timeout,
     /// Killed at its own memory limit, once the job service gave up: answered at once.
     OutOfMemory,
@@ -51,10 +52,13 @@ pub(crate) enum RunEnd {
     /// The job's host would not start it now (no room, held for an update, tainted): placed
     /// again, spending no attempt.
     Refused,
+    /// The task tool killed the action's command at its time limit
+    /// ([`crate::executor::time_limit`]): answered `DEADLINE_EXCEEDED` with its partial result.
+    TimeLimit,
 }
 
 impl RunEnd {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Ran,
         Self::Infra,
         Self::Timeout,
@@ -66,6 +70,7 @@ impl RunEnd {
         Self::ListRefused,
         Self::InputFailed,
         Self::Refused,
+        Self::TimeLimit,
     ];
 
     const fn label(self) -> &'static str {
@@ -81,6 +86,7 @@ impl RunEnd {
             Self::ListRefused => "list_refused",
             Self::InputFailed => "input_failed",
             Self::Refused => "refused",
+            Self::TimeLimit => "time_limit",
         }
     }
 

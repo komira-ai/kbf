@@ -66,6 +66,7 @@ use std::time::Duration;
 use clap::builder::ValueParser;
 use clap::{Arg, ArgMatches};
 use kbf_front::action_tree::{BaseTree, DEFAULT_TOTAL, MANIFEST_WRITES, PutRetry};
+use kbf_front::prepare_run::MAX_EXPIRY;
 use kbf_front::{Backend, Packs, Recorder};
 use kbf_job_client::{Client, Origin, Token};
 use kbf_oidc::{HttpsKeys, KeySource, Roots, RunVerifier};
@@ -402,7 +403,7 @@ pub(super) fn args() -> Vec<Arg> {
         number(
             MARGIN,
             "executor-run-margin-secs",
-            "What a job's wall limit adds to the action's timeout, in seconds: the fetch of \
+            "What a job's wall limit adds to the run's time limit, in seconds: the fetch of \
              the inputs and the upload of the pack. An action that fetches or uploads for \
              longer than this ends at the wall limit and is answered to the caller as a \
              timeout. Used only with `--executor js-agent`",
@@ -419,18 +420,26 @@ pub(super) fn args() -> Vec<Arg> {
                  none. The whole output (up to 8 KiB with standard output) goes with the result \
                  either way. Used only with `--executor js-agent`",
             ),
-        number(
-            MAX_RUN,
-            "executor-max-run-secs",
-            "The longest action timeout the executor runs, in seconds; an action that asks for \
-             more is refused. Used only with `--executor js-agent`",
-            "3000",
-        ),
+        Arg::new(MAX_RUN)
+            .long("executor-max-run-secs")
+            .value_name("SECONDS")
+            .value_parser(clap::value_parser!(u64).range(1..))
+            .help(
+                "The largest time limit of a run, in seconds: the longest timeout an action may \
+                 name (an action that asks for more is refused), the most an action that names \
+                 none is given from its class's history, and what it is given while its class \
+                 has no successful run. Unset, the default: the longest the keys of a put \
+                 directory allow, 14400 less `--task-url-slack-secs` and \
+                 `--executor-run-margin-secs` (13500 with their defaults). Used only with \
+                 `--executor js-agent`",
+            ),
         number(
             DEFAULT_TIMEOUT,
             "executor-default-timeout-secs",
-            "The timeout, in seconds, of an action that names none: at most \
-             `--executor-max-run-secs`. Used only with `--executor js-agent`",
+            "The least time limit, in seconds, of an action that names no timeout once its \
+             class has a successful run: it is given 4 times the slowest successful run of its \
+             class, at least this and at most `--executor-max-run-secs`. Used only with \
+             `--executor js-agent`",
             "3000",
         ),
         number(
@@ -567,6 +576,9 @@ fn retired_warnings(m: &ArgMatches) -> Vec<String> {
 pub struct JsAgentFlags {
     /// The executor's settings.
     pub config: Config,
+    /// `--executor-max-run-secs`, if given; unset, [`Config::max_run`] is the longest the keys
+    /// of a put directory allow, once `--task-url-slack-secs` is known (`executor_bind`).
+    pub max_run: Option<Duration>,
     /// `--executor-job-url`.
     pub job_url: String,
     /// `--executor-job-token-file`.
@@ -700,7 +712,9 @@ fn js_agent_flags(m: &ArgMatches) -> Result<JsAgentFlags, String> {
     config.run_margin = secs(MARGIN);
     config.failed_stderr_log_bytes = usize::try_from(count(FAILED_STDERR_LOG))
         .map_err(|e| format!("--executor-failed-stderr-log-bytes: {e}"))?;
-    config.max_run = secs(MAX_RUN);
+    // Unset, the longest the keys allow, less the slack once it is known (`executor_bind`).
+    let max_run = m.get_one::<u64>(MAX_RUN).copied().map(Duration::from_secs);
+    config.max_run = max_run.unwrap_or_else(|| MAX_EXPIRY.saturating_sub(config.run_margin));
     config.default_timeout = secs(DEFAULT_TIMEOUT);
     config.call_timeout = secs(CALL_TIMEOUT);
     config.poll = Duration::from_millis(count(POLL));
@@ -718,6 +732,7 @@ fn js_agent_flags(m: &ArgMatches) -> Result<JsAgentFlags, String> {
     config.mac = mac_pool(m)?;
     Ok(JsAgentFlags {
         config,
+        max_run,
         job_url,
         token_file: m
             .get_one::<PathBuf>(TOKEN_FILE)

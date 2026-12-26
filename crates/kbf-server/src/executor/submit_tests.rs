@@ -14,6 +14,7 @@ use super::{
 use crate::executor::metrics::Metrics;
 use crate::executor::outcome::{Verdict, judge};
 use crate::executor::size_class::SizeClass;
+use crate::executor::time_limit::{TIME_LIMIT_LABEL, TimeLimit};
 use crate::executor::traits::InputsError;
 use crate::executor::{
     ActionFacts, Config, Ingest, Ingested, InputTree, Inputs, MintError, PackKey, PutDirRoots,
@@ -77,6 +78,7 @@ pub(super) struct Harness {
     pub(super) inputs: Arc<dyn Inputs>,
     pub(super) ingest: Arc<dyn Ingest>,
     pub(super) metrics: Metrics,
+    pub(super) history: crate::executor::time_limit::History,
 }
 
 impl Harness {
@@ -90,6 +92,7 @@ impl Harness {
             inputs: Arc::new(Easy),
             ingest: Arc::new(Easy),
             metrics: Metrics::default(),
+            history: crate::executor::time_limit::History::default(),
         }
     }
 
@@ -99,6 +102,7 @@ impl Harness {
             cfg: &self.cfg,
             inputs: &self.inputs,
             ingest: &self.ingest,
+            history: &self.history,
         }
     }
 }
@@ -268,9 +272,11 @@ async fn prepared(
 }
 
 /// Catches the job's wall limit being the executor's longest run instead of the
-/// action's: it is the action's own timeout, or the default where it names none, with the run
-/// margin, in whole seconds rounded up. An action over the executor's longest run, named or
-/// defaulted, is the caller's to fix, and nothing is submitted for it.
+/// action's: it is the action's own timeout with the run margin, in whole seconds rounded up; an
+/// action that names none, of a class with no successful run, is given the longest run, and one
+/// of a class whose slowest run was over a quarter of the longest run is given no more than it.
+/// An action that names more than the executor's longest run is the caller's to fix, and
+/// nothing is submitted for it.
 #[tokio::test(start_paused = true)]
 async fn the_wall_limit_is_the_actions_own() {
     let mut harness = Harness::new();
@@ -287,7 +293,7 @@ async fn the_wall_limit_is_the_actions_own() {
         .expect("prepared");
     assert_eq!(
         unnamed.spec.wall_limit_seconds,
-        Some(wall_seconds(harness.cfg.wall(harness.cfg.default_timeout)))
+        Some(wall_seconds(harness.cfg.wall(harness.cfg.max_run)))
     );
 
     let too_long = Timed(Some(harness.cfg.max_run + Duration::from_secs(1)));
@@ -296,11 +302,15 @@ async fn the_wall_limit_is_the_actions_own() {
     };
     assert!(matches!(settled, Settled::Invalid(_)), "{settled:?}");
 
-    harness.cfg.default_timeout = harness.cfg.max_run + Duration::from_secs(1);
-    let Err(settled) = prepared(&harness, Some(Timed(None)), BOOKING).await else {
-        panic!("a default over the longest run was prepared");
-    };
-    assert!(matches!(settled, Settled::Invalid(_)), "{settled:?}");
+    let key = crate::executor::time_limit::class_key("linux", built_class().as_str());
+    harness.history.saw(key, harness.cfg.max_run);
+    let slow = prepared(&harness, Some(Timed(None)), BOOKING)
+        .await
+        .expect("prepared");
+    assert_eq!(
+        slow.spec.wall_limit_seconds,
+        Some(wall_seconds(harness.cfg.wall(harness.cfg.max_run)))
+    );
 }
 
 /// Catches a job that ran out of wall time being taken for anything but the action's own
@@ -364,7 +374,11 @@ async fn prepare_builds_the_job_the_service_is_asked_for() {
     assert_eq!(spec.constraints.as_ref(), Some(&cfg.constraints()));
     assert_eq!(spec.network(), NetworkLevel::None);
     assert!(spec.ports.is_empty());
-    assert_eq!(spec.labels.len(), 4);
+    assert_eq!(spec.labels.len(), 5);
+    assert_eq!(
+        spec.labels.get("kbf-time-limit").map(String::as_str),
+        Some("action-20000")
+    );
     assert_eq!(
         spec.labels.get("size-class").map(String::as_str),
         Some("root.pkg.t.cc.build")
@@ -415,24 +429,27 @@ fn a_whole_host_needs_the_whole_host_alone_and_is_never_sized() {
 /// Asserts the size labels of a job by its booking and its action: a share names its class and,
 /// as `size-fallback`, its kind; a whole host names neither (it is never sized, and its runs
 /// would teach the kind a whole host's use); an action with no program names its class and no
-/// kind. Catches a job that sends no kind, so a target with few runs is booked the cold size
-/// though its kind has an estimate, and a whole-host job teaching its kind.
+/// kind. Every job names its time limit. Catches a job that sends no kind, so a target with few
+/// runs is booked the cold size though its kind has an estimate, and a whole-host job teaching
+/// its kind.
 #[test]
 fn a_job_names_its_kind_beside_its_class_except_on_a_whole_host() {
     let harness = Harness::new();
     let ctx = harness.preparer();
     let class = built_class();
-    let shared = labels(&ctx, BOOKING.class(&class));
-    assert_eq!(shared.len(), 4, "{shared:?}");
+    let limit = TimeLimit::of(Some(Duration::from_secs(20)), None, ctx.cfg);
+    let shared = labels(&ctx, BOOKING.class(&class), limit);
+    assert_eq!(shared.len(), 5, "{shared:?}");
     assert_eq!(shared["size-class"], "root.pkg.t.cc.build");
     assert_eq!(shared["size-fallback"], "cc.build.kind");
-    let whole = labels(&ctx, Booking::WholeHost.class(&class));
-    assert_eq!(whole.len(), 2, "{whole:?}");
+    let whole = labels(&ctx, Booking::WholeHost.class(&class), limit);
+    assert_eq!(whole.len(), 3, "{whole:?}");
     assert!(!whole.contains_key("size-class") && !whole.contains_key("size-fallback"));
+    assert_eq!(whole[TIME_LIMIT_LABEL], "action-20000");
     let out = "buck-out/v2/art/root/7a3c1e9f0b2d4c68/pkg/__t__/o".to_owned();
     let bare = SizeClass::of_action(&crate::action_usage::Shape::of(&[], &[out]));
-    let no_kind = labels(&ctx, Some(&bare));
-    assert_eq!(no_kind.len(), 3, "{no_kind:?}");
+    let no_kind = labels(&ctx, Some(&bare), limit);
+    assert_eq!(no_kind.len(), 4, "{no_kind:?}");
     assert_eq!(no_kind["size-class"], "root.pkg.t.build");
     assert!(!no_kind.contains_key("size-fallback"));
 }

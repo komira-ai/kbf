@@ -256,8 +256,8 @@ books it what the past runs of its class used; for a class with too few runs, wh
 kind used, which every target of the kind teaches; and for a kind with too few runs as well, its
 cold size (jobscheduler's `docs/design/sizing.md`, sections 7.7 and 7.8). A Mac job names no
 cores or memory either, with the same labels. A job needs a host of `os=linux` and
-`--executor-arch` (default `x86_64`) that runs containers, and a wall limit of the action's
-timeout plus the run margin. The Macs of the job service are used when `--executor-mac-task-bundle` is given (the release's `kbf-task`
+`--executor-arch` (default `x86_64`) that runs containers, and a wall limit of the run's time
+limit plus the run margin (*What bounds an action's run time*, below). The Macs of the job service are used when `--executor-mac-task-bundle` is given (the release's `kbf-task`
 bundle by its manifest digest, the image of a Mac job; without it no macOS action is run),
 `--executor-mac-os-version` (the least macOS the Macs run, 26 by default; an
 action's `os_version` above it is refused) and `--executor-mac-task-out-root` (the tier store's
@@ -325,7 +325,9 @@ again. A token the job service no longer accepts so holds the frontend's Execute
 failing, until it is fixed: `/readyz` reports the frontend unready meanwhile, and a caller's
 cancel or its own deadline ends an Execute. `CancelOperation` is a cancel of the job, sent again until the service answers it. How a job ends is mapped to
 failure classes as the table in `crates/kbf-server/src/executor/outcome.rs` says: a job
-stopped at its wall limit is the action's own timeout, answered `DEADLINE_EXCEEDED` at once; a
+stopped at its wall limit ran out of its time, answered `DEADLINE_EXCEEDED` at once; a job whose
+task tool killed the action's command at its time limit is answered `DEADLINE_EXCEEDED` with
+reason `ACTION_TIME_LIMIT` and the action's partial result (below); a
 memory ending is the job service's to retry (it runs a job killed at its own memory again with a
 larger booking, and places a job whose host ran out of memory again), so once it gives up the
 callers are answered at once, spending no attempt: `FAILED_PRECONDITION` with reason
@@ -474,13 +476,46 @@ an operator cancelled at the job service has no such row and runs again, as befo
 the grace runs out is read and its result written to the action cache as always. `0` turns the
 cancel off; `kbf_executor_operations_no_caller` is how many operations are in their grace now.
 
+**What bounds an action's run time.** The task tool kills the action's command when the run's
+time limit passes (`--deadline-ms`), and the job service stops the job at its wall limit, the time
+limit plus `--executor-run-margin-secs` (300 s), which covers the fetch of the inputs and the
+upload of the pack. The time limit is:
+
+- the action's own timeout (REAPI `Action.timeout`), when it names one; one over
+  `--executor-max-run-secs` is refused as the caller's;
+- for an action that names none (Buck2 names none for build actions), 4 times the slowest
+  successful run of its class, at least `--executor-default-timeout-secs` (3000 s) and at most
+  `--executor-max-run-secs`;
+- for an action that names none whose class has no successful run yet, `--executor-max-run-secs`.
+
+`--executor-max-run-secs`, unset, is the longest the keys of a put directory allow: 14400 s less
+`--task-url-slack-secs` and `--executor-run-margin-secs`, 13500 s with their defaults. A class is
+the job's `size-class` label on one system (Linux or macOS), and its slowest successful run is the
+longest the command ran, as the task's manifest says, in a job that ended with the action's exit
+code 0. Whole-host and VM jobs have no class, so they teach nothing and are given
+`--executor-max-run-secs`. Each frontend keeps this history in memory, for at most 65536 classes
+(the one used longest ago is dropped first), so after a restart every class starts with none.
+Each job carries its limit and where it came from in its `kbf-time-limit` label (`action-<ms>`,
+`history-<ms>-<slowest ms>` or `max-run-<ms>`). A run whose task tool says SIGKILL ended the
+action (exit 16) and whose command ran its whole time limit is answered `DEADLINE_EXCEEDED`, with
+the action's partial result (its exit code, 137, and its standard output and error, with no
+outputs and nothing cached). The message names the limit, where it came from and how long the
+command ran, and an `ErrorInfo` of reason `ACTION_TIME_LIMIT` carries `limit_ms`, `from`
+(`action`, `history` or `max-run`), `ran_ms` and, for a limit from history, `slowest_ms`. It is
+counted as `kbf_executor_runs_total{outcome="time_limit"}`. A SIGKILL from outside the task tool,
+before the limit, is answered with the action's result, exit code 137, as before, and so is a job
+with no `kbf-time-limit` label (one an older release submitted, taken up from the state store).
+The job service's own ceiling on a job's wall limit (jobscheduler's `--max-job-wall`, 30 days
+unless given) must be at least `--executor-max-run-secs` plus the run margin, or the jobs of a
+class with no history are refused as the caller's.
+
 The executor prepares each job with the frontend's **task runs** (below), so
 `--executor js-agent` is refused when the flags are read unless `--task-secret-file` (with
 `--task-out-root`) and `--pack-store-endpoint` are given, and unless they agree with it: the
 longest job (`--executor-max-run-secs` plus `--executor-run-margin-secs`) must fit 14400 s less
 `--task-url-slack-secs`, the longest the keys of a put directory may be good for once the slack is
 added. The job has no network and reads no grant, so no read listener (`--job-listen`) is needed.
-The job's wall limit is the action's timeout plus the margin. A job that
+The job's wall limit is the run's time limit plus the margin. A job that
 cannot be prepared because an input blob is missing, malformed or over the closure budget ends as
 an invalid argument to its caller and is not rerun; one that cannot be prepared because the store
 cannot be read is rerun. `--executor-base-image` and `--executor-kbf-image`
@@ -496,11 +531,12 @@ submitted again after a lost answer, the attempts resubmitted
 Execute to the job service's answer to its submit) and `execute` (the Execute to its callers
 answered). A frontend with no executor has none of them. The remaining settings are
 `--executor-run-margin-secs` (300; what a job's wall limit
-adds to the action's timeout), `--executor-failed-stderr-log-bytes` (512, at most 8192, 0 for
+adds to the run's time limit), `--executor-failed-stderr-log-bytes` (512, at most 8192, 0 for
 none: the end of a failed job's standard error is one WARN line
 of the frontend's log, `the end of the standard error of a job that did not end well`; the whole
-output goes with the result as before), `--executor-max-run-secs` and `--executor-default-timeout-secs`
-(3000), `--executor-call-timeout-secs` (5), `--executor-poll-ms` (250, from 100 to 10000: how often each operation's running job is read back from the job service, and the longest wait between the reads of a job that has not started, which begin 10 ms apart and double), `--executor-callback-origin` (unset: the `https://HOST[:PORT]` the job service calls a job's end back at, through kbf-proxy), `--executor-prepare-limit-secs` (300: how long a run's input
+output goes with the result as before), `--executor-max-run-secs` (unset: 14400 less
+`--task-url-slack-secs` and `--executor-run-margin-secs`) and `--executor-default-timeout-secs`
+(3000: the least time limit from a class's history), `--executor-call-timeout-secs` (5), `--executor-poll-ms` (250, from 100 to 10000: how often each operation's running job is read back from the job service, and the longest wait between the reads of a job that has not started, which begin 10 ms apart and double), `--executor-callback-origin` (unset: the `https://HOST[:PORT]` the job service calls a job's end back at, through kbf-proxy), `--executor-prepare-limit-secs` (300: how long a run's input
 tree may take to publish). A job is given no network, whatever a `kbf.toml` of the releases before
 said with `--executor-network`. A setting that breaks a rule the executor's safety rests on is
 refused at start, exit status 2. A server that has more than

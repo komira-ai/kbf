@@ -127,6 +127,27 @@ fn the_longest_run_must_fit_the_keys_ceiling_less_the_slack() {
     parsed(argv(&[], &no_slack)).expect("fits with no slack");
 }
 
+/// Catches an unset longest run that does not fit the keys, or that is a fixed number: with no
+/// `--executor-max-run-secs` the longest run is the 4 hours less the slack and the run margin, so
+/// the flags are never refused for it, and an action that names no timeout is given all of it.
+#[test]
+fn an_unset_longest_run_is_the_4_hours_less_the_slack_and_the_margin() {
+    let config = |more: &[&'static str]| {
+        let flags = parsed(argv(&[], more)).expect("fits");
+        flags.executor.js.expect("js-agent").config
+    };
+    let slack = config(&[
+        "--task-url-slack-secs=10000",
+        "--executor-run-margin-secs=300",
+    ]);
+    assert_eq!(slack.max_run, Duration::from_secs(4_100));
+    assert_eq!(slack.key_ceiling, Duration::from_secs(4_400));
+    let defaults = config(&[]);
+    assert_eq!(defaults.max_run, Duration::from_secs(13_500));
+    let margin = config(&["--executor-run-margin-secs=900"]);
+    assert_eq!(margin.max_run, Duration::from_secs(12_900));
+}
+
 /// Pins that `--job-plain-http` is accepted with no executor: the listener is independent of the
 /// executor, and with none no read grant is given, so the plain listener leaks nothing it would
 /// not serve anyway. The listener's plain mode stays what the flag says.

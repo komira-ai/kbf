@@ -179,7 +179,7 @@ async fn a_vm_job_mounts_its_tree_and_put_directory_and_names_its_pack_as_its_ou
     );
     assert_eq!(
         vm.spec.labels.keys().collect::<Vec<_>>(),
-        [FRONTEND_LABEL, INSTANCE_LABEL]
+        [FRONTEND_LABEL, INSTANCE_LABEL, "kbf-time-limit"]
     );
     assert_eq!(vm.spec.history_key, "");
     let as_container = JobSpec {

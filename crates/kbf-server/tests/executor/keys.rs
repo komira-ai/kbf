@@ -62,9 +62,10 @@ async fn the_directory_and_the_wall_time_are_the_actions_timeout_plus_the_margin
     assert_eq!(job.arg("--deadline-ms"), Some("1800000"));
 }
 
-/// Catches an action with no timeout running without a bound: it gets the executor's default.
+/// Catches an action with no timeout running without a bound: while its class has no successful
+/// run it gets the executor's longest run, and its wall limit adds the margin.
 #[tokio::test]
-async fn an_action_without_a_timeout_gets_the_default() {
+async fn an_action_without_a_timeout_gets_the_longest_run() {
     let rig = Rig::start(&[HOST], |_| {}).await;
     rig.inputs
         .facts
@@ -75,8 +76,9 @@ async fn an_action_without_a_timeout_gets_the_default() {
         .timeout = None;
     let _caller = rig.submit(1);
     let job = rig.first_job(1).await;
-    assert_eq!(job.arg("--deadline-ms"), Some("3000000"));
-    assert_eq!(job.spec.wall_limit_seconds, Some(3_300));
+    assert_eq!(rig.cfg.max_run, Duration::from_secs(14_100));
+    assert_eq!(job.arg("--deadline-ms"), Some("14100000"));
+    assert_eq!(job.spec.wall_limit_seconds, Some(14_400));
 }
 
 /// Catches kbf holding actions back or sizing them: six actions are all submitted at once,

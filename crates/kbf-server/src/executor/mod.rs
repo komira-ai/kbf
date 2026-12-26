@@ -87,6 +87,7 @@ mod size_class;
 mod steps;
 mod submit;
 mod task;
+mod time_limit;
 mod traits;
 mod tree_writes;
 mod vm_job;
@@ -191,6 +192,9 @@ pub(crate) struct Inner {
     pub(crate) unit: fn() -> f64,
     /// The completion calls the runs wait for ([`callback`]).
     pub(crate) callbacks: Callbacks,
+    /// The slowest successful run of each class, which the time limit of an action that names
+    /// no timeout comes from ([`time_limit`]).
+    pub(crate) history: time_limit::History,
 }
 
 impl Inner {
@@ -247,6 +251,7 @@ impl Executor {
                 follower: follow::Follower::default(),
                 unit,
                 callbacks: Callbacks::new(),
+                history: time_limit::History::default(),
             }),
         })
     }

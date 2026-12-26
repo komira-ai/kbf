@@ -98,6 +98,7 @@ pub(super) async fn run_of(
         inputs: &inputs,
         ingest: &ingest,
         metrics: &metrics,
+        history: &crate::executor::time_limit::History::default(),
     };
     let run = RunId::new(OperationId(7), 8);
     let label = ActionLabel::default();

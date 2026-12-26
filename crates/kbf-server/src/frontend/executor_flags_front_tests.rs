@@ -69,6 +69,7 @@ fn flags() -> JsAgentFlags {
     let image = format!("docker://registry.test/app@sha256:{}", "ab".repeat(32));
     JsAgentFlags {
         config,
+        max_run: None,
         job_url: "https://jobs.test:9443".to_owned(),
         token_file: "/nowhere/token".into(),
         class_token_files: Default::default(),
