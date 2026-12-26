@@ -423,6 +423,7 @@ impl Packs {
     pub fn render_metrics(&self, out: &mut String) {
         self.metrics.render(out);
         self.render_unreadable(out);
+        super::metrics::render_queue(self.index.queue_stats(), out);
         self.metrics.l2.render(out);
         if let Some(warm) = &self.sidecar_warm {
             warm.render(out);

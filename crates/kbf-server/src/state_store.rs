@@ -2,13 +2,17 @@
 //! section 4.3).
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
 use kbf_pack_index::postgres::PostgresPackIndex;
+use kbf_pack_index::queue::Queued;
+use kbf_pack_index::share::{ServerLimits, Share, ShareError};
 use kbf_pack_index::{PackIndex, PackIndexError};
-use kbf_state::Store;
+use kbf_state::postgres::PostgresConfig;
+use kbf_state::{Store, SystemClock};
 
 use crate::members::MembershipConfig;
 
@@ -315,7 +319,14 @@ pub enum PackIndexFlagError {
     /// The index could not be opened on the state store.
     #[error("--pack-index: {0}")]
     Open(#[from] PackIndexError),
+    /// The frontend's part of the state store server's connections leaves the index none.
+    #[error("--state-store-frontends: {0}")]
+    Share(#[from] ShareError),
 }
+
+/// The connections of a frontend's part that its state store keeps in a pool of its own: the
+/// store's default pool, which kbf does not change.
+const STORE_CONNECTIONS: u32 = PostgresConfig::DEFAULT_MAX_CONNECTIONS as u32;
 
 /// The pack index and the action cache of one Postgres state store: two views of one handle.
 #[derive(Clone)]
@@ -409,13 +420,36 @@ impl crate::Args {
     /// has not run the installer's migration of the action table opens it as it opens the pack
     /// index, and the action calls fail `NotMigrated`.
     ///
+    /// The pool has the index's part of the server's connections ([`Share`]): the server's
+    /// `max_connections` less what it reserves, read from the server, divided among `frontends`,
+    /// less the state store's own pool. Every call of the index takes its turn at them in the
+    /// order the calls came ([`Queued`]), and a call that finds every one in use waits for one
+    /// instead of failing.
+    ///
     /// # Errors
-    /// As [`Self::open_pack_index`].
-    pub fn open_indexes(&self) -> Result<Option<Indexes>, PackIndexFlagError> {
+    /// As [`Self::open_pack_index`]; [`PackIndexFlagError::Share`] when the part leaves the index
+    /// no connection.
+    pub fn open_indexes(
+        &self,
+        frontends: NonZeroU32,
+    ) -> Result<Option<Indexes>, PackIndexFlagError> {
         let Some(url) = self.pack_index_url()? else {
             return Ok(None);
         };
-        let index = Arc::new(PostgresPackIndex::open(&url.config)?);
+        let server = ServerLimits::read(&url.config)?;
+        let share = Share::of(server, frontends, STORE_CONNECTIONS)?;
+        let connections = share.connections.get();
+        let config = (*url.config).clone().with_max_connections(connections);
+        let index = PostgresPackIndex::open(&config)?;
+        tracing::info!(
+            connections,
+            server_max_connections = server.max_connections,
+            server_reserved_connections = server.reserved,
+            frontends = frontends.get(),
+            store_connections = STORE_CONNECTIONS,
+            "the pack index takes its part of the state store's connections"
+        );
+        let index = Arc::new(Queued::new(index, share, Arc::new(SystemClock::default())));
         Ok(Some(Indexes {
             packs: Arc::clone(&index) as Arc<dyn PackIndex>,
             actions: index,
@@ -446,7 +480,6 @@ fn open_postgres(url: &PostgresUrl) -> Result<Arc<dyn Store>, OpenFailure> {
 fn open_sqlite(path: &Path) -> Result<Arc<dyn Store>, StateError> {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
-    use kbf_state::SystemClock;
     use kbf_state::sqlite::{Options, SqliteStore};
     // Only the root has no parent, and it exists: the open below then says what is wrong.
     let dir = path.parent().unwrap_or(path);

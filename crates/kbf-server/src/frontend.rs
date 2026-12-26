@@ -132,6 +132,7 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -303,6 +304,9 @@ pub struct FrontendFlags {
     /// `--state-store-wait-secs`: how long the start waits for a state store that is not up
     /// yet before it gives up and exits 1. Zero does not wait.
     pub state_store_wait: Duration,
+    /// `--state-store-frontends`: how many frontends share the state store's server, whose
+    /// connections each frontend's pack index takes its part of.
+    pub state_store_frontends: NonZeroU32,
     /// `--pack-store-start-wait-secs`: how long each call of the start to the pack store is made
     /// again while the store answers that it is busy or restarting. Zero retries nothing.
     pub pack_store_start_wait: Duration,
@@ -400,6 +404,7 @@ pub fn parse(m: &ArgMatches) -> Result<FrontendFlags, clap::Error> {
         handoff: handoff::from_matches(m),
         drain: drain_flags::from_matches(m),
         state_store_wait: state_wait::from_matches(m),
+        state_store_frontends: state_share::from_matches(m),
         pack_store_start_wait: start_wait::from_matches(m),
         retired: RetiredHandoverFlags::from_arg_matches(m)?,
         packs,
@@ -792,7 +797,7 @@ fn bind_frontend(
         .as_ref()
         .map(|uri| state_schema::open_migrated(uri, flags.state_store_wait))
         .transpose()?;
-    let indexes = server.open_indexes()?;
+    let indexes = server.open_indexes(flags.state_store_frontends)?;
     let (pack_index, actions) = match indexes {
         Some(Indexes { packs, actions }) => (Some(packs), Some(actions)),
         None => (None, None),
@@ -1573,6 +1578,7 @@ mod pack_flags;
 pub mod removed;
 mod start_wait;
 mod state_schema;
+mod state_share;
 mod state_wait;
 mod stored;
 mod task_flags;
