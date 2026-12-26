@@ -19,7 +19,7 @@
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use kbf_pack_index::{BlobDigest, Location, PackIndex, PackIndexError};
+use kbf_pack_index::{BlobDigest, Location, PackIndexError};
 use kbf_server::state_store::Indexes;
 use kbf_testkit::database::{ddl, server_url};
 use postgres::{Client, NoTls};
