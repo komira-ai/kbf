@@ -240,7 +240,8 @@ fn the_lookups_of_an_action_cache_hit_are_shared_too() {
     let action = digest(50);
     rig.queued.put_action(&action, b"result", &[]).expect("put");
     let holders = rig.fill();
-    let get = |queued: &Queued<Crowded>| queued.get_action(&action).map(|e| e.map(|e| e.result));
+    let get =
+        move |queued: &Queued<Crowded>| queued.get_action(&action).map(|e| e.map(|e| e.result));
     let find = |queued: &Queued<Crowded>| queued.find_missing(&[digest(1), digest(60)]);
     let gets = [rig.start_waiting(get), rig.start_waiting(get)];
     let finds = [rig.start_waiting(find), rig.start_waiting(find)];
