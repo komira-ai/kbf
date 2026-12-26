@@ -11,6 +11,12 @@
 //! hold it ([`Crowded::wait_held`]), and make the next call to get a connection panic
 //! ([`Crowded::panic_next`]).
 //!
+//! Behind the stand-in pool stands a stand-in server, which takes as many connections as the
+//! test gives it room for ([`Crowded::room`]; no bound until it is given one). The pool opens a
+//! connection only when none it has opened is free, and keeps every one it opened; one the
+//! server has no room for is refused with the store's words for a server that has too many
+//! (SQLSTATE 53300), and a test can wait for the refusals ([`Crowded::wait_refused`]).
+//!
 //! Every wait of these stand-ins reads the clock when it begins, and so does a wait of
 //! [`crate::queue::Queued`]: [`Ticks::wait_past`] is how a test knows a call is waiting.
 //!
@@ -94,6 +100,12 @@ struct Crowd {
     next: u64,
     /// The calls that got a connection, by name, in the order they got it.
     entered: Vec<&'static str>,
+    /// The connections the pool has opened, free or lent; it keeps every one.
+    opened: usize,
+    /// The connections the server takes in all; `None` takes any number.
+    room: Option<usize>,
+    /// The connections the server refused for having no room.
+    refused: usize,
 }
 
 /// An in-memory index behind a stand-in of the state store's pool of `places` connections.
@@ -135,6 +147,31 @@ impl Crowded {
         let crowd = lock(&self.crowd);
         let held = self.changed.wait_while(crowd, |crowd| crowd.holds < n);
         drop(held.unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// Gives the server room for `connections` in all, those the pool has opened included: a
+    /// connection the pool opens past them is refused.
+    pub fn room(&self, connections: usize) {
+        lock(&self.crowd).room = Some(connections);
+    }
+
+    /// The connections the pool has opened.
+    #[must_use]
+    pub fn opened(&self) -> usize {
+        lock(&self.crowd).opened
+    }
+
+    /// The connections the server has refused.
+    #[must_use]
+    pub fn refused(&self) -> usize {
+        lock(&self.crowd).refused
+    }
+
+    /// Blocks until the server has refused at least `n` connections in all.
+    pub fn wait_refused(&self, n: usize) {
+        let crowd = lock(&self.crowd);
+        let refused = self.changed.wait_while(crowd, |crowd| crowd.refused < n);
+        drop(refused.unwrap_or_else(PoisonError::into_inner));
     }
 
     /// The next call to get a connection panics, once it has it.
@@ -213,6 +250,15 @@ impl Crowded {
                 return Err(busy(self.places));
             }
         }
+        if crowd.in_use == crowd.opened {
+            if crowd.room.is_some_and(|room| crowd.opened >= room) {
+                crowd.refused += 1;
+                drop(crowd);
+                self.changed.notify_all();
+                return Err(too_many());
+            }
+            crowd.opened += 1;
+        }
         crowd.in_use += 1;
         crowd.most_in_use = crowd.most_in_use.max(crowd.in_use);
         crowd.entered.push(name);
@@ -246,6 +292,13 @@ fn busy(places: usize) -> PackIndexError {
     PackIndexError::Store(StoreError::Unavailable(format!(
         "every one of the store's {places} connections stayed in use for {CHECKOUT_WAIT:?}"
     )))
+}
+
+/// The store's error for a connection the server refused for having too many, in its words.
+fn too_many() -> PackIndexError {
+    PackIndexError::Store(StoreError::Failed(
+        "FATAL: sorry, too many clients already (SQLSTATE 53300)".to_owned(),
+    ))
 }
 
 /// Gives a connection back to [`Crowded`] when a call ends.

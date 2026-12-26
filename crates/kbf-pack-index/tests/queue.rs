@@ -4,7 +4,7 @@
 //! ([`Ticks`]). No test sleeps or reads the wall clock: each waits for the event it needs (calls
 //! holding a connection, a call reading the clock as its wait begins).
 
-use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -12,7 +12,6 @@ use std::time::Duration;
 use kbf_pack_index::action::ActionStore as _;
 use kbf_pack_index::crowded::{CHECKOUT_WAIT, Crowded, Ticks};
 use kbf_pack_index::queue::Queued;
-use kbf_pack_index::share::{ServerLimits, Share};
 use kbf_pack_index::{BlobDigest, Location, NewPack, PackBlob, PackIndex, PackIndexError};
 use kbf_state::StoreError;
 
@@ -22,14 +21,9 @@ const PLACES: usize = 2;
 /// The key of the one pack the index holds.
 const KEY: &str = "cas/f/fe1/1/1";
 
-/// The share of a server that leaves the index [`PLACES`] connections: 13 less 3 reserved, one
-/// frontend, and the state store's own pool of 8.
-fn share() -> Share {
-    let server = ServerLimits {
-        max_connections: 13,
-        reserved: 3,
-    };
-    Share::of(server, NonZeroU32::MIN, 8).expect("room for the index")
+/// The pool's connections: [`PLACES`].
+fn connections() -> NonZeroUsize {
+    NonZeroUsize::new(PLACES).expect("a few")
 }
 
 fn digest(n: u8) -> BlobDigest {
@@ -76,7 +70,7 @@ struct Rig {
 fn rig() -> Rig {
     let ticks = Arc::new(Ticks::default());
     let crowded = Crowded::new(PLACES, Arc::clone(&ticks));
-    let queued = Arc::new(Queued::new(crowded, share(), ticks.clone()));
+    let queued = Arc::new(Queued::new(crowded, connections(), ticks.clone()));
     queued.record_pack(&pack()).expect("recorded");
     Rig { queued, ticks }
 }
@@ -354,7 +348,10 @@ fn every_call_goes_through_in_its_turn() {
     let actions = ["put_action", "delete_action"];
     assert_eq!(entered, [calls.as_slice(), actions.as_slice()].concat());
     let stats = queued.stats();
-    assert_eq!((stats.in_use, stats.waits, stats.share), (0, 0, share()));
+    assert_eq!(
+        (stats.in_use, stats.waits, stats.connections),
+        (0, 0, PLACES)
+    );
     assert_eq!(queued.queue_stats(), Some(stats));
 }
 

@@ -182,11 +182,11 @@ The URI carries no password (kbf refuses one: the command line is readable by ev
 the node). The database is reached by the socket and the server user's own role, or with the
 password of `state-store-password-file` in `kbf.toml`, PGPASSWORD or `~/.pgpass`
 ([kbf-modes.md](kbf-modes.md#the-state-stores-password)). The
-database and its schema are `kbf-installer`'s. A frontend with `--pack-index` takes its part of the
-server's `max_connections` for the pack index, shared among the frontends of
-`--state-store-frontends`
-([kbf-modes.md](kbf-modes.md), "The pack index's connections"): with more than one frontend on the
-database, set it on each.
+database and its schema are `kbf-installer`'s. A frontend with `--pack-index` opens at most 32 connections for the pack index, beside the
+state store's 8, and never more than the server gives it: a connection the server refuses for
+having too many makes the index's calls wait, not fail
+([kbf-modes.md](kbf-modes.md), "The pack index's connections"). Give the server room for 40
+connections a frontend, for each frontend that runs at once (a start-first update's included).
 
 **A state store that is not up yet.** A host that reboots starts Postgres and the frontend
 together, and the frontend is often first. A frontend whose Postgres is not up yet waits for

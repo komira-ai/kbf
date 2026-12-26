@@ -2,16 +2,14 @@
 //! section 4.3).
 
 use std::fmt;
-use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
 use kbf_pack_index::postgres::PostgresPackIndex;
 use kbf_pack_index::queue::Queued;
-use kbf_pack_index::share::{ServerLimits, Share, ShareError};
 use kbf_pack_index::{PackIndex, PackIndexError};
-use kbf_state::postgres::PostgresConfig;
 use kbf_state::{Store, SystemClock};
 
 use crate::members::MembershipConfig;
@@ -319,14 +317,21 @@ pub enum PackIndexFlagError {
     /// The index could not be opened on the state store.
     #[error("--pack-index: {0}")]
     Open(#[from] PackIndexError),
-    /// The frontend's part of the state store server's connections leaves the index none.
-    #[error("--state-store-frontends: {0}")]
-    Share(#[from] ShareError),
 }
 
-/// The connections of a frontend's part that its state store keeps in a pool of its own: the
-/// store's default pool, which kbf does not change.
-const STORE_CONNECTIONS: u32 = PostgresConfig::DEFAULT_MAX_CONNECTIONS as u32;
+/// The size of a frontend's pack index pool: the most connections to the state store's server
+/// it opens, beside the state store's own pool of 8.
+///
+/// The farm's Postgres server takes 200 connections and keeps 3 of them for superusers. Up to
+/// four frontends run at once: two replicas, and a start-first update runs each new one beside
+/// the old one it replaces while that one drains. Four pools of 32 are 128, and with the four
+/// state store pools of 8, 160 of the 197, which leaves 37 for the server's other clients (the
+/// job service and the host updater's coordinator use the same server). A server that takes
+/// fewer makes a frontend's index wait for a connection it holds, not fail ([`Queued`]).
+const PACK_INDEX_CONNECTIONS: NonZeroUsize = match NonZeroUsize::new(32) {
+    Some(connections) => connections,
+    None => NonZeroUsize::MIN,
+};
 
 /// The pack index and the action cache of one Postgres state store: two views of one handle.
 #[derive(Clone)]
@@ -420,36 +425,31 @@ impl crate::Args {
     /// has not run the installer's migration of the action table opens it as it opens the pack
     /// index, and the action calls fail `NotMigrated`.
     ///
-    /// The pool has the index's part of the server's connections ([`Share`]): the server's
-    /// `max_connections` less what it reserves, read from the server, divided among `frontends`,
-    /// less the state store's own pool. Every call of the index takes its turn at them in the
-    /// order the calls came ([`Queued`]), and a call that finds every one in use waits for one
-    /// instead of failing.
+    /// The pool has `PACK_INDEX_CONNECTIONS` (32) at most, whatever the server allows: it opens
+    /// one only when a call needs it. Every call of the index takes its turn at them in the order
+    /// the calls came ([`Queued`]), and a call that finds every one in use waits for one instead
+    /// of failing; so does a call the server refuses a connection for having too many.
     ///
     /// # Errors
-    /// As [`Self::open_pack_index`]; [`PackIndexFlagError::Share`] when the part leaves the index
-    /// no connection.
-    pub fn open_indexes(
-        &self,
-        frontends: NonZeroU32,
-    ) -> Result<Option<Indexes>, PackIndexFlagError> {
+    /// As [`Self::open_pack_index`].
+    pub fn open_indexes(&self) -> Result<Option<Indexes>, PackIndexFlagError> {
         let Some(url) = self.pack_index_url()? else {
             return Ok(None);
         };
-        let server = ServerLimits::read(&url.config)?;
-        let share = Share::of(server, frontends, STORE_CONNECTIONS)?;
-        let connections = share.connections.get();
-        let config = (*url.config).clone().with_max_connections(connections);
+        let connections = PACK_INDEX_CONNECTIONS;
+        let config = (*url.config)
+            .clone()
+            .with_max_connections(connections.get());
         let index = PostgresPackIndex::open(&config)?;
         tracing::info!(
-            connections,
-            server_max_connections = server.max_connections,
-            server_reserved_connections = server.reserved,
-            frontends = frontends.get(),
-            store_connections = STORE_CONNECTIONS,
-            "the pack index takes its part of the state store's connections"
+            connections = connections.get(),
+            "the pack index has a pool of its own on the state store"
         );
-        let index = Arc::new(Queued::new(index, share, Arc::new(SystemClock::default())));
+        let index = Arc::new(Queued::new(
+            index,
+            connections,
+            Arc::new(SystemClock::default()),
+        ));
         Ok(Some(Indexes {
             packs: Arc::clone(&index) as Arc<dyn PackIndex>,
             actions: index,

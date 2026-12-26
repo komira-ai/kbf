@@ -4,13 +4,12 @@
 //! against the in-memory index alone. The line has two connections, so the clauses that call
 //! from several threads at once wait in it.
 
-use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use kbf_pack_index::conformance::PackBackend;
 use kbf_pack_index::memory::MemoryPackIndex;
 use kbf_pack_index::queue::Queued;
-use kbf_pack_index::share::{ServerLimits, Share};
 use kbf_pack_index::{
     action_conformance, cells_conformance, conformance, directory_conformance, evict_conformance,
 };
@@ -19,12 +18,9 @@ use kbf_state::ManualClock;
 /// An in-memory index behind a line of two connections.
 struct QueuedBackend;
 
-fn share() -> Share {
-    let server = ServerLimits {
-        max_connections: 13,
-        reserved: 3,
-    };
-    Share::of(server, NonZeroU32::MIN, 8).expect("two connections for the index")
+/// The two connections of the line.
+fn connections() -> NonZeroUsize {
+    NonZeroUsize::new(2).expect("two")
 }
 
 impl PackBackend for QueuedBackend {
@@ -32,12 +28,12 @@ impl PackBackend for QueuedBackend {
 
     fn open_index(&self, clock: Arc<ManualClock>) -> Queued<MemoryPackIndex> {
         let line = Arc::new(ManualClock::default());
-        Queued::new(MemoryPackIndex::new(clock), share(), line)
+        Queued::new(MemoryPackIndex::new(clock), connections(), line)
     }
 
     fn reconnect(&self, index: &Queued<MemoryPackIndex>) -> Queued<MemoryPackIndex> {
         let line = Arc::new(ManualClock::default());
-        Queued::new(index.inner().handle(), share(), line)
+        Queued::new(index.inner().handle(), connections(), line)
     }
 }
 

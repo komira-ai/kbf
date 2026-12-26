@@ -120,6 +120,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "readyz-store-timeout-ms",
             "scheduler-core",
             "state-store",
+            // Retired (the pack index's pool has a fixed size), accepted and ignored for one
+            // release, as `heartbeat-interval-ms` above.
             "state-store-frontends",
             "state-store-password-file",
             "state-store-wait-secs",

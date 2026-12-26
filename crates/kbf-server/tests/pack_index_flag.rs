@@ -8,10 +8,12 @@
 //! CI (where the platform sets `CI`, and the job's service container is meant to be named), and
 //! elsewhere they pass without running, after one line on stderr that names the variable
 //! ([`skip_reason`]).
+//!
+//! `pack_index_flag/refused.rs` holds the test of two frontends' indexes on a server that has no
+//! connection left for them.
 
 use std::error::Error;
 use std::future::pending;
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,13 +21,15 @@ use clap::Parser as _;
 use kbf_meta::Retention;
 use kbf_objstore::{Floor, FsStore};
 use kbf_pack_index::schema::test_database;
-use kbf_pack_index::share::ServerLimits;
 use kbf_pack_index::{BlobDigest, NewPack, PackBlob, PackIndex};
 use kbf_server::frontend::{self, FrontendFlags, FrontendHandle, start_frontend};
-use kbf_server::state_store::PackIndexFlagError;
 use kbf_server::{Args, RaftMetaLog, ServerHandle, interrupted, serve_with};
 use kbf_state::postgres::{PostgresConfig, TestDatabase, schema};
 use kbf_testkit::dir::TestDir;
+
+/// Two frontends' pack indexes on a server with no connection left for them.
+#[path = "pack_index_flag/refused.rs"]
+mod refused;
 
 /// The flags of a frontend on loopback ports over the state store at `url`, with
 /// `--pack-index` as `pack_index` says.
@@ -156,11 +160,11 @@ fn the_indexes_are_one_handle_with_the_action_cache_beside_the_pack_index() {
     let Some(db) = Database::new(test_database) else {
         return;
     };
-    let off = flags(&db.url(), false).server.open_indexes(NonZeroU32::MIN);
+    let off = flags(&db.url(), false).server.open_indexes();
     assert!(off.expect("opens").is_none());
     let both = flags(&db.url(), true)
         .server
-        .open_indexes(NonZeroU32::MIN)
+        .open_indexes()
         .expect("opens")
         .expect("the indexes are open");
     let action = BlobDigest {
@@ -203,68 +207,26 @@ fn the_indexes_are_one_handle_with_the_action_cache_beside_the_pack_index() {
     assert!(both.actions.get_action(&other).expect("get").is_none());
 }
 
-/// Asserts that the pack index opened for a frontend takes its connections from the server's own
-/// settings: its line reports the server's `max_connections` and reserved connections as read,
-/// one frontend, the state store's pool of 8, and as connections what is left of the server's
-/// after those, not the store's default 8.
+/// Asserts that the pack index of a frontend opened with the default flags has a pool of 32
+/// connections, whatever the server allows: its line lets 32 calls past at once, and so the pool
+/// behind it opens no more than 32, not the server's `max_connections` less what it reserves and
+/// the state store's own 8 (89 on a server of the default 100, 189 on one of 200).
 #[test]
-fn the_index_takes_the_servers_connections_less_the_reserved_and_the_store() {
+fn a_frontend_opened_with_the_defaults_takes_32_connections_for_its_pack_index() {
     let Some(db) = Database::new(test_database) else {
         return;
     };
-    let config = PostgresConfig::parse(&db.url()).expect("parses");
-    let server = ServerLimits::read(&config).expect("the server's limits");
-    let indexes = flags(&db.url(), true)
+    let defaults = flags(&db.url(), true);
+    let indexes = defaults
         .server
-        .open_indexes(NonZeroU32::MIN)
+        .open_indexes()
         .expect("opens")
         .expect("the indexes are open");
 
-    let share = indexes.packs.queue_stats().expect("a line").share;
+    let stats = indexes.packs.queue_stats().expect("a line");
 
-    assert_eq!(share.server, server);
-    assert_eq!(share.frontends, NonZeroU32::MIN);
-    assert_eq!(share.store, 8);
-    let left = server.max_connections - server.reserved - 8;
-    assert_eq!(
-        share.connections.get(),
-        usize::try_from(left).expect("fits")
-    );
-}
-
-/// Asserts that a frontend whose part of the server's connections leaves its pack index none
-/// is refused, naming the flag that shares them and the numbers: as many frontends as the
-/// server takes connections leaves each at most one, less than the store's own pool.
-#[test]
-fn a_part_that_leaves_the_index_no_connection_is_refused() {
-    let Some(db) = Database::new(test_database) else {
-        return;
-    };
-    let config = PostgresConfig::parse(&db.url()).expect("parses");
-    let server = ServerLimits::read(&config).expect("the server's limits");
-    let frontends = NonZeroU32::new(server.max_connections).expect("a server takes some");
-    let mut flags = flags(&db.url(), true);
-    flags.state_store_frontends = frontends;
-
-    let refused = flags
-        .server
-        .open_indexes(flags.state_store_frontends)
-        .map(|_| ())
-        .expect_err("no connection left for the index");
-
-    let PackIndexFlagError::Share(share) = &refused else {
-        panic!("not the share: {refused}");
-    };
-    let each = (server.max_connections - server.reserved) / frontends.get();
-    assert_eq!(share.each, each);
-    let expected = format!(
-        "--state-store-frontends: the state store's server takes {} connections and reserves \
-         {} of them: shared among {} frontends that is {each} each, and the state store's own \
-         pool of 8 leaves the pack index none (raise the server's max_connections, or share it \
-         among fewer frontends)",
-        server.max_connections, server.reserved, server.max_connections
-    );
-    assert_eq!(refused.to_string(), expected);
+    assert_eq!(stats.connections, 32, "{stats:?}");
+    assert_eq!(stats.open, 32, "{stats:?}");
 }
 
 /// Asserts that a frontend started on a schema without the pack tables, with or without the

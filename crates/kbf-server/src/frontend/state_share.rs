@@ -1,8 +1,8 @@
-//! `--state-store-frontends`: how many frontends share the server of a Postgres state store,
-//! which each frontend's pack index takes its part of the connections of
-//! ([`kbf_pack_index::share::Share`], opened by [`crate::Args::open_indexes`]).
-
-use std::num::NonZeroU32;
+//! `--state-store-frontends`, retired: a frontend's pack index has a pool of a fixed size
+//! (`crate::state_store`), whatever the server allows, so nothing reads how many frontends share
+//! the server. A `kbf.toml` or a unit written before still carries the flag, and a frontend that
+//! refused it would not start after the upgrade: for one release it parses with any value, is
+//! hidden from `--help`, does nothing, and logs one warning naming it when given.
 
 use clap::{Arg, ArgMatches};
 
@@ -13,45 +13,57 @@ pub(super) fn args() -> [Arg; 1] {
     [Arg::new(ID)
         .long("state-store-frontends")
         .value_name("COUNT")
-        .value_parser(clap::value_parser!(NonZeroU32))
-        .default_value("1")
+        .hide(true)
         .help(
-            "How many frontends share the server of a Postgres `--state-store`: set it to the \
-             number of frontends on the database, or more to leave connections for the \
-             server's other clients. Each frontend takes an equal part of the \
-             connections the server allows (its max_connections less the connections it \
-             reserves, read at start), its state store's own pool takes 8 of them, and the pack \
-             index of `--pack-index` the rest: the index's calls take turns at those \
-             connections in the order they come, and a call that finds every one in use waits \
-             for one instead of failing. A part that leaves the pack index no connection is \
-             refused at start. At least 1",
+            "Retired: no longer read, the pack index's pool has a fixed size. Accepted and \
+             ignored for one release",
         )]
 }
 
-/// The count the flag in `m` gives.
-pub(super) fn from_matches(m: &ArgMatches) -> NonZeroU32 {
-    m.get_one::<NonZeroU32>(ID)
-        .copied()
-        .unwrap_or(NonZeroU32::MIN)
+/// The value the flag in `m` was given, if it was.
+pub(super) fn from_matches(m: &ArgMatches) -> Option<String> {
+    m.get_one::<String>(ID).cloned()
+}
+
+/// The line logged at start when the flag was given (`given`).
+pub(super) fn warning(given: Option<&str>) -> Option<String> {
+    given.map(|_| {
+        "--state-store-frontends is no longer read: the pack index's pool has a fixed size"
+            .to_owned()
+    })
+}
+
+/// Logs [`warning`], once at start.
+pub(super) fn warn(given: Option<&str>) {
+    if let Some(line) = warning(given) {
+        tracing::warn!("{line}");
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
+    use super::warning;
     use crate::frontend::tests::parsed;
 
-    /// Asserts that the flag counts one frontend when left out, takes any count from 1, and
-    /// refuses 0 and what is not a count.
+    /// Asserts that the retired flag still parses, with any value an earlier release took and
+    /// with one it would have refused, that left out it is not given, and that given it is named
+    /// in the one warning the start logs, which says it is no longer read.
     #[test]
-    fn the_flag_counts_one_frontend_unless_told_more() {
-        let frontends = |more: &[&str]| parsed(more).map(|f| f.state_store_frontends);
-        assert_eq!(frontends(&[]).expect("parses"), NonZeroU32::MIN);
-        let two = frontends(&["--state-store-frontends=2"]).expect("parses");
-        assert_eq!(two.get(), 2);
-        for bad in ["0", "-1", "two", ""] {
-            let flag = format!("--state-store-frontends={bad}");
-            assert!(frontends(&[flag.as_str()]).is_err(), "{bad}");
+    fn the_retired_flag_parses_with_any_value_and_is_named_in_a_warning() {
+        let given = |more: &[&str]| parsed(more).expect("parses").state_store_frontends;
+        assert_eq!(given(&[]), None);
+        assert_eq!(warning(None), None);
+        for value in ["1", "8", "0", "two"] {
+            let flag = format!("--state-store-frontends={value}");
+            let found = given(&[flag.as_str()]);
+            assert_eq!(found.as_deref(), Some(value));
+            assert_eq!(
+                warning(found.as_deref()).as_deref(),
+                Some(
+                    "--state-store-frontends is no longer read: the pack index's pool has a \
+                     fixed size"
+                )
+            );
         }
     }
 }

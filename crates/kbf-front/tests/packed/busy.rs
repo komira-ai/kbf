@@ -5,7 +5,7 @@
 //! in ([`Queued`]); the stand-in clock moves only when the test moves it, and the test waits
 //! for events (reads holding connections, a read beginning its wait), never for time.
 
-use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -14,7 +14,6 @@ use kbf_pack::{PackKeys, WriterKind};
 use kbf_pack_index::PackIndex;
 use kbf_pack_index::crowded::{CHECKOUT_WAIT, Crowded, Ticks};
 use kbf_pack_index::queue::Queued;
-use kbf_pack_index::share::{ServerLimits, Share};
 use kbf_types::Digest;
 
 use crate::support::{Spy, blob};
@@ -22,14 +21,9 @@ use crate::support::{Spy, blob};
 /// The connections of the stand-in pool: the state store's default pool.
 const PLACES: usize = 8;
 
-/// The share of a server that leaves the index [`PLACES`] connections: 19 less 3 reserved, one
-/// frontend, and the state store's own pool of 8.
-fn share() -> Share {
-    let server = ServerLimits {
-        max_connections: 19,
-        reserved: 3,
-    };
-    Share::of(server, NonZeroU32::MIN, 8).expect("room for the index")
+/// The pool's connections: [`PLACES`].
+fn connections() -> NonZeroUsize {
+    NonZeroUsize::new(PLACES).expect("a few")
 }
 
 /// Packs over a queued stand-in pool, holding the blobs `texts`.
@@ -43,7 +37,7 @@ async fn packs(
 ) {
     let ticks = Arc::new(Ticks::default());
     let crowded = Crowded::new(PLACES, Arc::clone(&ticks));
-    let queued = Arc::new(Queued::new(crowded, share(), ticks.clone()));
+    let queued = Arc::new(Queued::new(crowded, connections(), ticks.clone()));
     let index: Arc<dyn PackIndex> = queued.clone();
     let keys = PackKeys::new(WriterKind::Frontend, "fe1", "boot1").expect("keys");
     let store = Arc::new(Spy::new());
@@ -64,7 +58,7 @@ async fn blocking(wait: impl FnOnce() + Send + 'static) {
 /// past the state store's checkout wait by the stand-in clock, and is served the blob once a
 /// connection comes back, and that the reads holding the connections are served too; that the
 /// wait is counted, with the time it took, among the families a frontend's scrape renders,
-/// beside the share the connections came from; and that the pool never had more reads than
+/// beside the connections of the pool; and that the pool never had more reads than
 /// connections.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_past_every_connection_waits_its_turn_and_is_served() {
@@ -110,14 +104,12 @@ async fn a_read_past_every_connection_waits_its_turn_and_is_served() {
     Packs::render_metrics_of(Some(&packs), &mut scrape);
     for line in [
         "kbf_pack_index_connections 8",
-        "kbf_pack_index_server_max_connections 19",
-        "kbf_pack_index_server_reserved_connections 3",
-        "kbf_pack_index_frontends 1",
-        "kbf_pack_index_store_connections 8",
+        "kbf_pack_index_open 8",
         "kbf_pack_index_in_use 0",
         "kbf_pack_index_waiting 0",
         "kbf_pack_index_waits_total 1",
         "kbf_pack_index_wait_seconds_total 11",
+        "kbf_pack_index_refused_total 0",
         "kbf_pack_index_coalesced_total 0",
     ] {
         assert!(scrape.lines().any(|l| l == line), "{line} in:\n{scrape}");
