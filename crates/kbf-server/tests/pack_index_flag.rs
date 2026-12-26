@@ -8,6 +8,9 @@
 //! CI (where the platform sets `CI`, and the job's service container is meant to be named), and
 //! elsewhere they pass without running, after one line on stderr that names the variable
 //! ([`skip_reason`]).
+//!
+//! `pack_index_flag/refused.rs` holds the test of two frontends' indexes on a server that has no
+//! connection left for them.
 
 use std::error::Error;
 use std::future::pending;
@@ -26,6 +29,10 @@ use kbf_server::state_store::PackIndexFlagError;
 use kbf_server::{Args, RaftMetaLog, ServerHandle, interrupted, serve_with};
 use kbf_state::postgres::{PostgresConfig, TestDatabase, schema};
 use kbf_testkit::dir::TestDir;
+
+/// Two frontends' pack indexes on a server with no connection left for them.
+#[path = "pack_index_flag/refused.rs"]
+mod refused;
 
 /// The flags of a frontend on loopback ports over the state store at `url`, with
 /// `--pack-index` as `pack_index` says.
