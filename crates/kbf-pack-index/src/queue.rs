@@ -21,10 +21,11 @@
 //! (it opens one only when none is free). The call runs when the next of them is given back.
 //! When the index holds no other connection, the call keeps its turn and asks again after
 //! [`ALONE_RETRY`]. The line lets one more call past again each [`REGROW`] by its clock, while
-//! calls wait for one, up to [`Share::connections`]: a connection the server has room for again
-//! is taken, and one it refuses brings the line back down. A frontend so never holds more of
-//! the server's connections than the server gives it, and a read never fails because the server
-//! is full: it waits, as for a busy pool.
+//! calls wait for one (when a call comes, or a connection is given back), up to
+//! [`Share::connections`]: a connection the server has room for again is taken, and one it
+//! refuses brings the line back down. A frontend so never holds more of the server's
+//! connections than the server gives it, and a read never fails because the server is full: it
+//! waits, as for a busy pool.
 //!
 //! A [`PackIndex::locate`], [`PackIndex::find_missing`] or [`ActionStore::get_action`] that asks
 //! exactly what another call of the same kind asks, while that call still waits in the line,
@@ -120,7 +121,7 @@ impl<I> Queued<I> {
     pub fn new(inner: I, share: Share, clock: Arc<dyn Clock>) -> Queued<I> {
         Queued {
             inner,
-            line: Line::new(share.connections.get()),
+            line: Line::new(share.connections.get(), Arc::clone(&clock)),
             share,
             clock,
             locates: Pending::new(),
@@ -158,12 +159,15 @@ impl<I> Queued<I> {
         &self,
         call: impl Fn() -> Result<T, PackIndexError>,
     ) -> Result<T, PackIndexError> {
-        let turn = self.line.take(&*self.clock);
+        let turn = self.line.take();
         self.run(turn, call)
     }
 
     /// Runs `call` in `turn`, and again in the turn it gets back each time the server refuses
-    /// the call a connection ([`Line::refused`]).
+    /// the call a connection ([`Line::refused`]). A call of the Postgres index takes its
+    /// connection before its first statement, so a refused call has written nothing; the one
+    /// call that takes a second connection, the record of a pack recorded before, takes it for
+    /// the pack's use, which asking again writes again, as it would have.
     fn run<T>(
         &self,
         mut turn: Turn<'_>,
@@ -171,7 +175,7 @@ impl<I> Queued<I> {
     ) -> Result<T, PackIndexError> {
         loop {
             match call() {
-                Err(err) if refused(&err) => self.line.refused(&mut turn, &*self.clock),
+                Err(err) if refused(&err) => self.line.refused(&mut turn),
                 answer => return answer,
             }
         }
@@ -201,7 +205,7 @@ impl<I> Queued<I> {
             Err(slot) => return self.joined(&slot),
         };
         let leading = Leading { slot, done: false };
-        let turn = self.line.take(&*self.clock);
+        let turn = self.line.take();
         // Begun: a call asking the same from now on asks again.
         lock(&pending.calls).remove(&key);
         let answer = self.run(turn, call);
@@ -224,6 +228,8 @@ impl<I> Queued<I> {
 struct Line {
     /// The most calls let past at once: [`Share::connections`].
     places: usize,
+    /// The clock that times the waits and the line's growth.
+    clock: Arc<dyn Clock>,
     state: Mutex<LineState>,
 }
 
@@ -250,9 +256,10 @@ struct Waiter {
 }
 
 impl Line {
-    fn new(places: usize) -> Line {
+    fn new(places: usize, clock: Arc<dyn Clock>) -> Line {
         Line {
             places,
+            clock,
             state: Mutex::new(LineState {
                 open: places,
                 capped_at: None,
@@ -266,14 +273,14 @@ impl Line {
     }
 
     /// A turn: a place free now, if no call waits for one, else the one handed over when every
-    /// call before this one has had its turn. The wait is counted, timed by `clock`.
-    fn take(&self, clock: &dyn Clock) -> Turn<'_> {
+    /// call before this one has had its turn. The wait is counted, timed by the line's clock.
+    fn take(&self) -> Turn<'_> {
         let mut state = lock(&self.state);
         if state.waiting.is_empty() && state.in_use < state.open {
             state.in_use += 1;
             return Turn::of(self);
         }
-        let began = clock.now();
+        let began = self.clock.now();
         let waiter = Arc::new(Waiter::default());
         state.waiting.push_back(Arc::clone(&waiter));
         if self.grow(&mut state, began) {
@@ -283,11 +290,11 @@ impl Line {
             // The place the line let past again went to this call, first in line: no wait.
             return Turn::of(self);
         }
-        self.wait_turn(state, &waiter, clock, began);
+        self.wait_turn(state, &waiter, began);
         Turn::of(self)
     }
 
-    /// Lets one more call past, if the line is below `places` and `REGROW` has passed since it
+    /// Lets one more call past, if the line is below `places` and [`REGROW`] has passed since it
     /// last moved, by `now`.
     fn grow(&self, state: &mut LineState, now: StoreTime) -> bool {
         let Some(at) = state.capped_at else {
@@ -296,41 +303,35 @@ impl Line {
         if now.since(at) < REGROW {
             return false;
         }
-        state.open += 1;
+        state.open = (state.open + 1).min(self.places);
         state.capped_at = (state.open < self.places).then_some(now);
         true
     }
 
     /// Waits, under the line's lock `state`, until a connection is handed to `waiter`, and counts
     /// the wait since `began`.
-    fn wait_turn(
-        &self,
-        state: MutexGuard<'_, LineState>,
-        waiter: &Waiter,
-        clock: &dyn Clock,
-        began: StoreTime,
-    ) {
+    fn wait_turn(&self, state: MutexGuard<'_, LineState>, waiter: &Waiter, began: StoreTime) {
         let mut state = waiter
             .wake
             .wait_while(state, |_| !waiter.turn.load(Ordering::Relaxed))
             .unwrap_or_else(PoisonError::into_inner);
         state.waits += 1;
-        state.waited = state.waited.saturating_add(clock.now().since(began));
+        state.waited = state.waited.saturating_add(self.clock.now().since(began));
     }
 
     /// Makes `turn`, in which the server refused a call a connection, the turn to ask again in.
     /// The line comes down to the calls running beside it, which hold every connection the pool
     /// has, and the call waits at the head of the line for the next of them to be given back.
     /// With none beside it, it keeps its turn and waits [`ALONE_RETRY`].
-    fn refused<'l>(&'l self, turn: &mut Turn<'l>, clock: &dyn Clock) {
+    fn refused<'l>(&'l self, turn: &mut Turn<'l>) {
         let mut state = lock(&self.state);
         // Read under the lock, as `take` reads it: a call seen reading it is in line once the
         // lock is let go.
-        let began = clock.now();
+        let began = self.clock.now();
         state.refused += 1;
         let beside = state.in_use - 1;
         state.open = state.open.min(beside).max(1);
-        state.capped_at = Some(began);
+        state.capped_at = (state.open < self.places).then_some(began);
         if beside == 0 {
             drop(state);
             std::thread::sleep(ALONE_RETRY);
@@ -342,7 +343,7 @@ impl Line {
         state.in_use -= 1;
         let waiter = Arc::new(Waiter::default());
         state.waiting.push_front(Arc::clone(&waiter));
-        self.wait_turn(state, &waiter, clock, began);
+        self.wait_turn(state, &waiter, began);
         *turn = Turn::of(self);
     }
 
@@ -354,10 +355,14 @@ impl Line {
     }
 
     /// Takes back a connection given back, and hands what the line lets past to the calls
-    /// waiting first.
+    /// waiting first: one more, if the line a refusal brought down may grow by now.
     fn give_back(&self) {
         let mut state = lock(&self.state);
         state.in_use -= 1;
+        if state.capped_at.is_some() && !state.waiting.is_empty() {
+            let now = self.clock.now();
+            self.grow(&mut state, now);
+        }
         hand_over(&mut state);
     }
 }

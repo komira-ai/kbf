@@ -149,10 +149,14 @@ fn two_frontends_on_a_full_server_serve_a_burst_of_reads_without_a_refusal() {
         "SELECT count(*) FROM pg_stat_activity WHERE usename = '{}'",
         role.name
     );
-    let held: i64 = admin.query_one(&of_role, &[]).expect("counted").get(0);
-    assert_eq!(
-        held, 2,
-        "each index holds the one connection it opened with"
+    // The connection each start read the server's settings on is closed; the server lists it
+    // until its backend has gone, so the count is waited for.
+    wait_for(
+        "each index holding the one connection it opened with",
+        || {
+            let held: i64 = admin.query_one(&of_role, &[]).expect("counted").get(0);
+            held == 2
+        },
     );
     // The server is now full for the role: its next connection is refused.
     admin

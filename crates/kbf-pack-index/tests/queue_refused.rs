@@ -118,6 +118,18 @@ impl Rig {
         holder
     }
 
+    /// Blocks until `n` calls wait in the line, asking its numbers a millisecond apart a bounded
+    /// number of times, and fails the test if they never do.
+    fn wait_in_line(&self, n: usize) {
+        for _ in 0..60_000 {
+            if self.queued.stats().waiting == n {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("never {n} calls in line: {:?}", self.queued.stats());
+    }
+
     /// Starts `call`, which the server refuses a connection, and returns once it waits in line
     /// for one: once the server has refused it and it has read the clock as its wait began.
     fn start_refused<T: Send + 'static>(
@@ -192,7 +204,7 @@ fn a_line_a_refusal_brought_down_lets_past_only_what_the_pool_holds() {
 }
 
 /// Asserts that a line a refusal brought down lets one more call past once [`REGROW`] has passed
-/// by its clock, and not before: a call that finds the one in use a second short waits; at
+/// by its clock, and not before: a call that finds the one in use a millisecond short waits; at
 /// [`REGROW`] the line lets one more past, which goes to the first call waiting and takes a
 /// connection the server has room for again. The line grows so back to the whole share, the
 /// next call let past at once by the growth, and then stays there.
@@ -203,10 +215,10 @@ fn the_line_lets_one_more_call_past_each_regrow_up_to_the_share() {
     let refused = rig.start_refused(|queued| queued.touch(&[digest(1)]));
     rig.crowd().room(PLACES);
 
-    rig.ticks.advance(REGROW - Duration::from_secs(1));
+    rig.ticks.advance(REGROW - Duration::from_millis(1));
     let early = rig.start_waiting(|queued| queued.touch(&[digest(1)]));
     assert_eq!(rig.queued.stats().open, 1, "not yet");
-    rig.ticks.advance(Duration::from_secs(1));
+    rig.ticks.advance(Duration::from_millis(1));
     rig.crowd().hold(1);
     let late = rig.start(|queued| queued.touch(&[digest(1)]));
     rig.crowd().wait_held(2);
@@ -290,7 +302,9 @@ fn a_call_let_past_again_that_is_refused_again_brings_the_line_back_down() {
 fn a_call_refused_alone_asks_again_and_is_answered_once_the_server_has_room() {
     let rig = rig(0);
     let alone = rig.start_refused(|queued| queued.record_pack(&pack()));
-    let behind = rig.start_waiting(|queued| queued.pack(KEY));
+    // Waited for in the line itself: the call alone reads the clock again each time it asks.
+    let behind = rig.start(|queued| queued.pack(KEY));
+    rig.wait_in_line(1);
     let stats = rig.queued.stats();
     assert_eq!((stats.open, stats.in_use, stats.waiting), (1, 1, 1));
     rig.crowd().room(1);
@@ -306,4 +320,74 @@ fn a_call_refused_alone_asks_again_and_is_answered_once_the_server_has_room() {
     assert_eq!(found.map(|info| info.key), Some(KEY.to_owned()));
     assert!(rig.crowd().refused() >= 1);
     assert_eq!(rig.crowd().opened(), 1);
+}
+
+/// Asserts that a connection given back lets the line grow once [`REGROW`] has passed, with no
+/// call coming: the two calls waiting when the holder gives its connection back both go past,
+/// on the connection given back and one the server has room for again.
+#[test]
+fn a_connection_given_back_lets_the_line_grow_with_no_call_coming() {
+    let rig = rig(1);
+    let holder = rig.hold_one();
+    let refused = rig.start_refused(|queued| queued.touch(&[digest(1)]));
+    let second = rig.start_waiting(|queued| queued.touch(&[digest(1)]));
+    rig.crowd().room(PLACES);
+    rig.ticks.advance(REGROW);
+
+    rig.crowd().hold(2);
+    rig.crowd().let_go(1);
+    rig.crowd().wait_held(2);
+    let stats = rig.queued.stats();
+    assert_eq!(
+        (stats.open, stats.in_use, stats.waiting),
+        (2, 2, 0),
+        "both waiting calls went past: {stats:?}"
+    );
+    rig.crowd().wait_held(3);
+    rig.crowd().let_go(2);
+
+    holder.join().expect("the holder ends").expect("answered");
+    assert_eq!(refused.join().expect("the call ends"), Ok(1));
+    assert_eq!(second.join().expect("the call ends"), Ok(1));
+    assert_eq!(rig.crowd().opened(), 2);
+}
+
+/// Asserts that a share of one connection is never passed: a call refused alone in an index of
+/// one connection leaves the line at one, a call that comes after [`REGROW`] waits behind it
+/// instead of being let past, and both are answered once the server has room.
+#[test]
+fn a_share_of_one_connection_stays_one_after_a_refusal() {
+    let ticks = Arc::new(Ticks::default());
+    let server = ServerLimits {
+        max_connections: 12,
+        reserved: 3,
+    };
+    let one = Share::of(server, NonZeroU32::MIN, 8).expect("room for the index");
+    assert_eq!(one.connections.get(), 1);
+    let crowded = Crowded::new(1, Arc::clone(&ticks));
+    crowded.room(0);
+    let rig = Rig {
+        queued: Arc::new(Queued::new(crowded, one, ticks.clone())),
+        ticks,
+    };
+    let alone = rig.start_refused(|queued| queued.record_pack(&pack()));
+    rig.ticks.advance(REGROW);
+
+    let behind = rig.start(|queued| queued.pack(KEY));
+    rig.wait_in_line(1);
+    let stats = rig.queued.stats();
+    assert_eq!((stats.open, stats.in_use, stats.waiting), (1, 1, 1));
+    rig.crowd().room(1);
+
+    assert!(
+        alone
+            .join()
+            .expect("the call ends")
+            .expect("recorded")
+            .created
+    );
+    let found = behind.join().expect("the call ends").expect("answered");
+    assert_eq!(found.map(|info| info.key), Some(KEY.to_owned()));
+    assert_eq!(rig.queued.stats().open, 1);
+    assert_eq!(rig.crowd().most_in_use(), 1);
 }
