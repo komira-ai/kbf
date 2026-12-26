@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use kbf_pack_index::crowded::{Crowded, Ticks};
+use kbf_pack_index::crowded::{CHECKOUT_WAIT, Crowded, Ticks};
 use kbf_pack_index::queue::{Queued, REGROW};
 use kbf_pack_index::{BlobDigest, Location, NewPack, PackBlob, PackIndex, PackIndexError};
 
@@ -170,6 +170,47 @@ fn a_locate_the_server_refuses_waits_for_the_connection_the_index_holds() {
         1,
         "the pool opened none past the room"
     );
+}
+
+/// Asserts that a call that fails for a reason other than the server's refusal is answered with
+/// that failure at once and is not asked again: two locates the line lets past wait at a
+/// stand-in pool of one connection that another call holds, and once their checkout wait runs
+/// out each fails with the pool's own words, the line stays as it was (nothing refused, nothing
+/// waiting in it) and the call holding the connection is answered.
+#[test]
+fn a_call_that_fails_another_way_is_answered_with_its_failure_and_not_asked_again() {
+    let ticks = Arc::new(Ticks::default());
+    let crowded = Crowded::new(1, Arc::clone(&ticks));
+    let rig = Rig {
+        queued: Arc::new(Queued::new(crowded, connections(), ticks.clone())),
+        ticks,
+    };
+    let holder = rig.hold_one();
+    let first = rig.start_waiting(|queued| queued.locate(&[digest(2)]));
+    let second = rig.start_waiting(|queued| queued.locate(&[digest(3)]));
+    assert_eq!(rig.crowd().waiting(), 2);
+
+    rig.ticks.advance(CHECKOUT_WAIT);
+    rig.crowd().tick();
+    for call in [first, second] {
+        let failed = call.join().expect("the call ends").expect_err("busy");
+        assert_eq!(
+            failed.to_string(),
+            "state store busy: every one of the store's 1 connections stayed in use for 10s"
+        );
+    }
+    let stats = rig.queued.stats();
+    assert_eq!(
+        (stats.open, stats.in_use, stats.waiting, stats.refused),
+        (PLACES, 1, 0, 0),
+        "{stats:?}"
+    );
+    rig.crowd().let_go(1);
+    assert_eq!(
+        keys(holder.join().expect("the holder ends")),
+        Ok(vec![None])
+    );
+    assert_eq!(rig.crowd().refused(), 0);
 }
 
 /// Asserts that once the line is down to one, a call that finds that one in use waits in line
