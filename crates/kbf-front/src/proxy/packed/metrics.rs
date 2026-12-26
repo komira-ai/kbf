@@ -528,6 +528,13 @@ pub(super) fn render_queue(stats: Option<QueueStats>, out: &mut String) {
             u64::from(share.store),
         ),
         (
+            "kbf_pack_index_open",
+            "Calls of the pack index let past the line at once now: kbf_pack_index_connections, \
+             or fewer since the state store server refused a connection, one more each second \
+             while calls wait",
+            count(stats.open),
+        ),
+        (
             "kbf_pack_index_in_use",
             "Calls of the pack index that have a connection now",
             count(stats.in_use),
@@ -551,6 +558,12 @@ pub(super) fn render_queue(stats: Option<QueueStats>, out: &mut String) {
     let help = "The time those calls waited, in seconds";
     families.head(name, "counter", help);
     let _ = writeln!(families.0, "{name} {}", stats.waited.as_secs_f64());
+    families.counter(
+        "kbf_pack_index_refused_total",
+        "Connections the state store server refused the pack index for having too many \
+         (SQLSTATE 53300); each call that met one waited in line and asked again",
+        stats.refused,
+    );
     families.counter(
         "kbf_pack_index_coalesced_total",
         "Calls of the pack index answered by the statement of a waiting call that asked the \

@@ -17,14 +17,17 @@ pub(super) fn args() -> [Arg; 1] {
         .default_value("1")
         .help(
             "How many frontends share the server of a Postgres `--state-store`: set it to the \
-             number of frontends on the database, or more to leave connections for the \
-             server's other clients. Each frontend takes an equal part of the \
-             connections the server allows (its max_connections less the connections it \
-             reserves, read at start), its state store's own pool takes 8 of them, and the pack \
-             index of `--pack-index` the rest: the index's calls take turns at those \
-             connections in the order they come, and a call that finds every one in use waits \
-             for one instead of failing. A part that leaves the pack index no connection is \
-             refused at start. At least 1",
+             most frontends on the database at once (a start-first roll's included), or more \
+             to leave connections for the server's other clients. Each frontend's part is an \
+             equal share of the connections the server allows (its max_connections less the \
+             connections it reserves, read at start); its state store's own pool takes 8 of \
+             them, and the pack index of `--pack-index` at most the rest: the index's calls \
+             take turns at its connections in the order they come, and a call that finds every \
+             one in use waits for one instead of failing. The index never holds more \
+             connections than the server gives it: a connection the server refuses for having \
+             too many, as when more frontends share it than counted here, makes the call wait \
+             for one the index holds instead of failing. A part that leaves the pack index no \
+             connection is refused at start. At least 1",
         )]
 }
 

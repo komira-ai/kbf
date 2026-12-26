@@ -422,9 +422,11 @@ impl crate::Args {
     ///
     /// The pool has the index's part of the server's connections ([`Share`]): the server's
     /// `max_connections` less what it reserves, read from the server, divided among `frontends`,
-    /// less the state store's own pool. Every call of the index takes its turn at them in the
-    /// order the calls came ([`Queued`]), and a call that finds every one in use waits for one
-    /// instead of failing.
+    /// less the state store's own pool, at most: the pool opens one only when a call needs it.
+    /// Every call of the index takes its turn at them in the order the calls came ([`Queued`]),
+    /// and a call that finds every one in use waits for one instead of failing; so does a call
+    /// the server refuses a connection for having too many, as when more frontends share it
+    /// than `frontends` counts.
     ///
     /// # Errors
     /// As [`Self::open_pack_index`]; [`PackIndexFlagError::Share`] when the part leaves the index

@@ -1,0 +1,309 @@
+//! The pack index's calls when the server has no connection left for its pool ([`Queued`]), over
+//! the stand-in pool and server of [`Crowded`], which refuses a connection past the room the test
+//! gives it with the store's words for SQLSTATE 53300, and a stand-in clock that only the test
+//! moves ([`Ticks`]). No test reads the wall clock or asserts on time; each waits for the event
+//! it needs (calls holding a connection, the server refusing one, a call reading the clock as
+//! its wait begins). The call alone in its index waits `queue::ALONE_RETRY` before it asks
+//! again, which is real time: that test waits it at least once, and asserts only what the calls
+//! answer.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use kbf_pack_index::crowded::{Crowded, Ticks};
+use kbf_pack_index::queue::{Queued, REGROW};
+use kbf_pack_index::share::{ServerLimits, Share};
+use kbf_pack_index::{BlobDigest, Location, NewPack, PackBlob, PackIndex, PackIndexError};
+
+/// The connections of the index's share, and of the stand-in pool.
+const PLACES: usize = 3;
+
+/// The key of the one pack the index holds.
+const KEY: &str = "cas/f/fe1/1/1";
+
+/// The share of a server that leaves the index [`PLACES`] connections: 14 less 3 reserved, one
+/// frontend, and the state store's own pool of 8.
+fn share() -> Share {
+    let server = ServerLimits {
+        max_connections: 14,
+        reserved: 3,
+    };
+    Share::of(server, NonZeroU32::MIN, 8).expect("room for the index")
+}
+
+fn digest(n: u8) -> BlobDigest {
+    BlobDigest {
+        hash: [n; 32],
+        size: 10,
+    }
+}
+
+/// The pack under [`KEY`], with the blob 1 in it.
+fn pack() -> NewPack {
+    NewPack {
+        key: KEY.to_owned(),
+        writer: "fe1".to_owned(),
+        size: 10,
+        blobs: vec![PackBlob {
+            digest: digest(1),
+            offset: 0,
+        }],
+    }
+}
+
+type Located = Result<Vec<Option<Location>>, PackIndexError>;
+
+/// The pack keys a locate answered, one for each digest asked.
+fn keys(located: Located) -> Result<Vec<Option<String>>, PackIndexError> {
+    located.map(|found| {
+        found
+            .into_iter()
+            .map(|at| at.map(|at| at.pack_key))
+            .collect()
+    })
+}
+
+/// A queued index over the stand-in pool, holding [`pack`], on a server with room for `room`
+/// connections: the one that recorded the pack among them, when there is any room.
+struct Rig {
+    queued: Arc<Queued<Crowded>>,
+    ticks: Arc<Ticks>,
+}
+
+fn rig(room: usize) -> Rig {
+    let ticks = Arc::new(Ticks::default());
+    let crowded = Crowded::new(PLACES, Arc::clone(&ticks));
+    let queued = Arc::new(Queued::new(crowded, share(), ticks.clone()));
+    if room > 0 {
+        queued.record_pack(&pack()).expect("recorded");
+    }
+    queued.inner().room(room);
+    Rig { queued, ticks }
+}
+
+impl Rig {
+    fn crowd(&self) -> &Crowded {
+        self.queued.inner()
+    }
+
+    /// Starts `call` on a thread of its own.
+    fn start<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Queued<Crowded>) -> T + Send + 'static,
+    ) -> JoinHandle<T> {
+        let queued = Arc::clone(&self.queued);
+        thread::spawn(move || call(&queued))
+    }
+
+    /// Starts `call` and returns once it waits in line: once it has read the clock as its wait
+    /// began.
+    fn start_waiting<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Queued<Crowded>) -> T + Send + 'static,
+    ) -> JoinHandle<T> {
+        let seen = self.ticks.reads();
+        let started = self.start(call);
+        self.ticks.wait_past(seen);
+        started
+    }
+
+    /// Starts a locate of blob 1 that keeps its connection until let go, and returns once it
+    /// holds it.
+    fn hold_one(&self) -> JoinHandle<Located> {
+        self.crowd().hold(1);
+        let holder = self.start(|queued| queued.locate(&[digest(1)]));
+        self.crowd().wait_held(1);
+        holder
+    }
+
+    /// Starts `call`, which the server refuses a connection, and returns once it waits in line
+    /// for one: once the server has refused it and it has read the clock as its wait began.
+    fn start_refused<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Queued<Crowded>) -> T + Send + 'static,
+    ) -> JoinHandle<T> {
+        let refused = self.crowd().refused();
+        let seen = self.ticks.reads();
+        let started = self.start(call);
+        self.crowd().wait_refused(refused + 1);
+        self.ticks.wait_past(seen);
+        started
+    }
+}
+
+/// Asserts that a locate the server refuses a connection, while another call holds the one
+/// connection the pool has, does not fail: it waits first in line and is answered on the
+/// connection given back, the line lets one call past from then on, and the pool opens no
+/// connection past the server's room.
+#[test]
+fn a_locate_the_server_refuses_waits_for_the_connection_the_index_holds() {
+    let rig = rig(1);
+    let holder = rig.hold_one();
+
+    let refused = rig.start_refused(|queued| queued.locate(&[digest(1), digest(2)]));
+    let stats = rig.queued.stats();
+    assert_eq!((stats.open, stats.in_use, stats.waiting), (1, 1, 1));
+    assert_eq!(stats.refused, 1);
+    rig.crowd().let_go(1);
+
+    assert_eq!(
+        keys(refused.join().expect("the call ends")),
+        Ok(vec![Some(KEY.to_owned()), None])
+    );
+    assert_eq!(
+        keys(holder.join().expect("the holder ends")),
+        Ok(vec![Some(KEY.to_owned())])
+    );
+    let stats = rig.queued.stats();
+    assert_eq!((stats.open, stats.in_use, stats.waiting), (1, 0, 0));
+    assert_eq!((stats.refused, stats.waits), (1, 1));
+    assert_eq!(
+        rig.crowd().opened(),
+        1,
+        "the pool opened none past the room"
+    );
+}
+
+/// Asserts that once the line is down to one, a call that finds that one in use waits in line
+/// and does not reach the pool (the server refuses nothing more), and runs when it is given
+/// back; the calls the line has let past never pass the one.
+#[test]
+fn a_line_a_refusal_brought_down_lets_past_only_what_the_pool_holds() {
+    let rig = rig(1);
+    let holder = rig.hold_one();
+    let refused = rig.start_refused(|queued| queued.touch(&[digest(1)]));
+
+    let behind = rig.start_waiting(|queued| queued.pack(KEY));
+    assert_eq!(rig.queued.stats().waiting, 2);
+    rig.crowd().let_go(1);
+
+    assert_eq!(refused.join().expect("the call ends"), Ok(1));
+    let found = behind.join().expect("the call ends").expect("answered");
+    assert_eq!(found.map(|info| info.key), Some(KEY.to_owned()));
+    holder.join().expect("the holder ends").expect("answered");
+    assert_eq!(
+        rig.crowd().refused(),
+        1,
+        "the call behind never reached the pool"
+    );
+    assert_eq!(rig.crowd().most_in_use(), 1);
+}
+
+/// Asserts that a line a refusal brought down lets one more call past once [`REGROW`] has passed
+/// by its clock, and not before: a call that finds the one in use a second short waits; at
+/// [`REGROW`] the line lets one more past, which goes to the first call waiting and takes a
+/// connection the server has room for again. The line grows so back to the whole share, the
+/// next call let past at once by the growth, and then stays there.
+#[test]
+fn the_line_lets_one_more_call_past_each_regrow_up_to_the_share() {
+    let rig = rig(1);
+    let holder = rig.hold_one();
+    let refused = rig.start_refused(|queued| queued.touch(&[digest(1)]));
+    rig.crowd().room(PLACES);
+
+    rig.ticks.advance(REGROW - Duration::from_secs(1));
+    let early = rig.start_waiting(|queued| queued.touch(&[digest(1)]));
+    assert_eq!(rig.queued.stats().open, 1, "not yet");
+    rig.ticks.advance(Duration::from_secs(1));
+    rig.crowd().hold(1);
+    let late = rig.start(|queued| queued.touch(&[digest(1)]));
+    rig.crowd().wait_held(2);
+    let stats = rig.queued.stats();
+    assert_eq!(
+        (stats.open, stats.in_use, stats.waiting),
+        (2, 2, 2),
+        "the place went to the refused call, first in line: {stats:?}"
+    );
+    rig.crowd().let_go(2);
+    for call in [refused, early, late] {
+        assert_eq!(call.join().expect("the call ends"), Ok(1));
+    }
+    holder.join().expect("the holder ends").expect("answered");
+    assert_eq!(rig.crowd().opened(), 2);
+
+    rig.ticks.advance(REGROW);
+    rig.crowd().hold(PLACES);
+    let calls: Vec<_> = (0..PLACES)
+        .map(|n| {
+            let call = rig.start(|queued| queued.touch(&[digest(1)]));
+            rig.crowd().wait_held(3 + n);
+            call
+        })
+        .collect();
+    let stats = rig.queued.stats();
+    assert_eq!(
+        (stats.open, stats.in_use, stats.waiting),
+        (PLACES, PLACES, 0)
+    );
+    rig.crowd().let_go(PLACES);
+    for call in calls {
+        assert_eq!(call.join().expect("the call ends"), Ok(1));
+    }
+    rig.ticks.advance(REGROW * 10);
+    assert_eq!(rig.queued.pack("gone"), Ok(None));
+    let stats = rig.queued.stats();
+    assert_eq!(
+        (stats.open, stats.refused),
+        (PLACES, 1),
+        "never past the share"
+    );
+    assert_eq!(rig.crowd().opened(), PLACES);
+}
+
+/// Asserts that a place the line lets past again at [`REGROW`], whose call the server refuses
+/// again, brings the line back down to the calls beside it: the refused call, which the place
+/// went to, waits first in line again, the call that came at [`REGROW`] waits behind it, and
+/// both are answered on the connection given back.
+#[test]
+fn a_call_let_past_again_that_is_refused_again_brings_the_line_back_down() {
+    let rig = rig(1);
+    let holder = rig.hold_one();
+    let refused = rig.start_refused(|queued| queued.touch(&[digest(1)]));
+    rig.ticks.advance(REGROW);
+
+    // Three reads of the clock: the call that comes as its wait begins, the refused call as it
+    // wakes with the place, and the refused call as the server refuses it again.
+    let seen = rig.ticks.reads();
+    let behind = rig.start(|queued| queued.touch(&[digest(1)]));
+    rig.crowd().wait_refused(2);
+    rig.ticks.wait_past(seen + 2);
+    let stats = rig.queued.stats();
+    assert_eq!(
+        (stats.open, stats.in_use, stats.waiting, stats.refused),
+        (1, 1, 2, 2),
+        "{stats:?}"
+    );
+    rig.crowd().let_go(1);
+
+    assert_eq!(refused.join().expect("the call ends"), Ok(1));
+    assert_eq!(behind.join().expect("the call ends"), Ok(1));
+    holder.join().expect("the holder ends").expect("answered");
+    assert_eq!(rig.crowd().opened(), 1);
+}
+
+/// Asserts that a call the server refuses while its index holds no other connection keeps its
+/// turn and asks again: it is answered once the server has room, the call that came behind it
+/// waits in line and is answered after it, and neither fails.
+#[test]
+fn a_call_refused_alone_asks_again_and_is_answered_once_the_server_has_room() {
+    let rig = rig(0);
+    let alone = rig.start_refused(|queued| queued.record_pack(&pack()));
+    let behind = rig.start_waiting(|queued| queued.pack(KEY));
+    let stats = rig.queued.stats();
+    assert_eq!((stats.open, stats.in_use, stats.waiting), (1, 1, 1));
+    rig.crowd().room(1);
+
+    assert!(
+        alone
+            .join()
+            .expect("the call ends")
+            .expect("recorded")
+            .created
+    );
+    let found = behind.join().expect("the call ends").expect("answered");
+    assert_eq!(found.map(|info| info.key), Some(KEY.to_owned()));
+    assert!(rig.crowd().refused() >= 1);
+    assert_eq!(rig.crowd().opened(), 1);
+}

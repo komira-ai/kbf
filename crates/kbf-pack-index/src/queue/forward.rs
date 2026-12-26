@@ -1,7 +1,7 @@
 //! [`Queued`] as the index it is in front of: every call of [`PackIndex`] and [`ActionStore`]
-//! goes to the inner index in its turn ([`Queued::in_turn`]), and the three lookups a burst of
-//! cache hits repeats may take the answer of the same lookup still waiting
-//! ([`Queued::shared`]).
+//! goes to the inner index in its turn ([`Queued::in_turn`]), and again in the turn it gets back
+//! when the server refuses it a connection, and the three lookups a burst of cache hits repeats
+//! may take the answer of the same lookup still waiting ([`Queued::shared`]).
 
 use std::time::Duration;
 

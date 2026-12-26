@@ -114,10 +114,12 @@ async fn a_read_past_every_connection_waits_its_turn_and_is_served() {
         "kbf_pack_index_server_reserved_connections 3",
         "kbf_pack_index_frontends 1",
         "kbf_pack_index_store_connections 8",
+        "kbf_pack_index_open 8",
         "kbf_pack_index_in_use 0",
         "kbf_pack_index_waiting 0",
         "kbf_pack_index_waits_total 1",
         "kbf_pack_index_wait_seconds_total 11",
+        "kbf_pack_index_refused_total 0",
         "kbf_pack_index_coalesced_total 0",
     ] {
         assert!(scrape.lines().any(|l| l == line), "{line} in:\n{scrape}");

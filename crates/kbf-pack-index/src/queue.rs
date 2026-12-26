@@ -1,14 +1,30 @@
 //! The pack index's calls taking turns at its connections ([`Queued`]).
 //!
-//! The index has a pool of connections to the state store ([`Share::connections`] of them), and
-//! a call holds one for as long as it runs. A burst of reads brings more calls at once than
-//! there are connections. [`Queued`] puts each call in a line before it reaches the pool: a call
-//! that finds every connection taken waits, in the order the calls came, until one is given
+//! The index has a pool of connections to the state store ([`Share::connections`] of them at
+//! most), and a call holds one for as long as it runs. A burst of reads brings more calls at once
+//! than there are connections. [`Queued`] puts each call in a line before it reaches the pool: a
+//! call that finds every connection taken waits, in the order the calls came, until one is given
 //! back, and the connection goes to the first call waiting, never to one that came later. A
 //! call does not fail for want of a connection, however long it waits: the only bound on its
-//! wait is its caller's, who may stop waiting for the answer (a client's deadline). At most
-//! [`Share::connections`] calls are past the line at once, so the pool behind it, of as many
-//! connections, has one for every call that reaches it and never makes a call wait itself.
+//! wait is its caller's, who may stop waiting for the answer (a client's deadline). At most as
+//! many calls as the line lets past are past it at once, so the pool behind it, of
+//! [`Share::connections`], has one for every call that reaches it and never makes a call wait
+//! itself.
+//!
+//! **A server with no connection left.** The share is worked out from the server's settings and
+//! the frontends the operator counted; the server may still have no connection left when the
+//! pool opens one: more frontends share it than were counted (a start-first roll runs two of
+//! each while it lasts), or other clients hold connections. The server then refuses the
+//! connection (SQLSTATE 53300, `too_many_connections`), and the call that met the refusal does
+//! not fail: it goes back to the head of the line, and the line lets past from then on only as
+//! many calls as the index's other calls running then, which hold the connections the pool has
+//! (it opens one only when none is free). The call runs when the next of them is given back.
+//! When the index holds no other connection, the call keeps its turn and asks again after
+//! [`ALONE_RETRY`]. The line lets one more call past again each [`REGROW`] by its clock, while
+//! calls wait for one, up to [`Share::connections`]: a connection the server has room for again
+//! is taken, and one it refuses brings the line back down. A frontend so never holds more of
+//! the server's connections than the server gives it, and a read never fails because the server
+//! is full: it waits, as for a busy pool.
 //!
 //! A [`PackIndex::locate`], [`PackIndex::find_missing`] or [`ActionStore::get_action`] that asks
 //! exactly what another call of the same kind asks, while that call still waits in the line,
@@ -18,9 +34,10 @@
 //! was written after the first began. A call that ends without an answer (its thread panicked)
 //! fails the calls that joined it.
 //!
-//! [`Queued::stats`] says how the line is doing: the calls in and waiting now, the calls that
-//! waited (for a connection, or for the answer of a call they joined) and the time they waited,
-//! by the clock the line was given, and the calls answered by another's statement.
+//! [`Queued::stats`] says how the line is doing: the calls in and waiting now, the calls it lets
+//! past now, the calls that waited (for a connection, or for the answer of a call they joined)
+//! and the time they waited, by the clock the line was given, the calls answered by another's
+//! statement, and the connections the server refused.
 //!
 //! [`PackIndex::locate`]: crate::PackIndex::locate
 //! [`PackIndex::find_missing`]: crate::PackIndex::find_missing
@@ -31,13 +48,26 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kbf_state::{Clock, StoreError};
+use kbf_state::{Clock, StoreError, StoreTime};
 
 use crate::action::ActionEntry;
 use crate::share::Share;
 use crate::{BlobDigest, Location, PackIndexError};
 
 mod forward;
+
+/// How long, by the line's clock, a line that a refused connection brought down waits before it
+/// lets one more call past, while calls wait for one: at most one refused connection a second
+/// while the server stays full, and one more connection a second once it has room.
+pub const REGROW: Duration = Duration::from_secs(1);
+
+/// How long a call whose connection the server refused waits before it asks again, when the
+/// index holds no other connection whose return could wake it.
+pub const ALONE_RETRY: Duration = Duration::from_secs(1);
+
+/// The end of the state store's words for a connection the server refused because it has too
+/// many: SQLSTATE 53300 (`too_many_connections`), which the store's error names last.
+const TOO_MANY: &str = "(SQLSTATE 53300)";
 
 /// The calls of the index `inner`, taking turns at its connections in the order they came.
 pub struct Queued<I> {
@@ -56,6 +86,9 @@ pub struct Queued<I> {
 pub struct QueueStats {
     /// The connections the calls take turns at, and where the number came from.
     pub share: Share,
+    /// The calls the line lets past at once now: [`Share::connections`], or fewer since the
+    /// server refused a connection.
+    pub open: usize,
     /// The calls that have a connection now.
     pub in_use: usize,
     /// The calls waiting for a connection now.
@@ -66,10 +99,18 @@ pub struct QueueStats {
     pub waited: Duration,
     /// The calls answered by the statement of a call they joined.
     pub coalesced: u64,
+    /// The connections the server refused for having too many (SQLSTATE 53300); each call that
+    /// met one waited and asked again.
+    pub refused: u64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `err` is the server's refusal of a connection for having too many.
+fn refused(err: &PackIndexError) -> bool {
+    matches!(err, PackIndexError::Store(StoreError::Failed(why)) if why.ends_with(TOO_MANY))
 }
 
 impl<I> Queued<I> {
@@ -101,19 +142,39 @@ impl<I> Queued<I> {
         let line = lock(&self.line.state);
         QueueStats {
             share: self.share,
+            open: line.open,
             in_use: line.in_use,
             waiting: line.waiting.len(),
             waits: line.waits,
             waited: line.waited,
             coalesced: self.coalesced.load(Ordering::Relaxed),
+            refused: line.refused,
         }
     }
 
-    /// Runs `call` in its turn: at once while a connection is free and no call waits, else once
-    /// the calls that came before it have had theirs and a connection is given back.
-    fn in_turn<T>(&self, call: impl FnOnce() -> T) -> T {
-        let _turn = self.line.take(&*self.clock);
-        call()
+    /// Runs `call` in its turn: at once while the line lets a call past and no call waits, else
+    /// once the calls that came before it have had theirs and a connection is given back.
+    fn in_turn<T>(
+        &self,
+        call: impl Fn() -> Result<T, PackIndexError>,
+    ) -> Result<T, PackIndexError> {
+        let turn = self.line.take(&*self.clock);
+        self.run(turn, call)
+    }
+
+    /// Runs `call` in `turn`, and again in the turn it gets back each time the server refuses
+    /// the call a connection ([`Line::refused`]).
+    fn run<T>(
+        &self,
+        mut turn: Turn<'_>,
+        call: impl Fn() -> Result<T, PackIndexError>,
+    ) -> Result<T, PackIndexError> {
+        loop {
+            match call() {
+                Err(err) if refused(&err) => self.line.refused(&mut turn, &*self.clock),
+                answer => return answer,
+            }
+        }
     }
 
     /// The answer of a call that asks `key` and still waits for its turn, if there is one; else
@@ -122,7 +183,7 @@ impl<I> Queued<I> {
         &self,
         pending: &Pending<K, T>,
         key: K,
-        call: impl FnOnce() -> Result<T, PackIndexError>,
+        call: impl Fn() -> Result<T, PackIndexError>,
     ) -> Result<T, PackIndexError> {
         let joined = {
             let mut calls = lock(&pending.calls);
@@ -143,8 +204,7 @@ impl<I> Queued<I> {
         let turn = self.line.take(&*self.clock);
         // Begun: a call asking the same from now on asks again.
         lock(&pending.calls).remove(&key);
-        let answer = call();
-        drop(turn);
+        let answer = self.run(turn, call);
         leading.finish(answer.clone());
         answer
     }
@@ -162,17 +222,23 @@ impl<I> Queued<I> {
 
 /// The connections, and the calls in line for them.
 struct Line {
+    /// The most calls let past at once: [`Share::connections`].
     places: usize,
     state: Mutex<LineState>,
 }
 
-#[derive(Default)]
 struct LineState {
+    /// The calls let past at once now: `places`, or fewer since the server refused a connection.
+    open: usize,
+    /// When `open` last moved while below `places`; `None` while it is `places`.
+    capped_at: Option<StoreTime>,
+    /// The calls past the line: running, or handed a turn and not yet woken.
     in_use: usize,
     /// The calls waiting, first come first.
     waiting: VecDeque<Arc<Waiter>>,
     waits: u64,
     waited: Duration,
+    refused: u64,
 }
 
 /// A call in line: woken when a connection is handed to it.
@@ -187,28 +253,97 @@ impl Line {
     fn new(places: usize) -> Line {
         Line {
             places,
-            state: Mutex::new(LineState::default()),
+            state: Mutex::new(LineState {
+                open: places,
+                capped_at: None,
+                in_use: 0,
+                waiting: VecDeque::new(),
+                waits: 0,
+                waited: Duration::ZERO,
+                refused: 0,
+            }),
         }
     }
 
-    /// A turn: a connection free now, if no call waits for one, else the one handed over when
-    /// every call before this one has had its turn. The wait is counted, timed by `clock`.
+    /// A turn: a place free now, if no call waits for one, else the one handed over when every
+    /// call before this one has had its turn. The wait is counted, timed by `clock`.
     fn take(&self, clock: &dyn Clock) -> Turn<'_> {
         let mut state = lock(&self.state);
-        if state.waiting.is_empty() && state.in_use < self.places {
+        if state.waiting.is_empty() && state.in_use < state.open {
             state.in_use += 1;
-            return Turn(self);
+            return Turn::of(self);
         }
         let began = clock.now();
         let waiter = Arc::new(Waiter::default());
         state.waiting.push_back(Arc::clone(&waiter));
+        if self.grow(&mut state, began) {
+            hand_over(&mut state);
+        }
+        if waiter.turn.load(Ordering::Relaxed) {
+            // The place the line let past again went to this call, first in line: no wait.
+            return Turn::of(self);
+        }
+        self.wait_turn(state, &waiter, clock, began);
+        Turn::of(self)
+    }
+
+    /// Lets one more call past, if the line is below `places` and `REGROW` has passed since it
+    /// last moved, by `now`.
+    fn grow(&self, state: &mut LineState, now: StoreTime) -> bool {
+        let Some(at) = state.capped_at else {
+            return false;
+        };
+        if now.since(at) < REGROW {
+            return false;
+        }
+        state.open += 1;
+        state.capped_at = (state.open < self.places).then_some(now);
+        true
+    }
+
+    /// Waits, under the line's lock `state`, until a connection is handed to `waiter`, and counts
+    /// the wait since `began`.
+    fn wait_turn(
+        &self,
+        state: MutexGuard<'_, LineState>,
+        waiter: &Waiter,
+        clock: &dyn Clock,
+        began: StoreTime,
+    ) {
         let mut state = waiter
             .wake
             .wait_while(state, |_| !waiter.turn.load(Ordering::Relaxed))
             .unwrap_or_else(PoisonError::into_inner);
         state.waits += 1;
         state.waited = state.waited.saturating_add(clock.now().since(began));
-        Turn(self)
+    }
+
+    /// Makes `turn`, in which the server refused a call a connection, the turn to ask again in.
+    /// The line comes down to the calls running beside it, which hold every connection the pool
+    /// has, and the call waits at the head of the line for the next of them to be given back.
+    /// With none beside it, it keeps its turn and waits [`ALONE_RETRY`].
+    fn refused<'l>(&'l self, turn: &mut Turn<'l>, clock: &dyn Clock) {
+        let mut state = lock(&self.state);
+        // Read under the lock, as `take` reads it: a call seen reading it is in line once the
+        // lock is let go.
+        let began = clock.now();
+        state.refused += 1;
+        let beside = state.in_use - 1;
+        state.open = state.open.min(beside).max(1);
+        state.capped_at = Some(began);
+        if beside == 0 {
+            drop(state);
+            std::thread::sleep(ALONE_RETRY);
+            return;
+        }
+        // The turn goes back without being handed on: the line lets past no more than the calls
+        // beside this one, and this one, first in line, gets the next of theirs given back.
+        turn.0 = None;
+        state.in_use -= 1;
+        let waiter = Arc::new(Waiter::default());
+        state.waiting.push_front(Arc::clone(&waiter));
+        self.wait_turn(state, &waiter, clock, began);
+        *turn = Turn::of(self);
     }
 
     /// Counts a wait of `took` that was not for a connection.
@@ -218,25 +353,42 @@ impl Line {
         state.waited = state.waited.saturating_add(took);
     }
 
-    /// Hands a connection given back to the first call waiting, or frees it if none waits.
+    /// Takes back a connection given back, and hands what the line lets past to the calls
+    /// waiting first.
     fn give_back(&self) {
         let mut state = lock(&self.state);
-        match state.waiting.pop_front() {
-            Some(next) => {
-                next.turn.store(true, Ordering::Relaxed);
-                next.wake.notify_one();
-            }
-            None => state.in_use -= 1,
-        }
+        state.in_use -= 1;
+        hand_over(&mut state);
     }
 }
 
-/// A connection taken from the [`Line`], given back on drop (a call that panics included).
-struct Turn<'l>(&'l Line);
+/// Hands a turn to each call waiting first, while the line lets more calls past than are past it.
+fn hand_over(state: &mut LineState) {
+    while state.in_use < state.open {
+        let Some(next) = state.waiting.pop_front() else {
+            return;
+        };
+        state.in_use += 1;
+        next.turn.store(true, Ordering::Relaxed);
+        next.wake.notify_one();
+    }
+}
+
+/// A connection taken from the [`Line`], given back on drop (a call that panics included),
+/// unless the line took it back itself (`None`).
+struct Turn<'l>(Option<&'l Line>);
+
+impl<'l> Turn<'l> {
+    fn of(line: &'l Line) -> Turn<'l> {
+        Turn(Some(line))
+    }
+}
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        self.0.give_back();
+        if let Some(line) = self.0 {
+            line.give_back();
+        }
     }
 }
 
@@ -312,4 +464,39 @@ fn ended<T>() -> Result<T, PackIndexError> {
         "the call whose answer this one waited for, which asked the same rows, ended without one"
             .to_owned(),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use kbf_state::StoreError;
+
+    use super::refused;
+    use crate::PackIndexError;
+
+    /// Asserts that only the store's failure naming SQLSTATE 53300 last is a refused connection:
+    /// the words of a full server and of a role or database at its own limit are; another
+    /// SQLSTATE, the code anywhere but at the end, the store's busy pool and an error that is not
+    /// the store's are not.
+    #[test]
+    fn only_the_servers_too_many_connections_is_a_refusal() {
+        let failed = |why: &str| PackIndexError::Store(StoreError::Failed(why.to_owned()));
+        for why in [
+            "FATAL: sorry, too many clients already (SQLSTATE 53300)",
+            "FATAL: too many connections for role \"kbf\" (SQLSTATE 53300)",
+            "FATAL: too many connections for database \"kbf\" (SQLSTATE 53300)",
+        ] {
+            assert!(refused(&failed(why)), "{why}");
+        }
+        let not = [
+            failed("FATAL: out of memory (SQLSTATE 53200)"),
+            failed("ERROR: (SQLSTATE 53300) named in a statement's words, not last"),
+            PackIndexError::Store(StoreError::Unavailable(
+                "every one of the store's 8 connections stayed in use (SQLSTATE 53300)".to_owned(),
+            )),
+            PackIndexError::NotMigrated,
+        ];
+        for err in not {
+            assert!(!refused(&err), "{err}");
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! Two frontends' pack indexes on one Postgres server that has no connection left for them, each
 //! opened as a frontend opens it with the default `--state-store-frontends` (one frontend): a
 //! burst of reads on both is served, and no read fails because the server refused it a
-//! connection.
+//! connection: each index met the refusal, and its reads waited for its own connection.
 //!
 //! The test server is shared with every other test that runs at once, so this test does not
 //! fill it. It plays the full server with a role of its own whose `CONNECTION LIMIT` is what the
@@ -203,6 +203,13 @@ fn two_frontends_on_a_full_server_serve_a_burst_of_reads_without_a_refusal() {
         .filter_map(|answer| answer.as_ref().err().map(ToString::to_string))
         .collect();
     assert_eq!(failed, Vec::<String>::new(), "no read of the burst fails");
+    for index in [&first, &second] {
+        let stats = index.packs.queue_stats().expect("a line");
+        assert!(
+            stats.refused >= 1,
+            "the server refused the index: {stats:?}"
+        );
+    }
     assert!(
         answers
             .iter()

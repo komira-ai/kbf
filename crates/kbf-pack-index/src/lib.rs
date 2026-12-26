@@ -16,8 +16,9 @@
 //!
 //! A frontend's index has its part of the state store server's connections ([`share`]), and its
 //! calls take turns at them in the order they came ([`queue::Queued`]): a call that finds every
-//! connection in use waits for one and does not fail, and a lookup asking what a waiting lookup
-//! asks takes that lookup's answer.
+//! connection in use waits for one and does not fail, a call the server refuses a connection for
+//! having too many waits for one the index holds and does not fail either, and a lookup asking
+//! what a waiting lookup asks takes that lookup's answer.
 //!
 //! [`PackIndex`] is the typed view; `postgres::PostgresPackIndex` (feature `postgres`) keeps
 //! it in tables of the Postgres state store (migration 2, [`schema`]) that are outside the key/value and feed tables
