@@ -67,8 +67,10 @@
 //!   memory (the job service sizes it from its class's history), no network, no file and no
 //!   secret ([`mac_constraints`]).
 //! - The native options the action asked for ([`MacOptions`]), or none.
-//! - A wall limit of the action's timeout plus the run margin (`--executor-run-margin-secs`), 3300 s
-//!   with the defaults, as a Linux job's.
+//! - A wall limit of the run's time limit plus the run margin (`--executor-run-margin-secs`), as a
+//!   Linux job's: the action's timeout, or for an action that names none a multiple of its class's
+//!   slowest successful run on a Mac or, with none yet, the longest run
+//!   ([`crate::executor::time_limit`]).
 //!
 //! # The pack
 //!

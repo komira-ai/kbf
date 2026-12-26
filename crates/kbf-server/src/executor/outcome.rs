@@ -3,8 +3,8 @@
 //! The job service reports a job's state, its exit code, why it ended and, for one that did
 //! not start, a code; nothing else. So the task tool's own exit status carries the contract:
 //! exit 0 means the action ran, whatever its own exit code, and the pack holds the rest; exit
-//! [`TASK_KILLED`] (16) means the action ran and SIGKILL ended it (its deadline, or a kill from
-//! outside the task tool), and the pack holds the rest too. The task tool exits nonzero for a
+//! [`TASK_KILLED`] (16) means the action ran and SIGKILL ended it (its deadline, the run's time
+//! limit, or a kill from outside the task tool), and the pack holds the rest too. The task tool exits nonzero for a
 //! killed action so that the job service, which learns how much a class of jobs uses only from
 //! the jobs that exited 0, does not learn from a run an outside cause cut short. Any other
 //! ending says why the action did not run, and the executor submits the operation's next
@@ -27,7 +27,7 @@
 //! | the job | class | what follows |
 //! |---|---|---|
 //! | succeeded, its result succeeded, reason exit, exit code 0 | `ingest` | whatever the frontend's ingest of the pack says, and an action that exited nonzero because its host could not read a declared input is run again ([`InputFailure`]) |
-//! | failed, its result failed, reason exit, exit code 16 (the task tool's [`TASK_KILLED`]: the action ran and SIGKILL ended it, and its object was committed) | `ingest` | as the row above: whatever the frontend's ingest of the pack says (the action's exit code 137, not cached), the unreadable input read the same way; never run again |
+//! | failed, its result failed, reason exit, exit code 16 (the task tool's [`TASK_KILLED`]: the action ran and SIGKILL ended it, and its object was committed) | `ingest` | as the row above: whatever the frontend's ingest of the pack says (the action's exit code 137, not cached), the unreadable input read the same way; never run again. When its command ran at least the time limit the job's label names, the task tool killed it at that limit: `DEADLINE_EXCEEDED` naming the limit, with the partial result ([`crate::executor::time_limit`]) |
 //! | any state but failed to start, its result naming an input failure (`input_failure`, or reason input-failed) | `input-failed` | `UNAVAILABLE` naming the host and the agent's code: the host could not provide or read the job's inputs, rerun |
 //! | failed to start, its result naming an input failure | `input-failed` | `UNAVAILABLE` naming the host and the agent's code: the host could not provide the job's inputs, rerun |
 //! | succeeded with a nonzero exit code | `infra` | `UNAVAILABLE`: infrastructure, rerun |

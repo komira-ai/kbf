@@ -207,7 +207,9 @@ fn the_defaults_are_the_executors_own() {
     assert_eq!(config.live, crate::executor::LIVE);
     assert_eq!(config.arch, own.arch);
     assert_eq!(config.run_margin, own.run_margin);
-    assert_eq!(config.max_run, own.max_run);
+    // Unset, the longest run is what the keys allow less the run margin, as the config's own,
+    // and less the default slack of the put directories too (`executor_bind`).
+    assert_eq!(config.max_run, own.max_run - Duration::from_secs(600));
     assert_eq!(config.default_timeout, own.default_timeout);
     assert_eq!(config.call_timeout, own.call_timeout);
     assert_eq!(config.prepare_limit, own.prepare_limit);
@@ -310,7 +312,10 @@ fn settings_that_are_not_what_they_name_are_refused_naming_the_flag() {
 #[test]
 fn settings_that_break_a_rule_of_the_executor_are_refused() {
     for more in [
-        &["--executor-default-timeout-secs=4000"][..],
+        &[
+            "--executor-default-timeout-secs=4000",
+            "--executor-max-run-secs=3000",
+        ][..],
         &["--executor-max-run-secs=20000"],
     ] {
         let why = refused(more);
@@ -350,6 +355,7 @@ pub(super) fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFla
     let config = Config::new("front-1");
     JsAgentFlags {
         config,
+        max_run: None,
         job_url: url.to_owned(),
         token_file: token.to_path_buf(),
         class_token_files: Default::default(),

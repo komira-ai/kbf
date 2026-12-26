@@ -151,6 +151,29 @@ impl FakeIngest {
             cached: true,
         }
     }
+
+    /// A result of `exit_code` whose command ran `ran_secs`, as the frontend rebuilds it from a
+    /// task's manifest: the execution's start and end a whole number of seconds apart, and the
+    /// standard error the action wrote.
+    pub(crate) fn ran_for(exit_code: i32, ran_secs: i64) -> Ingested {
+        let at = |seconds: i64| Some(prost_types::Timestamp { seconds, nanos: 0 });
+        Ingested::Ran {
+            result: Box::new(ActionResult {
+                exit_code,
+                stderr_digest: Some(kbf_proto::reapi::Digest {
+                    hash: "ab".repeat(32),
+                    size_bytes: 3,
+                }),
+                execution_metadata: Some(kbf_proto::reapi::ExecutedActionMetadata {
+                    execution_start_timestamp: at(1_000_000),
+                    execution_completed_timestamp: at(1_000_000 + ran_secs),
+                    ..kbf_proto::reapi::ExecutedActionMetadata::default()
+                }),
+                ..ActionResult::default()
+            }),
+            cached: exit_code == 0,
+        }
+    }
 }
 
 #[tonic::async_trait]

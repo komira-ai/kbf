@@ -66,7 +66,7 @@ executor-base-tree-url = "https://api.github.com/repos/komira-ai/kbf/releases"
 executor-call-timeout-secs = 5
 # The https origin (https://host or https://host:port) the job service reaches this frontend's operator API at, through kbf-proxy: each job then asks the service to call <origin>/js-done/<reference> when it ends, signed with a key minted for the job, and the call makes the frontend read the job back at once. Polling stays, and ends a job whose call never comes. Unset, the default: no job asks for a call. Set it only once the job service takes callbacks. Used only with `--executor js-agent`
 # executor-callback-origin = "URL"
-# The timeout, in seconds, of an action that names none: at most `--executor-max-run-secs`. Used only with `--executor js-agent`
+# The least time limit, in seconds, of an action that names no timeout once its class has a successful run: it is given 4 times the slowest successful run of its class, at least this and at most `--executor-max-run-secs`. Used only with `--executor js-agent`
 executor-default-timeout-secs = 3000
 # The most bytes of a failed job's standard error the frontend writes to its log, at WARN: the end of the stream. 0 writes none. The whole output (up to 8 KiB with standard output) goes with the result either way. Used only with `--executor js-agent`
 executor-failed-stderr-log-bytes = 512
@@ -125,8 +125,8 @@ executor-mac-os-version = 26
 # executor-mac-task-bundle = "NAME@sha256:HEX"
 # The tier store's put directory on the Macs, if it is not `--task-out-root`: a Mac job mounts its put directory under it (its action tree comes from tierstore's mount provider). Used only with `--executor-mac-task-bundle`, refused without it
 # executor-mac-task-out-root = "PATH"
-# The longest action timeout the executor runs, in seconds; an action that asks for more is refused. Used only with `--executor js-agent`
-executor-max-run-secs = 3000
+# The largest time limit of a run, in seconds: the longest timeout an action may name (an action that asks for more is refused), the most an action that names none is given from its class's history, and what it is given while its class has no successful run. Unset, the default: the longest the keys of a put directory allow, 14400 less `--task-url-slack-secs` and `--executor-run-margin-secs` (13500 with their defaults). Used only with `--executor js-agent`
+# executor-max-run-secs = "SECONDS"
 # Removed with the executor's presigned path. Any value is refused at start
 # (not in --help)
 # executor-network = "VALUE"
@@ -142,7 +142,7 @@ executor-poll-ms = 250
 # executor-prepare-concurrency = "COUNT"
 # How long the inputs of one run (its action, its input tree published into the store, its keys) may take to prepare, in seconds; a run whose preparation takes longer ends as an infrastructure failure. Used only with `--executor js-agent`
 executor-prepare-limit-secs = 300
-# What a job's wall limit adds to the action's timeout, in seconds: the fetch of the inputs and the upload of the pack. An action that fetches or uploads for longer than this ends at the wall limit and is answered to the caller as a timeout. Used only with `--executor js-agent`
+# What a job's wall limit adds to the run's time limit, in seconds: the fetch of the inputs and the upload of the pack. An action that fetches or uploads for longer than this ends at the wall limit and is answered to the caller as a timeout. Used only with `--executor js-agent`
 executor-run-margin-secs = 300
 # Removed with the executor's presigned path. Any value is refused at start
 # (not in --help)

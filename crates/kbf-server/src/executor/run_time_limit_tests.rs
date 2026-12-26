@@ -8,34 +8,14 @@ use std::time::Duration;
 use js_proto::v1::JobSpec;
 use kbf_front::Finished;
 use kbf_proto::google::rpc;
-use kbf_proto::reapi::{self, ActionResult, ExecutedActionMetadata};
-use prost_types::Timestamp;
+use kbf_proto::reapi::ActionResult;
 use tonic::Code;
 
-use crate::executor::Ingested;
-use crate::executor::tests::{Rig, error_info, locked};
+use crate::executor::tests::{FakeIngest, Rig, error_info, locked};
 
-/// A result of `exit_code` whose command ran `ran_secs`, as the frontend rebuilds it from a
-/// task's manifest: the execution's start and end a whole number of seconds apart, and the
-/// standard error the action wrote.
-fn ran_for(exit_code: i32, ran_secs: i64) -> Ingested {
-    let at = |seconds: i64| Some(Timestamp { seconds, nanos: 0 });
-    Ingested::Ran {
-        result: Box::new(ActionResult {
-            exit_code,
-            stderr_digest: Some(reapi::Digest {
-                hash: "ab".repeat(32),
-                size_bytes: 3,
-            }),
-            execution_metadata: Some(ExecutedActionMetadata {
-                execution_start_timestamp: at(1_000_000),
-                execution_completed_timestamp: at(1_000_000 + ran_secs),
-                ..ExecutedActionMetadata::default()
-            }),
-            ..ActionResult::default()
-        }),
-        cached: exit_code == 0,
-    }
+/// A result of `exit_code` whose command ran `ran_secs` ([`FakeIngest::ran_for`]).
+fn ran_for(exit_code: i32, ran_secs: i64) -> crate::executor::Ingested {
+    FakeIngest::ran_for(exit_code, ran_secs)
 }
 
 /// The rig's actions name no timeout from now on.

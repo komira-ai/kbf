@@ -82,8 +82,10 @@ fails the run and keeps what was there. A command that failed brings nothing bac
 ## Time limit
 
 The action's timeout is `--timeout-secs` (default 2400 s), which the frontend holds under its
-`--executor-max-run-secs` (default 3000 s) and refuses above it. At the deadline the command's
-process group is killed and the result says exit 137. The client has a connect timeout and no
+`--executor-max-run-secs` (by default the longest a put directory's keys allow, 13500 s with the
+default slack and margin) and refuses above it. At the deadline the command's process group is
+killed, and the frontend answers `DEADLINE_EXCEEDED` with reason `ACTION_TIME_LIMIT`, naming the
+limit, with the partial result (exit 137). The client has a connect timeout and no
 other deadline of its own: a step's `timeout-minutes` bounds a run that waits in the queue, or a
 connection that hangs.
 

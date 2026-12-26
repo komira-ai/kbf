@@ -9,15 +9,20 @@ fn base() -> Config {
     Config::new("front-1")
 }
 
-/// Catches a default set that the executor itself refuses (a start that fails at once), and a
-/// default that gives runs somewhere to commit that nobody named: a config built from the
-/// defaults is valid, has no put-directory roots, and has the longest key ceiling.
+/// Catches a default set that the executor itself refuses (a start that fails at once), a
+/// default that gives runs somewhere to commit that nobody named, and a longest run shorter than
+/// the keys allow: a config built from the defaults is valid, has no put-directory roots, has the
+/// longest key ceiling, and its longest run is that ceiling less the run margin, the least time
+/// limit from history staying 3000 s.
 #[test]
 fn the_defaults_are_valid_and_name_no_put_directory_roots() {
     let defaults = base();
     assert_eq!(defaults.validate(), Ok(()));
     assert_eq!(defaults.task_out, None);
     assert_eq!(defaults.key_ceiling, KEY_LIMIT);
+    assert_eq!(defaults.run_margin, Duration::from_secs(300));
+    assert_eq!(defaults.max_run, Duration::from_secs(14_100));
+    assert_eq!(defaults.default_timeout, Duration::from_secs(3000));
 }
 
 /// Catches each setting the executor's safety or the job service rejects being accepted:
@@ -55,14 +60,14 @@ fn each_unsafe_setting_is_refused_by_name() {
         ),
         (
             Config {
-                default_timeout: Duration::from_secs(3001),
+                default_timeout: base().max_run + Duration::from_secs(1),
                 ..base()
             },
             ConfigError::Timeout,
         ),
         (
             Config {
-                key_ceiling: Duration::from_secs(3299),
+                key_ceiling: base().max_run + base().run_margin - Duration::from_secs(1),
                 ..base()
             },
             ConfigError::KeyCeiling,
