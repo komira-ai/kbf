@@ -76,8 +76,9 @@ connections the server reserves for other roles (`superuser_reserved_connections
 `reserved_connections` on a server that has it), divided evenly among the frontends of
 `--state-store-frontends` (default 1; the `state-store-frontends` key of `[scheduler]`), less
 the state store's 8. Set `--state-store-frontends` on every frontend to the number of frontends
-that share the database, so that together they stay within the server's limit; other clients of
-the database (the installer, `kbf` tools) are not counted. A part that leaves the index no
+that share the database, so that together they stay within the server's limit. Other clients of
+the server (the installer, `kbf` tools, other databases on it) are not counted: when they need
+connections at the same time, give a larger count, which leaves the rest of the server to them. A part that leaves the index no
 connection is refused at start (exit 2), with the numbers it was worked out from. The index's
 calls take turns at its connections in the order they come: in a burst, a call that finds every
 connection in use waits for one and does not fail; a read of a blob fails only at its caller's

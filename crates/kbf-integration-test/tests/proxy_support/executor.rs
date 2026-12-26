@@ -133,6 +133,11 @@ impl Executor {
         let task_secret = secret(&dir.join("task-secret"), &"s".repeat(40));
         vec![
             "--pack-index".to_owned(),
+            // The test server is shared by the frontends of every test that runs at once, not by
+            // this test's alone: each frontend takes the part of one of eight, which leaves its
+            // pack index four connections on a server of the default 100, instead of the whole
+            // server for each.
+            "--state-store-frontends=8".to_owned(),
             format!("--pack-store-endpoint={}", self.packs.endpoint()),
             "--pack-store-bucket=kbf-fake".to_owned(),
             format!("--pack-store-credentials-file={}", keys.display()),

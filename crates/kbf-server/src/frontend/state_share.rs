@@ -17,7 +17,8 @@ pub(super) fn args() -> [Arg; 1] {
         .default_value("1")
         .help(
             "How many frontends share the server of a Postgres `--state-store`: set it to the \
-             number of frontends on the database. Each frontend takes an equal part of the \
+             number of frontends on the database, or more to leave connections for the \
+             server's other clients. Each frontend takes an equal part of the \
              connections the server allows (its max_connections less the connections it \
              reserves, read at start), its state store's own pool takes 8 of them, and the pack \
              index of `--pack-index` the rest: the index's calls take turns at those \
