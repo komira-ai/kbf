@@ -1,5 +1,5 @@
 //! Two frontends' pack indexes on one Postgres server that has no connection left for them, each
-//! opened as a frontend opens it with the default `--state-store-frontends` (one frontend): a
+//! opened as a frontend opens it, with a pool of 32, more than the server lets them have: a
 //! burst of reads on both is served, and no read fails because the server refused it a
 //! connection: each index met the refusal, and its reads waited for its own connection.
 //!
@@ -24,7 +24,7 @@ use kbf_server::state_store::Indexes;
 use kbf_testkit::database::{ddl, server_url};
 use postgres::{Client, NoTls};
 
-use super::{Database, NonZeroU32, flags, pack, test_database};
+use super::{Database, flags, pack, test_database};
 
 /// The reads of the burst on each index, beside the read that holds its connection.
 const BURST: usize = 8;
@@ -110,7 +110,7 @@ fn ended(reads: &[Read]) -> usize {
     reads.iter().filter(|read| read.is_finished()).count()
 }
 
-/// Asserts that two frontends' pack indexes, opened with the default share of one frontend on a
+/// Asserts that two frontends' pack indexes, opened with their pool of 32 on a
 /// server that has no connection left for them, serve a burst of reads on both while each
 /// index's one connection is busy: every read is answered, none fails with the server's refusal
 /// of a connection, and the first read on each finds the pack recorded.
@@ -137,8 +137,8 @@ fn two_frontends_on_a_full_server_serve_a_burst_of_reads_without_a_refusal() {
     let open = || {
         flags(&url, true)
             .server
-            .open_indexes(NonZeroU32::MIN)
-            .expect("opens with the default share")
+            .open_indexes()
+            .expect("opens")
             .expect("the indexes are open")
     };
     let first = open();

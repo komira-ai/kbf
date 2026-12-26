@@ -14,8 +14,8 @@
 //! It keeps the cell digests of objects and the trees whose L2 sidecar is not written yet, which
 //! the L2 sidecar of a tree list is made from: see [`cells`].
 //!
-//! A frontend's index has its part of the state store server's connections ([`share`]), and its
-//! calls take turns at them in the order they came ([`queue::Queued`]): a call that finds every
+//! A frontend's index has a pool of connections of its own to the state store, and its calls
+//! take turns at them in the order they came ([`queue::Queued`]): a call that finds every
 //! connection in use waits for one and does not fail, a call the server refuses a connection for
 //! having too many waits for one the index holds and does not fail either, and a lookup asking
 //! what a waiting lookup asks takes that lookup's answer.
@@ -98,7 +98,6 @@ pub mod postgres;
 pub mod queue;
 #[cfg(feature = "postgres")]
 pub mod schema;
-pub mod share;
 
 /// The most digests (or keys) one call of the index takes.
 pub const MAX_BATCH: usize = 1000;

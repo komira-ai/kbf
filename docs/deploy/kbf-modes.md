@@ -70,40 +70,32 @@ touched. The tables are an additive schema step: a kbf of the previous release k
 on the migrated schema.
 
 **The pack index's connections.** A frontend's pack index has a pool of connections to the
-state store of its own, beside the state store's pool of 8. Its most is the frontend's part of
-what the Postgres server allows, read from the server at start: `max_connections` less the
-connections the server reserves for other roles (`superuser_reserved_connections`, and
-`reserved_connections` on a server that has it), divided evenly among the frontends of
-`--state-store-frontends` (default 1; the `state-store-frontends` key of `[scheduler]`), less
-the state store's 8. A part that leaves the index no connection is refused at start (exit 2),
-with the numbers it was worked out from. The index's calls take turns at its connections in the
-order they come: in a burst, a call that finds every connection in use waits for one and does
-not fail; a read of a blob fails only at its caller's own deadline. A lookup that asks exactly
-what a lookup still waiting in line asks takes that lookup's answer.
+state store of its own, beside the state store's pool of 8: at most 32, whatever the server
+allows. The pool opens a connection only when a call needs one and none is free. The number fits
+the farm's Postgres server, which takes 200 connections and keeps 3 for superusers: up to four
+frontends run at once (two replicas, and a start-first update runs each new one beside the old
+one it replaces while that one drains), and four pools of 32 with four state store pools of 8 are
+160 of the 197, which leaves 37 for the server's other clients (the job service and the host
+updater's coordinator use the same server). `--state-store-frontends`, which divided the server
+among the frontends, is retired: accepted with any value and ignored for one release, with a
+warning at start.
 
-The pool opens a connection only when a call needs one and none is free, so the part is a most,
-not what the frontend takes. When the server has no connection left (more frontends share it
-than `--state-store-frontends` counts, which is the default's case with two frontends and every
-start-first roll's while it lasts, or other clients hold connections), it refuses the connection
-(SQLSTATE 53300, `sorry, too many clients already`), and the call does not fail: it waits for
-one of the connections the index already holds, and from then on the index lets only as many
-calls past at once as it holds connections. It tries one more each second while calls wait,
-up to its part, and comes back down at the next refusal. So whatever `--state-store-frontends`
-says, a frontend's pack index never holds more connections than the server gives it, and a
-read never fails because the server is full: it waits, as in a burst. Each refusal is a line in
-the server's log (one a second at most per frontend while the server stays full).
-
-The count still decides how the server's connections are shared out under load. Frontends that
-count too few each take what the server gives them, first come first served, until it is full;
-the pack index then waits, but the server's other clients do not: a state store call that needs
-a connection its pool has not opened yet (a frontend just started, in a start-first roll), the
-installer, `kbf` tools and other databases on the server get the refusal. Set
-`--state-store-frontends` on every frontend to the most frontends that share the database at
-once (a start-first roll's included), and larger when other clients need connections at the
-same time, so that together the frontends leave the server room. The numbers, the waits and the
-refusals are in the `kbf_pack_index_*` metrics ([api.md](../api.md)): `kbf_pack_index_open`
-below `kbf_pack_index_connections` and a rising `kbf_pack_index_refused_total` say the server
-has fewer connections for this frontend than its part. The start logs the part taken.
+The index's calls take turns at its connections in the order they come: in a burst, a call that
+finds every connection in use waits for one and does not fail; a read of a blob fails only at its
+caller's own deadline. A lookup that asks exactly what a lookup still waiting in line asks takes
+that lookup's answer. When the server has no connection left (a server that takes fewer than the
+frontends' pools add up to, or other clients holding them), it refuses the connection (SQLSTATE
+53300, `sorry, too many clients already`), and the call does not fail either: it waits for one of
+the connections the index already holds, and from then on the index lets only as many calls past
+at once as it holds connections. It tries one more each second while calls wait, up to 32, and
+comes back down at the next refusal. Each refusal is a line in the server's log (one a second at
+most per frontend while the server stays full). The server's other clients do not wait: on a
+server too small for the frontends' pools, a state store call that needs a connection its pool has
+not opened yet, the installer and `kbf` tools can get the refusal, so give the server room for
+four frontends' 40 connections and its other clients. The numbers, the waits and the refusals are
+in the `kbf_pack_index_*` metrics ([api.md](../api.md)): `kbf_pack_index_open` below
+`kbf_pack_index_connections` and a rising `kbf_pack_index_refused_total` say the server has fewer
+connections for this frontend than its pool.
 
 **Packs** (off by default; the `[packs]` table of `kbf.toml`). With
 `--pack-store-endpoint` (an `http://host:port` S3-compatible object store; given more than once,

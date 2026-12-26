@@ -493,39 +493,12 @@ pub(super) fn render_queue(stats: Option<QueueStats>, out: &mut String) {
         return;
     };
     let mut families = Families(std::mem::take(out));
-    let share = stats.share;
     let gauges = [
         (
             "kbf_pack_index_connections",
-            "Connections to the state store that the pack index's calls take turns at: \
-             kbf_pack_index_server_max_connections less \
-             kbf_pack_index_server_reserved_connections, divided among \
-             kbf_pack_index_frontends, less kbf_pack_index_store_connections",
-            count(share.connections.get()),
-        ),
-        (
-            "kbf_pack_index_server_max_connections",
-            "The state store server's max_connections, read when the index was opened",
-            u64::from(share.server.max_connections),
-        ),
-        (
-            "kbf_pack_index_server_reserved_connections",
-            "The connections the state store server reserves for other roles \
-             (superuser_reserved_connections and reserved_connections), read when the index \
-             was opened",
-            u64::from(share.server.reserved),
-        ),
-        (
-            "kbf_pack_index_frontends",
-            "The frontends that share the state store server's connections \
-             (--state-store-frontends)",
-            u64::from(share.frontends.get()),
-        ),
-        (
-            "kbf_pack_index_store_connections",
-            "The connections of a frontend's part that its state store keeps in a pool of its \
-             own",
-            u64::from(share.store),
+            "Connections to the state store that the pack index's calls take turns at: the \
+             index's pool, a fixed size",
+            count(stats.connections),
         ),
         (
             "kbf_pack_index_open",

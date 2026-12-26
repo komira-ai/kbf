@@ -132,7 +132,6 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -304,9 +303,8 @@ pub struct FrontendFlags {
     /// `--state-store-wait-secs`: how long the start waits for a state store that is not up
     /// yet before it gives up and exits 1. Zero does not wait.
     pub state_store_wait: Duration,
-    /// `--state-store-frontends`: how many frontends share the state store's server, whose
-    /// connections each frontend's pack index takes its part of.
-    pub state_store_frontends: NonZeroU32,
+    /// `--state-store-frontends`, retired: the value it was given, if it was; nothing reads it.
+    pub state_store_frontends: Option<String>,
     /// `--pack-store-start-wait-secs`: how long each call of the start to the pack store is made
     /// again while the store answers that it is busy or restarting. Zero retries nothing.
     pub pack_store_start_wait: Duration,
@@ -797,7 +795,7 @@ fn bind_frontend(
         .as_ref()
         .map(|uri| state_schema::open_migrated(uri, flags.state_store_wait))
         .transpose()?;
-    let indexes = server.open_indexes(flags.state_store_frontends)?;
+    let indexes = server.open_indexes()?;
     let (pack_index, actions) = match indexes {
         Some(Indexes { packs, actions }) => (Some(packs), Some(actions)),
         None => (None, None),
@@ -858,6 +856,7 @@ impl<'a> Prepared<'a> {
         args.retired_worker.warn();
         args.retired_scheduler.warn();
         flags.retired.warn();
+        state_share::warn(flags.state_store_frontends.as_deref());
         flags.executor.warn_retired();
         let listeners = args.listeners()?;
         let proxy = args.proxy()?;

@@ -52,7 +52,6 @@ mod backend;
 mod cells;
 mod directory;
 mod evict;
-mod limits;
 #[cfg(any(test, feature = "test-support"))]
 pub use backend::PostgresPackBackend;
 

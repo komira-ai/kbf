@@ -7,30 +7,24 @@
 //! again, which is real time: that test waits it at least once, and asserts only what the calls
 //! answer.
 
-use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use kbf_pack_index::crowded::{Crowded, Ticks};
 use kbf_pack_index::queue::{Queued, REGROW};
-use kbf_pack_index::share::{ServerLimits, Share};
 use kbf_pack_index::{BlobDigest, Location, NewPack, PackBlob, PackIndex, PackIndexError};
 
-/// The connections of the index's share, and of the stand-in pool.
+/// The connections of the index's pool, and of the stand-in pool.
 const PLACES: usize = 3;
 
 /// The key of the one pack the index holds.
 const KEY: &str = "cas/f/fe1/1/1";
 
-/// The share of a server that leaves the index [`PLACES`] connections: 14 less 3 reserved, one
-/// frontend, and the state store's own pool of 8.
-fn share() -> Share {
-    let server = ServerLimits {
-        max_connections: 14,
-        reserved: 3,
-    };
-    Share::of(server, NonZeroU32::MIN, 8).expect("room for the index")
+/// The pool's connections: [`PLACES`].
+fn connections() -> NonZeroUsize {
+    NonZeroUsize::new(PLACES).expect("a few")
 }
 
 fn digest(n: u8) -> BlobDigest {
@@ -75,7 +69,7 @@ struct Rig {
 fn rig(room: usize) -> Rig {
     let ticks = Arc::new(Ticks::default());
     let crowded = Crowded::new(PLACES, Arc::clone(&ticks));
-    let queued = Arc::new(Queued::new(crowded, share(), ticks.clone()));
+    let queued = Arc::new(Queued::new(crowded, connections(), ticks.clone()));
     if room > 0 {
         queued.record_pack(&pack()).expect("recorded");
     }
@@ -206,10 +200,10 @@ fn a_line_a_refusal_brought_down_lets_past_only_what_the_pool_holds() {
 /// Asserts that a line a refusal brought down lets one more call past once [`REGROW`] has passed
 /// by its clock, and not before: a call that finds the one in use a millisecond short waits; at
 /// [`REGROW`] the line lets one more past, which goes to the first call waiting and takes a
-/// connection the server has room for again. The line grows so back to the whole share, the
+/// connection the server has room for again. The line grows so back to the whole pool, the
 /// next call let past at once by the growth, and then stays there.
 #[test]
-fn the_line_lets_one_more_call_past_each_regrow_up_to_the_share() {
+fn the_line_lets_one_more_call_past_each_regrow_up_to_the_connections() {
     let rig = rig(1);
     let holder = rig.hold_one();
     let refused = rig.start_refused(|queued| queued.touch(&[digest(1)]));
@@ -259,7 +253,7 @@ fn the_line_lets_one_more_call_past_each_regrow_up_to_the_share() {
     assert_eq!(
         (stats.open, stats.refused),
         (PLACES, 1),
-        "never past the share"
+        "never past the pool"
     );
     assert_eq!(rig.crowd().opened(), PLACES);
 }
@@ -352,18 +346,13 @@ fn a_connection_given_back_lets_the_line_grow_with_no_call_coming() {
     assert_eq!(rig.crowd().opened(), 2);
 }
 
-/// Asserts that a share of one connection is never passed: a call refused alone in an index of
+/// Asserts that a pool of one connection is never passed: a call refused alone in an index of
 /// one connection leaves the line at one, a call that comes after [`REGROW`] waits behind it
 /// instead of being let past, and both are answered once the server has room.
 #[test]
-fn a_share_of_one_connection_stays_one_after_a_refusal() {
+fn a_pool_of_one_connection_stays_one_after_a_refusal() {
     let ticks = Arc::new(Ticks::default());
-    let server = ServerLimits {
-        max_connections: 12,
-        reserved: 3,
-    };
-    let one = Share::of(server, NonZeroU32::MIN, 8).expect("room for the index");
-    assert_eq!(one.connections.get(), 1);
+    let one = NonZeroUsize::MIN;
     let crowded = Crowded::new(1, Arc::clone(&ticks));
     crowded.room(0);
     let rig = Rig {

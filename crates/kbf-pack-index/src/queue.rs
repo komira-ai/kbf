@@ -1,31 +1,29 @@
 //! The pack index's calls taking turns at its connections ([`Queued`]).
 //!
-//! The index has a pool of connections to the state store ([`Share::connections`] of them at
-//! most), and a call holds one for as long as it runs. A burst of reads brings more calls at once
-//! than there are connections. [`Queued`] puts each call in a line before it reaches the pool: a
-//! call that finds every connection taken waits, in the order the calls came, until one is given
+//! The index has a pool of connections to the state store, of the line's connections at most,
+//! and a call holds one for as long as it runs. A burst of reads brings more calls at once than
+//! there are connections. [`Queued`] puts each call in a line before it reaches the pool: a call
+//! that finds every connection taken waits, in the order the calls came, until one is given
 //! back, and the connection goes to the first call waiting, never to one that came later. A
 //! call does not fail for want of a connection, however long it waits: the only bound on its
 //! wait is its caller's, who may stop waiting for the answer (a client's deadline). At most as
-//! many calls as the line lets past are past it at once, so the pool behind it, of
-//! [`Share::connections`], has one for every call that reaches it and never makes a call wait
-//! itself.
+//! many calls as the line lets past are past it at once, so the pool behind it, of as many
+//! connections, has one for every call that reaches it and never makes a call wait itself.
 //!
-//! **A server with no connection left.** The share is worked out from the server's settings and
-//! the frontends the operator counted; the server may still have no connection left when the
-//! pool opens one: more frontends share it than were counted (a start-first roll runs two of
-//! each while it lasts), or other clients hold connections. The server then refuses the
-//! connection (SQLSTATE 53300, `too_many_connections`), and the call that met the refusal does
-//! not fail: it goes back to the head of the line, and the line lets past from then on only as
+//! **A server with no connection left.** The pool's size is fixed, not read from the server, so
+//! the server may have no connection left when the pool opens one: a server that takes fewer
+//! connections than its frontends' pools add up to, or other clients holding connections. The
+//! server then refuses the connection (SQLSTATE 53300, `too_many_connections`), and the call
+//! that met the refusal does not fail: it goes back to the head of the line, and the line lets past from then on only as
 //! many calls as the index's other calls running then, which hold the connections the pool has
 //! (it opens one only when none is free). The call runs when the next of them is given back.
 //! When the index holds no other connection, the call keeps its turn and asks again after
 //! [`ALONE_RETRY`]. The line lets one more call past again each [`REGROW`] by its clock, while
-//! calls wait for one (when a call comes, or a connection is given back), up to
-//! [`Share::connections`]: a connection the server has room for again is taken, and one it
-//! refuses brings the line back down. A frontend so never holds more of the server's
-//! connections than the server gives it, and a read never fails because the server is full: it
-//! waits, as for a busy pool.
+//! calls wait for one (when a call comes, or a connection is given back), up to the line's
+//! connections: a connection the server has room for again is taken, and one it refuses brings
+//! the line back down. A frontend so never holds more of the server's connections than the
+//! server gives it, and a read never fails because the server is full: it waits, as for a busy
+//! pool.
 //!
 //! A [`PackIndex::locate`], [`PackIndex::find_missing`] or [`ActionStore::get_action`] that asks
 //! exactly what another call of the same kind asks, while that call still waits in the line,
@@ -45,6 +43,7 @@
 //! [`ActionStore::get_action`]: crate::action::ActionStore::get_action
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -52,7 +51,6 @@ use std::time::Duration;
 use kbf_state::{Clock, StoreError, StoreTime};
 
 use crate::action::ActionEntry;
-use crate::share::Share;
 use crate::{BlobDigest, Location, PackIndexError};
 
 mod forward;
@@ -73,7 +71,7 @@ const TOO_MANY: &str = "(SQLSTATE 53300)";
 /// The calls of the index `inner`, taking turns at its connections in the order they came.
 pub struct Queued<I> {
     inner: I,
-    share: Share,
+    connections: NonZeroUsize,
     clock: Arc<dyn Clock>,
     line: Line,
     locates: Pending<Vec<BlobDigest>, Vec<Option<Location>>>,
@@ -85,10 +83,10 @@ pub struct Queued<I> {
 /// How the calls of a [`Queued`] index take turns at its connections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueStats {
-    /// The connections the calls take turns at, and where the number came from.
-    pub share: Share,
-    /// The calls the line lets past at once now: [`Share::connections`], or fewer since the
-    /// server refused a connection.
+    /// The connections the calls take turns at: the pool's size.
+    pub connections: usize,
+    /// The calls the line lets past at once now: [`QueueStats::connections`], or fewer since
+    /// the server refused a connection.
     pub open: usize,
     /// The calls that have a connection now.
     pub in_use: usize,
@@ -115,14 +113,14 @@ fn refused(err: &PackIndexError) -> bool {
 }
 
 impl<I> Queued<I> {
-    /// The calls of `inner`, which has `share`'s connections, taking turns at them; waits are
+    /// The calls of `inner`, whose pool has `connections`, taking turns at them; waits are
     /// timed by `clock`.
     #[must_use]
-    pub fn new(inner: I, share: Share, clock: Arc<dyn Clock>) -> Queued<I> {
+    pub fn new(inner: I, connections: NonZeroUsize, clock: Arc<dyn Clock>) -> Queued<I> {
         Queued {
             inner,
-            line: Line::new(share.connections.get(), Arc::clone(&clock)),
-            share,
+            line: Line::new(connections.get(), Arc::clone(&clock)),
+            connections,
             clock,
             locates: Pending::new(),
             missing: Pending::new(),
@@ -142,7 +140,7 @@ impl<I> Queued<I> {
     pub fn stats(&self) -> QueueStats {
         let line = lock(&self.line.state);
         QueueStats {
-            share: self.share,
+            connections: self.connections.get(),
             open: line.open,
             in_use: line.in_use,
             waiting: line.waiting.len(),
@@ -168,9 +166,9 @@ impl<I> Queued<I> {
     /// connection before its first statement, so a refused call has written nothing; the one
     /// call that takes a second connection, the record of a pack recorded before, takes it for
     /// the pack's use, which asking again writes again, as it would have.
-    fn run<T>(
-        &self,
-        mut turn: Turn<'_>,
+    fn run<'l, T>(
+        &'l self,
+        mut turn: Turn<'l>,
         call: impl Fn() -> Result<T, PackIndexError>,
     ) -> Result<T, PackIndexError> {
         loop {
@@ -226,7 +224,7 @@ impl<I> Queued<I> {
 
 /// The connections, and the calls in line for them.
 struct Line {
-    /// The most calls let past at once: [`Share::connections`].
+    /// The most calls let past at once: the pool's connections.
     places: usize,
     /// The clock that times the waits and the line's growth.
     clock: Arc<dyn Clock>,
