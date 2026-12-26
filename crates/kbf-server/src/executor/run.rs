@@ -952,6 +952,9 @@ mod store_tests;
 #[path = "run_tests.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "run_time_limit_tests.rs"]
+mod time_limit_tests;
+#[cfg(test)]
 #[path = "run_tree_tests.rs"]
 mod tree_tests;
 #[cfg(test)]
