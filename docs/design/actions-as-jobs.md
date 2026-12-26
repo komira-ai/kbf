@@ -275,7 +275,7 @@ init-script helpers, the libraries only those use, and util-linux's `su`, so the
 | host ports passed through | one: the node's tierstore loopback port, at the same port on the job's loopback (5.2) | none |
 | `files` | the output write grant (5.2; no read grant: nothing is read over the network) | the read grant and the PUT URLs |
 | `history_key` | `<target> <action kind> <output path>` as they are, less a Rust unit's cargo unit hash (3.5) | the same |
-| `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5) | the same |
+| `labels` | `kbf-frontend`, `kbf-instance`, `size-class` (3.5), and `kbf-time-limit`, the run's time limit and where it came from: `action-<ms>` (the action's own timeout), `history-<ms>-<slowest ms>` (from its class's slowest successful run) or `max-run-<ms>` (`--executor-max-run-secs`), which a frontend taking the job up reads to name a kill at the limit (`docs/deploy/kbf-modes.md`, *What bounds an action's run time*) | the same |
 
 **The tree is fixed in the prepared spec.** It is built once, in the executor's `prepare`, from the base tree of the
 running release, and kept in the lease's `Prepared` spec. A submit sent again after a lost answer sends that spec
@@ -419,7 +419,10 @@ With `--tree`, `kbf-task`:
    job never runs another action's tree), and decodes both; there is no read grant and no fetch;
 2. before the Command starts, makes the parent directory of every output path and the working directory under `/kbf-work`
    (in the upper layer), as REAPI asks of the worker;
-3. runs the Command directly in the job (4.4: the job is the sandbox), under the action's timeout;
+3. runs the Command directly in the job (4.4: the job is the sandbox), under the run's time limit, its `--deadline-ms`: the
+   action's own timeout when it names one, else 4 times its class's slowest successful run (held to
+   `--executor-default-timeout-secs` and `--executor-max-run-secs`), else, while its class has no successful run,
+   `--executor-max-run-secs` (`docs/deploy/kbf-modes.md`, *What bounds an action's run time*);
 4. collects the outputs from `/kbf-work` and hands them to the node's tierstore (5.2), and records `"from": "tree"` in the manifest's
    advisory `inputs` statistics (`kbf-task-pack` `InputStats`; the reader that knows `from` ships one release before the
    writer, because `InputStats` refused an unknown member before item 8, D13).
@@ -438,8 +441,10 @@ such file or directory`, from the relay, the init re-exec or the covers of the p
 What `kbf-task` keeps is the guarantee `kbf-outputs` needs, that nothing the Command started is running while its
 outputs are read:
 
-- the Command leads its own process group; when it exits, or when the action's timeout passes (the group is killed
-  with SIGKILL and the run reports exit code 137, as before), the group is killed with SIGKILL and reaped;
+- the Command leads its own process group; when it exits, or when the run's time limit passes (the deadline of item 3
+  of 4.3: the action's own timeout only when it names one; the group is killed with SIGKILL, the manifest says exit
+  code 137, and the frontend answers `DEADLINE_EXCEEDED` naming the limit), the group is killed with SIGKILL and
+  reaped;
 - `kbf-task` is also the subreaper of its descendants (`PR_SET_CHILD_SUBREAPER`; no privilege or capability is
   needed): while the Command runs, every child that is not the Command is reaped as it ends (as an init would, so a
   killed orphan is not left a zombie in its group); once the Command has ended, every child it holds, a process that
