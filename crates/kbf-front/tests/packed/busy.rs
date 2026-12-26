@@ -92,13 +92,15 @@ async fn a_read_past_every_connection_waits_its_turn_and_is_served() {
     ticks.advance(CHECKOUT_WAIT + std::time::Duration::from_secs(1));
     queued.inner().tick();
     queued.inner().let_go(1);
+    // The rest are let go before anything is asserted, so that a failed assertion leaves no
+    // read blocked in the stand-in (the runtime waits for its blocking threads as it ends).
+    queued.inner().let_go(PLACES - 1);
 
     let read = read.await.expect("the read ends");
     assert_eq!(
         read.map_err(|status| status.message().to_owned()),
         Ok(Some(late.1.clone()))
     );
-    queued.inner().let_go(PLACES - 1);
     for (holder, (_, bytes)) in holders.into_iter().zip(holding) {
         let served = holder.await.expect("the holder ends").expect("served");
         assert_eq!(served, Some(bytes.clone()));
