@@ -256,7 +256,8 @@ books it what the past runs of its class used; for a class with too few runs, wh
 kind used, which every target of the kind teaches; and for a kind with too few runs as well, its
 cold size (jobscheduler's `docs/design/sizing.md`, sections 7.7 and 7.8). A Mac job names no
 cores or memory either, with the same labels. A job needs a host of `os=linux` and
-`--executor-arch` (default `x86_64`) that runs containers, and a wall limit of the run's time
+`--executor-arch` (default `x86_64`) that runs containers, or of `arm64` for an arm64 action of a
+frontend given `--executor-arm64-base-image` (below), and a wall limit of the run's time
 limit plus the run margin (*What bounds an action's run time*, below). The Macs of the job service are used when `--executor-mac-task-bundle` is given (the release's `kbf-task`
 bundle by its manifest digest, the image of a Mac job; without it no macOS action is run),
 `--executor-mac-os-version` (the least macOS the Macs run, 26 by default; an
@@ -564,6 +565,25 @@ listed bytes, of another commit or platform, an object of another length at its 
 that fails, or a build that does not know its commit, fails the start with a line that begins
 `--executor-base-tree:` and names the file or the key. Nothing is read or written under
 a frontend with no `--executor`, whatever the flag says. See [job-service-cutover.md](job-service-cutover.md), "The kbf base tree".
+A frontend given `--executor-arm64-base-image` (below) takes the release's `linux-arm64` bundle
+from a cache of its own, `<DIR>/arm64/` (kept, fetched and pruned as `<DIR>` is: `<DIR>/arm64/<commit>/`,
+or the files loose in `<DIR>/arm64/` for a host with no route out), and publishes and records it the
+same way after the bundle of `--executor-arch`; either failing fails the start.
+
+**arm64 Linux actions: `--executor-arm64-base-image <IMAGE>`.** Optional, and only with
+`--executor-arch x86_64` (refused at start beside `arm64`): the base environment of arm64 Linux
+actions, pinned by digest as `--executor-base-image` is (a tag is refused). Given, one frontend
+serves the x86_64 and the arm64 Linux actions of a build: a Linux action whose `ISA`, `Arch` or
+`arch` names arm64 becomes a job that asks for `os=linux`, `arch=arm64` and containers, its tree
+written over the release's `linux-arm64` base tree, which the start publishes beside the bundle
+of `--executor-arch` (above); its `container-image` may name this image or none, and any other is
+refused as invalid, naming the flag. An action that names x86_64 or no architecture is the same
+job as without the flag, held to `--executor-base-image`. The arm64 hosts are the job service's
+own pool of `arch=arm64` hosts: a farm with none refuses an arm64 job at its submit
+(`no-capable-host`), so the action fails at once with `INVALID_ARGUMENT` and never waits. Left out,
+an arm64 Linux action is refused as before (no capable worker, `--executor-arch`). Before a
+frontend serves arm64 actions from an action cache that a release before v0.0.184 wrote, drop the
+rows below (*Results of another architecture from before the refusal*).
 
 **The fetch of the bundle: `--executor-base-tree-url`, `--executor-base-tree-keep`,
 `--executor-base-tree-timeout-secs`.** `--executor-base-tree-url` is a list of releases in the
@@ -995,7 +1015,8 @@ so no new row holds such a result. A frontend of an earlier release ran the acti
 had and wrote the result under the action's key. Such a row is still served: a lookup answers from
 the row, before an executor sees the action, and does not compare architectures. Drop these rows
 before a build that names another architecture (`ISA=arm-a64`, say) uses the frontend's action
-cache, and before an executor of another `--executor-arch` shares it.
+cache, before an executor of another `--executor-arch` shares it, and before a frontend given
+`--executor-arm64-base-image` serves it.
 
 A row does not say which architecture its action asked for or which host ran it, and
 `kbf cluster purge-host` finds only jobs the job service still keeps (seven days by default). What

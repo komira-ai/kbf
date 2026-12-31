@@ -73,9 +73,9 @@ use kbf_oidc::{HttpsKeys, KeySource, Roots, RunVerifier};
 use kbf_types::ImageRef;
 
 use crate::executor::{
-    Config, DEFAULT_MAC_OS_VERSION, Deps, Executor, Front, FrontParts, GITHUB_ISSUER, InputTree,
-    JobClients, MacPool, Metrics, PutDirParts, PutDirRoots, RUN_AUDIENCE, Republish, RunClass,
-    RunSource,
+    Arm64Base, Config, DEFAULT_MAC_OS_VERSION, Deps, Executor, Front, FrontParts, GITHUB_ISSUER,
+    InputTree, JobClients, MacPool, Metrics, PutDirParts, PutDirRoots, RUN_AUDIENCE, Republish,
+    RunClass, RunSource,
 };
 
 const KIND: &str = "executor";
@@ -111,6 +111,7 @@ const KEY_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// The least time between two fetches of GitHub's keys.
 const KEY_REFETCH: Duration = Duration::from_secs(30);
 const ARCH: &str = "executor_arch";
+const ARM64_BASE_IMAGE: &str = "executor_arm64_base_image";
 const BASE_IMAGE: &str = "executor_base_image";
 const KBF_IMAGE: &str = "executor_kbf_image";
 const BASE_TREE: &str = "executor_base_tree";
@@ -337,6 +338,20 @@ pub(super) fn args() -> Vec<Arg> {
              the one image an action's `container-image` platform property may name: an action \
              that names another is refused as invalid, one that names none gets this. A tag is \
              refused. Needed with `--executor js-agent`",
+        ),
+        text(
+            ARM64_BASE_IMAGE,
+            "executor-arm64-base-image",
+            "IMAGE",
+            "The base environment of arm64 Linux actions, pinned by digest like \
+             `--executor-base-image`. Given, the frontend serves a Linux action whose platform \
+             names arm64 (`ISA`, `Arch` or `arch`) too: as a job that asks for an arm64 host, its \
+             tree written over the release's `linux-arm64` base tree bundle, which the start \
+             fetches, keeps and publishes as it does the bundle of `--executor-arch`, in the \
+             cache `<DIR>/arm64/` of `--executor-base-tree`; its \
+             `container-image` may name this image and no other. Left out, such an action is \
+             refused as invalid. Only with `--executor-arch x86_64`. Used only with `--executor \
+             js-agent`",
         ),
         text(
             KBF_IMAGE,
@@ -605,6 +620,9 @@ pub struct JsAgentFlags {
     /// Where the base tree published from [`JsAgentFlags::base_tree`] is set when the frontend
     /// starts: what the executor writes its action trees over (`--task-out-mode put-dir`).
     pub published: Arc<OnceLock<BaseTree>>,
+    /// `--executor-arm64-base-image`, by digest, and where the arm64 base tree is set when the
+    /// frontend starts: `None` serves no arm64 Linux action.
+    pub arm64: Option<Arm64Base>,
     /// What publishes that base tree again, set when the frontend has published it
     /// ([`super::base_tree`]): the executor calls it when a job did not start for an object
     /// of the base tree the store lost.
@@ -709,6 +727,21 @@ fn js_agent_flags(m: &ArgMatches) -> Result<JsAgentFlags, String> {
     }
     let mut config = Config::new(&one(FRONTEND));
     config.arch = one(ARCH);
+    let arm64 = (m.contains_id(ARM64_BASE_IMAGE))
+        .then(|| image(m, ARM64_BASE_IMAGE, "--executor-arm64-base-image"))
+        .transpose()?;
+    if arm64.is_some() && config.arch != "x86_64" {
+        return Err(format!(
+            "--executor-arm64-base-image is for an --executor-arch x86_64 frontend: with \
+             --executor-arch {} its Linux actions run on those hosts already",
+            config.arch
+        ));
+    }
+    config.arm64 = arm64.is_some();
+    let arm64 = arm64.map(|image| Arm64Base {
+        image,
+        tree: Arc::default(),
+    });
     config.run_margin = secs(MARGIN);
     config.failed_stderr_log_bytes = usize::try_from(count(FAILED_STDERR_LOG))
         .map_err(|e| format!("--executor-failed-stderr-log-bytes: {e}"))?;
@@ -753,6 +786,7 @@ fn js_agent_flags(m: &ArgMatches) -> Result<JsAgentFlags, String> {
             .unwrap_or_default(),
         base_tree_timeout: secs(BASE_TREE_TIMEOUT),
         published: Arc::default(),
+        arm64,
         republish: Arc::default(),
         put_retry: DEFAULT_TOTAL,
         manifest_writes: MANIFEST_WRITES,
@@ -824,6 +858,7 @@ impl JsAgentFlags {
             kbf_image: self.kbf_image.clone(),
             put_dir,
         })
+        .with_arm64(self.arm64.clone())
     }
 
     /// The client of the job service these flags describe. Nothing is sent: the service is

@@ -3,6 +3,7 @@ use kbf_proto::reapi::Platform;
 use kbf_proto::reapi::platform::Property;
 
 use super::{check, requested};
+use crate::executor::config::Config;
 use crate::executor::mac::{MacOptions, System};
 
 /// The properties of a platform, `(name, value)`, as a case of a table.
@@ -73,22 +74,39 @@ fn a_repeated_or_unknown_architecture_is_refused() {
     assert_eq!(requested(Some(&unknown)), None);
 }
 
-/// Asserts which requests the hosts of each system meet: none, and the hosts' own architecture,
-/// always; another, never, with the refusal naming what was asked for and what the hosts are
-/// (for Linux, the flag that sets them).
+/// The settings of an executor whose Linux hosts are `linux`, serving arm64 Linux actions too
+/// when `arm64` says so.
+fn cfg(linux: &str, arm64: bool) -> Config {
+    Config {
+        arch: linux.to_owned(),
+        arm64,
+        ..Config::new("front")
+    }
+}
+
+/// Asserts which requests the hosts of each system meet, and the architecture each job asks
+/// for: none, and the hosts' own architecture, always, a Linux job asking for `--executor-arch`
+/// and a Mac job for arm64; another, never, with the refusal naming what was asked for and what
+/// the hosts are (for Linux, the flag that sets them).
 /// Catches a check that compares against the wrong system's hosts (a Mac action held to
 /// `--executor-arch`, or a Linux one to arm64), or that refuses an action that names none.
 #[test]
 fn each_system_meets_its_own_architecture_and_no_other() {
     for linux in ["x86_64", "arm64"] {
-        assert_eq!(check(None, &System::Linux, linux), Ok(()));
-        assert_eq!(check(None, &mac(), linux), Ok(()));
-        assert_eq!(check(Some(Arch::Arm64), &mac(), linux), Ok(()));
+        let cfg = cfg(linux, false);
+        assert_eq!(check(None, &System::Linux, &cfg), Ok(linux));
+        assert_eq!(check(None, &mac(), &cfg), Ok("arm64"));
+        assert_eq!(check(Some(Arch::Arm64), &mac(), &cfg), Ok("arm64"));
     }
-    assert_eq!(check(Some(Arch::X86_64), &System::Linux, "x86_64"), Ok(()));
-    assert_eq!(check(Some(Arch::Arm64), &System::Linux, "arm64"), Ok(()));
+    let x86 = cfg("x86_64", false);
+    let arm = cfg("arm64", false);
     assert_eq!(
-        check(Some(Arch::Arm64), &System::Linux, "x86_64"),
+        check(Some(Arch::X86_64), &System::Linux, &x86),
+        Ok("x86_64")
+    );
+    assert_eq!(check(Some(Arch::Arm64), &System::Linux, &arm), Ok("arm64"));
+    assert_eq!(
+        check(Some(Arch::Arm64), &System::Linux, &x86),
         Err(
             "no capable worker: the action's platform asks for an arm64 host, and this \
              executor runs its Linux actions on x86_64 hosts only (--executor-arch)"
@@ -96,10 +114,45 @@ fn each_system_meets_its_own_architecture_and_no_other() {
         )
     );
     assert_eq!(
-        check(Some(Arch::X86_64), &mac(), "x86_64"),
+        check(Some(Arch::X86_64), &mac(), &x86),
         Err(
             "no capable worker: the action's platform asks for an x86_64 host, and this \
              executor runs its Mac actions on arm64 hosts only"
+                .to_owned()
+        )
+    );
+}
+
+/// Asserts that an executor of x86_64 hosts that serves arm64 too (`--executor-arm64-base-image`)
+/// gives a Linux action that names arm64 a job that asks for arm64, and one that names x86_64 or
+/// none a job that asks for x86_64 as before; that a Mac action is held to arm64 Macs as before,
+/// its x86_64 request still refused; and that on an executor of arm64 hosts an x86_64 action is
+/// still refused, the setting adding arm64 and nothing else.
+/// Catches an arm64 action placed on the default hosts, an x86_64 or unnamed one moved to arm64,
+/// or the setting read as "any architecture".
+#[test]
+fn an_executor_that_serves_arm64_places_an_arm64_linux_action_on_arm64_and_no_other() {
+    let both = cfg("x86_64", true);
+    assert_eq!(check(Some(Arch::Arm64), &System::Linux, &both), Ok("arm64"));
+    assert_eq!(
+        check(Some(Arch::X86_64), &System::Linux, &both),
+        Ok("x86_64")
+    );
+    assert_eq!(check(None, &System::Linux, &both), Ok("x86_64"));
+    assert_eq!(check(Some(Arch::Arm64), &mac(), &both), Ok("arm64"));
+    assert_eq!(
+        check(Some(Arch::X86_64), &mac(), &both),
+        Err(
+            "no capable worker: the action's platform asks for an x86_64 host, and this \
+             executor runs its Mac actions on arm64 hosts only"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        check(Some(Arch::X86_64), &System::Linux, &cfg("arm64", true)),
+        Err(
+            "no capable worker: the action's platform asks for an x86_64 host, and this \
+             executor runs its Linux actions on arm64 hosts only (--executor-arch)"
                 .to_owned()
         )
     );

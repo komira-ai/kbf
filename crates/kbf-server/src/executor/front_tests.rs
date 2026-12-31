@@ -790,6 +790,9 @@ async fn the_actions_platform_wins_over_the_commands() {
 #[path = "front_arch_tests.rs"]
 mod arch;
 
+#[path = "front_arm64_tests.rs"]
+mod arm64;
+
 #[path = "front_put_dir_tests.rs"]
 mod put_dir;
 

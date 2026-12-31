@@ -114,8 +114,8 @@ pub use class::{
 pub use config::{Config, ConfigError, FINISHED_RETENTION, InputTree, LIVE, NO_CALLER_GRACE};
 pub use driver::Running;
 pub use front::{
-    Front, FrontParts, MintedDir, PrepareError, PreparedPutDir, PutDirParts, Republish, RunPrepare,
-    RunSource,
+    Arm64Base, Front, FrontParts, MintedDir, PrepareError, PreparedPutDir, PutDirParts, Republish,
+    RunPrepare, RunSource,
 };
 pub use mac::{
     DEFAULT_MAC_OS_VERSION, MAC_OS, MAC_OUT_TARGET, MacOptions, MacPool, MacPoolError, System,

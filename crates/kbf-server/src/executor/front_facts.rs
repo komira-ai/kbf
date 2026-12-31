@@ -1,9 +1,14 @@
 //! The facts of an action ([`Inputs::action`] of [`Front`]): from the Action and the Command the
 //! Execute that opened the operation decoded, or read from the CAS; remembered by the action's
-//! digest. The module docs of `front.rs` say what they are.
+//! digest. The module docs of `front.rs` say what they are. An arm64 Linux action of a frontend
+//! that serves them ([`Front::with_arm64`]) is held to the arm64 base image, and its tree is
+//! written over the arm64 base tree; every other action, to the base and over the base tree.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use kbf_caps::Arch;
+use kbf_front::action_tree::BaseTree;
 use kbf_front::{DecodedAction, Described, Lease};
 use kbf_proto::reapi::{self, Action, Command, Digest};
 use kbf_types::ImageRef;
@@ -15,7 +20,7 @@ use crate::executor::fuse;
 use crate::executor::mac::System;
 use crate::executor::size_class::SizeClass;
 use crate::executor::task::RunId;
-use crate::executor::traits::{ActionFacts, Inputs, InputsError};
+use crate::executor::traits::{ActionFacts, Inputs, InputsError, MintError};
 
 /// The name of the platform property that names the image.
 const IMAGE_PROPERTY: &str = "container-image";
@@ -69,7 +74,15 @@ impl Front {
         command: &Command,
     ) -> Result<ActionFacts, InputsError> {
         let platform = platform_of(action, command);
-        check_base(platform, &self.base_image, &self.kbf_image)?;
+        // An arm64 Linux action of a frontend that serves them names the arm64 base, if any.
+        let arm64 = (self.arm64.as_ref()).filter(|_| {
+            System::of(platform) == Ok(System::Linux)
+                && arch::requested(platform) == Some(Arch::Arm64)
+        });
+        match arm64 {
+            Some(arm64) => check_base(platform, &arm64.image, None)?,
+            None => check_base(platform, &self.base_image, Some(&self.kbf_image))?,
+        }
         let timeout = timeout_of(action)?;
         let system = System::of(platform).map_err(InputsError::Invalid)?;
         let arch = arch::requested(platform);
@@ -88,16 +101,46 @@ impl Front {
             size_class: SizeClass::of_action(&shape),
         })
     }
+
+    /// The base tree the action tree of an action of `facts` is written over: the arm64 base
+    /// tree for an arm64 Linux action when this frontend serves them, else the base tree.
+    pub(super) fn base_of(&self, facts: &ActionFacts) -> &Arc<OnceLock<BaseTree>> {
+        match (&self.arm64, &facts.system, facts.arch) {
+            (Some(arm64), System::Linux, Some(Arch::Arm64)) => &arm64.tree,
+            _ => &self.base,
+        }
+    }
+
+    /// [`Front::base_of`] the action `action`, whose facts are read only when this frontend
+    /// serves arm64 actions (remembered: the preparation of the run read them already), so a
+    /// frontend that serves none reads nothing more than before.
+    pub(super) async fn base_for(
+        &self,
+        action: &Digest,
+        decoded: Option<&DecodedAction>,
+    ) -> Result<Arc<OnceLock<BaseTree>>, MintError> {
+        if self.arm64.is_none() {
+            return Ok(Arc::clone(&self.base));
+        }
+        let facts = Inputs::action(self, action, decoded).await;
+        let facts = facts.map_err(|e| match e {
+            InputsError::Invalid(why) => MintError::Refused(why),
+            InputsError::Unavailable(why) => MintError::Unavailable(why),
+        })?;
+        Ok(Arc::clone(self.base_of(&facts)))
+    }
 }
 
 /// Refuses an action whose `container-image` is not the base environment `base` this executor
-/// serves. The property is read from the Action's platform or else the Command's; one that
-/// names none means the base. Only the manifest digest is compared: two spellings of one digest
-/// are one image. The refusal names both images, and the kbf image the run would use.
+/// serves it: the base, launched from the kbf image `kbf` built from it, or the arm64 base for an
+/// arm64 Linux action (`kbf` `None`). The property is read from the Action's platform or else the
+/// Command's; one that names none means the base. Only the manifest digest is compared: two
+/// spellings of one digest are one image. The refusal names both images, and the kbf image the
+/// run would use or the arm64 base's flag.
 fn check_base(
     platform: Option<&reapi::Platform>,
     base: &ImageRef,
-    kbf: &ImageRef,
+    kbf: Option<&ImageRef>,
 ) -> Result<(), InputsError> {
     let named = platform
         .and_then(|p| p.properties.iter().find(|p| p.name == IMAGE_PROPERTY))
@@ -106,12 +149,17 @@ fn check_base(
         return Ok(());
     };
     let image = ImageRef::parse(value).map_err(|e| InputsError::Invalid(e.to_string()))?;
+    let served = match kbf {
+        Some(kbf) => {
+            format!(", {base} (runs are launched from the kbf image {kbf}, which is built from it)")
+        }
+        None => format!(" arm64 actions, {base} (--executor-arm64-base-image)"),
+    };
     match image.digest() == base.digest() {
         true => Ok(()),
         false => Err(InputsError::Invalid(format!(
             "the action's {IMAGE_PROPERTY} {image} is not the base environment this executor \
-             serves, {base} (runs are launched from the kbf image {kbf}, which is built from \
-             it): name the served base, or none"
+             serves{served}: name the served base, or none"
         ))),
     }
 }

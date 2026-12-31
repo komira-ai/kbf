@@ -195,6 +195,50 @@ fn js_agent_settings_become_the_executors_config() {
     assert_eq!(config.failed_stderr_log_bytes, 2048);
 }
 
+/// The arm64 base image of the tests, by digest.
+const ARM64_BASE: &str = "registry.test/base-arm64@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+/// Asserts that `--executor-arm64-base-image` is optional and off by default (no arm64 action
+/// is served, as before); that given by digest, with or without the `docker://` scheme, it makes
+/// the executor serve arm64 Linux actions with that image and an arm64 base tree slot not yet
+/// published; that a tag is refused naming the flag; and that it is refused beside
+/// `--executor-arch arm64`, whose Linux actions are arm64's already.
+/// Catches an arm64 frontend set up from a bad image, or an arm64 setting that is on when not
+/// asked for.
+#[test]
+fn the_arm64_base_image_serves_arm64_actions_beside_x86_64_hosts_only() {
+    let js = js_with(&[]).expect("flags").executor.js.expect("js-agent");
+    assert!(!js.config.arm64);
+    assert!(js.arm64.is_none());
+
+    for given in [ARM64_BASE.to_owned(), format!("docker://{ARM64_BASE}")] {
+        let flag = format!("--executor-arm64-base-image={given}");
+        let js = js_with(&[&flag])
+            .expect("flags")
+            .executor
+            .js
+            .expect("js-agent");
+        assert!(js.config.arm64, "{given}");
+        assert_eq!(js.config.arch, "x86_64");
+        let arm64 = js.arm64.expect("arm64");
+        assert_eq!(arm64.image.to_string(), ARM64_BASE);
+        assert!(arm64.tree.get().is_none(), "published only at start");
+    }
+
+    let why = refused(&["--executor-arm64-base-image=registry.test/base-arm64:latest"]);
+    assert!(why.contains("--executor-arm64-base-image: "), "{why}");
+
+    let flag = format!("--executor-arm64-base-image={ARM64_BASE}");
+    let why = refused(&["--executor-arch=arm64", &flag]);
+    assert!(
+        why.contains(
+            "--executor-arm64-base-image is for an --executor-arch x86_64 frontend: with \
+             --executor-arch arm64 its Linux actions run on those hosts already"
+        ),
+        "{why}"
+    );
+}
+
 /// Catches a flag default that has drifted from the executor's own: the defaults are written
 /// as text in the flags and are the config's.
 #[test]
@@ -367,6 +411,7 @@ pub(super) fn flags_of(url: &str, token: &Path, ca: Option<&Path>) -> JsAgentFla
         base_tree_keep: 1,
         base_tree_timeout: std::time::Duration::from_secs(60),
         published: std::sync::Arc::default(),
+        arm64: None,
         republish: std::sync::Arc::default(),
         put_retry: std::time::Duration::from_secs(60),
         manifest_writes: kbf_front::action_tree::MANIFEST_WRITES,

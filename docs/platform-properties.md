@@ -15,10 +15,10 @@ are the ones kbf reads when it makes that job:
 | `vm.image` | a guest image, `<name>@sha256:<64 lower-case hex digits>` | none | The guest image a `kbf-lease=vm` action's VM boots; required with `vm`, not read otherwise (see [`kbf-lease=vm`](#kbf-leasevm)). |
 | `kbf-book-cpus`, `kbf-book-mem-gib` | a whole number above 0 | none | The whole CPUs and GiB of memory a `kbf-lease=vm` action's VM books; required with `vm`, not read otherwise. |
 | `OSFamily`, `os` | `linux`; `darwin`, `macos`, `macosx`, `osx` (any case) | `linux` | A macOS value makes the job a Mac job (see [macOS](#macos)). |
-| `ISA`, `Arch`, `arch` | `x86-64`, `x86_64`, `amd64`; `arm-a64`, `arm64`, `aarch64`; an ISA level such as `x86-64-v3` or `armv8.2-a` (any case) | any | The architecture of the host the action needs. An action that names one the executor's hosts are not (`--executor-arch` for a Linux action, `arm64` for a Mac one) is refused with `INVALID_ARGUMENT`, no capable worker, and is not run. The ISA level beyond the architecture is not read (see [Where an action runs](#where-an-action-runs)). |
+| `ISA`, `Arch`, `arch` | `x86-64`, `x86_64`, `amd64`; `arm-a64`, `arm64`, `aarch64`; an ISA level such as `x86-64-v3` or `armv8.2-a` (any case) | any | The architecture of the host the action needs. A Linux action runs on `--executor-arch` hosts, and one that names arm64 on arm64 hosts when the frontend is given `--executor-arm64-base-image`; a Mac action on arm64 Macs. An action that names an architecture the executor's hosts are not is refused with `INVALID_ARGUMENT`, no capable worker, and is not run. The ISA level beyond the architecture is not read (see [Where an action runs](#where-an-action-runs)). |
 | `os_version` | a version such as `26` or `26.1` | any | The least macOS a Mac action takes; read only for a Mac action (a value that is no version is refused for any action). |
 | `xcode` | any | none | Not read and not sent: part of the action digest only, so actions that differ by it are cached apart (see [macOS](#macos)). |
-| `container-image` | the executor's base image, by digest | the base image | The base environment the Command sees. |
+| `container-image` | the executor's base image, by digest; for an arm64 Linux action of a frontend given `--executor-arm64-base-image`, that image | the base image of the action's architecture | The base environment the Command sees. |
 | `kbf-network` | `allow`, `loopback` | absent: no network | `allow` lets the action's Command use the network; `loopback` keeps it to loopback and Unix sockets, and asks a Mac job for Unix sockets (see [`kbf-network`](#kbf-network)). |
 | `kbf-mount` | `local` | absent: no mount | Lets a Mac action mount a file system below its job's directory (see [macOS](#macos)); not read for a Linux action. |
 | `fuse-device` | `true` | absent: no device | Gives a Linux action's job `/dev/fuse`, with no capability (see [`fuse-device`](#fuse-device)). Any other value, and a Mac or `kbf-lease=vm` action that names it, is refused with `INVALID_ARGUMENT`. |
@@ -59,7 +59,21 @@ architecture (`--executor-arch`) in a container, or, for an action that names a 
 of the job service's. An action whose `ISA`, `Arch` or `arch` names another architecture is
 refused with `INVALID_ARGUMENT` (`no capable worker: the action's platform asks for an arm64 host,
 and this executor runs its Linux actions on x86_64 hosts only (--executor-arch)`) before anything
-of it runs, so its result is never made on, and cached from, a host of another architecture. A
+of it runs, so its result is never made on, and cached from, a host of another architecture.
+
+A frontend of x86_64 hosts given `--executor-arm64-base-image` serves the Linux actions that name
+arm64 too, so one engine address takes a build that mixes x86_64 and arm64 actions. Such an
+action is a job that asks for an arm64 Linux host (`arch=arm64`) in a container, its tree written
+over the release's arm64 base tree, and its `container-image` may name the arm64 base image and
+no other (the x86_64 base image is refused, naming the flag). An action that names x86_64, or no
+architecture, is the same job as on a frontend without the flag. On a farm with no arm64 host
+(no pool of `arch=arm64`), the job service refuses the job when it is submitted, and the action
+fails at once with `INVALID_ARGUMENT` (`the job service refused the job: no-capable-host`); it
+never waits for a host. The architecture is part of the action's platform, and so of the action's
+digest, the key its result is cached under: the same command named for x86_64 and for arm64 is
+two actions, and the result of one is never the other's.
+
+A
 result a release before v0.0.184 cached that way is still served until its row is dropped
 ([kbf-modes.md](deploy/kbf-modes.md#results-of-another-architecture-from-before-the-refusal)). Only
 the architecture is held: an ISA level (`x86-64-v3`) is read as its architecture, and the host's

@@ -95,13 +95,14 @@ impl Front {
         let Ok(action) = cas_digest(action) else {
             return;
         };
-        if self.base.get().is_none() {
-            return;
-        }
         // An action its facts refuse has no run to take the tree.
         let Ok(facts) = self.facts_of(&decoded.action, &decoded.command) else {
             return;
         };
+        let base = self.base_of(&facts);
+        if base.get().is_none() {
+            return;
+        }
         let form = match facts.system {
             System::Macos { .. } => InputTree::Provider,
             System::Linux => self.form_of(&action, configured),
@@ -121,7 +122,7 @@ impl Front {
         let writing = Writing {
             prepare: Arc::clone(&self.prepare),
             writer: Arc::clone(&self.writer),
-            base: Arc::clone(&self.base),
+            base: Arc::clone(base),
             trees: Arc::clone(&self.trees),
             checked: Arc::clone(&self.checked),
             earlies: Arc::clone(&self.earlies),
