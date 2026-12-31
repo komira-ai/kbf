@@ -100,6 +100,8 @@ pub(super) async fn run_with(
     let cfg = Config {
         arch: arch.to_owned(),
         arm64,
+        // One instance for every run, so two runs' jobs can be compared byte for byte.
+        instance: "instance".to_owned(),
         task_out: Some(PutDirRoots::new("/mnt/ts/put").expect("roots")),
         ..Config::new("front")
     };

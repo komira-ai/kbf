@@ -17,6 +17,9 @@ const ARM64_IMAGE: &str = "docker://registry.test/app-arm64@sha256:abcdef0123456
 const ARM64_ROOT: &[u8] =
     br#"{"v":1,"children":[{"name":"lib","kind":"symlink","target":"usr/lib"}]}"#;
 
+/// The properties of a platform.
+type Pairs = &'static [(&'static str, &'static str)];
+
 /// The platform of an arm64 Linux action.
 const ARM64: &[(&str, &str)] = &[("OSFamily", "Linux"), ("ISA", "arm-a64")];
 
@@ -112,7 +115,7 @@ async fn root_of(rig: &Rig, run: RunId, action: &Digest) -> String {
 #[tokio::test]
 async fn an_arm64_linux_action_is_written_over_the_arm64_base_and_every_other_over_the_base() {
     let rig = rig_arm64(true);
-    let cases: [(&[(&str, &str)], &str, &str); 4] = [
+    let cases: [(Pairs, &str, &str); 4] = [
         (ARM64, "usr/lib", "usr/bin"),
         (X86_64, "usr/bin", "usr/lib"),
         (&[], "usr/bin", "usr/lib"),
@@ -210,7 +213,7 @@ async fn each_action_is_held_to_the_base_image_of_its_architecture() {
          arm64 actions, {arm64_image} (--executor-arm64-base-image): name the served base, or \
          none"
     ));
-    let cases: [(&[(&str, &str)], Option<&str>, Option<InputsError>); 9] = [
+    let cases: [(Pairs, Option<&str>, Option<InputsError>); 9] = [
         (ARM64, Some(ARM64_IMAGE), None),
         (ARM64, None, None),
         (ARM64, Some(IMAGE), Some(refused_arm64)),
