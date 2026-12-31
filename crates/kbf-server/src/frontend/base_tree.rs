@@ -26,6 +26,14 @@
 //! is none of its action tree's own, when a job ended in a way a lost base object causes, and
 //! every hour), which writes every object of the bundle the store lacks, costs one length check
 //! for each it has, and answers how many it wrote.
+//!
+//! **The arm64 base tree.** A frontend given `--executor-arm64-base-image` serves arm64 Linux
+//! actions too, their trees written over the release's `linux-arm64` bundle: the start reads,
+//! publishes and records that bundle the same way, after the bundle of `--executor-arch`, and sets
+//! it in its own slot ([`JsAgentFlags::arm64`]). Its cache is `<DIR>/arm64/`, a cache of its own
+//! ([`ARM64_CACHE`]): one cache keeps a release as one directory, filled by one fetch, so two
+//! bundles fetched into one would each replace the other. A failure of either fails the start.
+//! The publish again writes back what the store lost of both.
 
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -53,6 +61,9 @@ pub(super) struct Start {
     state: Option<Arc<dyn Store>>,
     /// Where the published base is set for the executor.
     slot: Arc<OnceLock<BaseTree>>,
+    /// The cache of the arm64 bundle and where the published arm64 base is set for the
+    /// executor, when the frontend serves arm64 Linux actions too (`--executor-arm64-base-image`).
+    arm64: Option<(Cache, Arc<OnceLock<BaseTree>>)>,
     /// Whether the base is listed: the executor writes tree lists
     /// (`--executor-input-tree provider`, or Macs: a Mac job's tree is always a tree list).
     list: bool,
@@ -72,19 +83,29 @@ impl Start {
         state: Option<Arc<dyn Store>>,
         retry: StartRetry,
     ) -> Self {
-        Self {
-            cache: Cache {
-                dir: js.base_tree.clone(),
-                url: js.base_tree_url.clone(),
-                keep: js.base_tree_keep,
-                timeout: js.base_tree_timeout,
-                instance: js.config.instance.clone(),
+        let cache = Cache {
+            dir: js.base_tree.clone(),
+            url: js.base_tree_url.clone(),
+            keep: js.base_tree_keep,
+            timeout: js.base_tree_timeout,
+            instance: js.config.instance.clone(),
+            held: Arc::default(),
+        };
+        let arm64 = js.arm64.as_ref().map(|arm64| {
+            let cache = Cache {
+                dir: js.base_tree.join(ARM64_CACHE),
                 held: Arc::default(),
-            },
+                ..cache.clone()
+            };
+            (cache, Arc::clone(&arm64.tree))
+        });
+        Self {
+            cache,
             platform: format!("linux-{}", js.config.arch),
             packs,
             state,
             slot: Arc::clone(&js.published),
+            arm64,
             // A Mac job's tree is always a tree list (`executor::mac`), whatever
             // `--executor-input-tree` says, so a frontend with Macs lists its base too.
             list: js.config.input_tree == InputTree::Provider || js.config.mac.is_some(),
@@ -109,25 +130,84 @@ impl Start {
         published.map(|(published, _recording)| published)
     }
 
-    /// [`Start::publish_as`], and the task that records the cells of the base tree's objects,
-    /// which the start does not wait for: its handle says when it ended.
+    /// [`Start::publish_as`], and the task that records the cells of the base trees' objects,
+    /// which the start does not wait for: its handle says when it ended. The tree answered is
+    /// the base tree of `--executor-arch`; the arm64 one, when there is one, is published after it
+    /// and set in its own slot.
     async fn publish_recording(
         self,
         commit: &str,
         now: fn() -> SystemTime,
     ) -> Result<(Published, JoinHandle<()>), ServeError> {
-        let refused = |why: &dyn std::fmt::Display| ServeError::BaseTree(why.to_string());
         let packs = Arc::new(self.packs);
-        let (dir, origin) = self
-            .cache
-            .ensure(commit, &self.platform)
-            .await
-            .map_err(|why| refused(&why))?;
-        tracing::info!(dir = %dir.display(), ?origin, "the kbf base tree bundle is ready");
-        let store: Arc<Packs> = Arc::clone(&packs);
-        let published = publish(&dir, commit, &self.platform, store, self.list, &self.retry).await;
+        let first = One {
+            cache: &self.cache,
+            packs: &packs,
+            state: self.state.clone(),
+            list: self.list,
+            retry: &self.retry,
+        };
+        let (published, recording) =
+            (first.publish(commit, &self.platform, &self.slot, now)).await?;
+        let mut targets = vec![(self.cache.clone(), self.platform.clone())];
+        let mut recordings = vec![recording];
+        if let Some((cache, slot)) = &self.arm64 {
+            let one = One {
+                cache,
+                packs: &packs,
+                state: self.state.clone(),
+                list: self.list,
+                retry: &self.retry,
+            };
+            let (_, recording) = (one.publish(commit, ARM64_PLATFORM, slot, now)).await?;
+            targets.push((cache.clone(), ARM64_PLATFORM.to_owned()));
+            recordings.push(recording);
+        }
+        let recording = tokio::spawn(async move {
+            for recording in recordings {
+                let _ = recording.await;
+            }
+        });
+        let again = again(targets, commit, packs, (self.list, self.retry));
+        let _ = self.republish.set(again);
+        Ok((published, recording))
+    }
+}
+
+/// The platform of the arm64 base tree's bundle.
+const ARM64_PLATFORM: &str = "linux-arm64";
+
+/// The directory of `--executor-base-tree` that is the arm64 bundle's cache. Not a commit, so
+/// the cache of `--executor-base-tree` itself never prunes it.
+pub(super) const ARM64_CACHE: &str = "arm64";
+
+/// What the publish of one platform's bundle uses, borrowed from the [`Start`].
+struct One<'a> {
+    cache: &'a Cache,
+    packs: &'a Arc<Packs>,
+    state: Option<Arc<dyn Store>>,
+    list: bool,
+    retry: &'a StartRetry,
+}
+
+impl One<'_> {
+    /// Publishes the tree of the release `commit` for `platform`, records it at the time `now`
+    /// gives and sets it in `slot`: the tree, and the task that records the cells of its objects.
+    async fn publish(
+        self,
+        commit: &str,
+        platform: &str,
+        slot: &OnceLock<BaseTree>,
+        now: fn() -> SystemTime,
+    ) -> Result<(Published, JoinHandle<()>), ServeError> {
+        let refused = |why: &dyn std::fmt::Display| ServeError::BaseTree(why.to_string());
+        let (dir, origin) =
+            (self.cache.ensure(commit, platform).await).map_err(|why| refused(&why))?;
+        tracing::info!(dir = %dir.display(), ?origin, platform, "the kbf base tree bundle is ready");
+        let store: Arc<Packs> = Arc::clone(self.packs);
+        let published = publish(&dir, commit, platform, store, self.list, self.retry).await;
         let mut published = published.map_err(|why| match why {
-            PublishError::GaveUp(_) => gave_up_at("--executor-base-tree", &self.retry, &why),
+            PublishError::GaveUp(_) => gave_up_at("--executor-base-tree", self.retry, &why),
             why => refused(&why),
         })?;
         let root = published.root.hash_hex();
@@ -137,7 +217,7 @@ impl Start {
             held = published.held,
             entries = published.facts.entries,
             depth = published.facts.depth,
-            platform = self.platform,
+            platform,
             "published the kbf base tree"
         );
         if let Some(state) = self.state {
@@ -149,55 +229,52 @@ impl Start {
             }
         }
         // A frontend publishes once; a slot set already holds the same release's base.
-        let _ = self.slot.set(published.base.clone());
+        let _ = slot.set(published.base.clone());
         // The cells of a listed base tree's objects (only a tree list's sidecar is made from
         // them), recorded in a task of their own: the start does not wait on the pack index.
         let cells = std::mem::take(&mut published.cells);
-        let recording = packs.sidecars().record_missing_later(cells);
-        let again = again(
-            self.cache,
-            commit,
-            self.platform,
-            packs,
-            (self.list, self.retry),
-        );
-        let _ = self.republish.set(again);
+        let recording = self.packs.sidecars().record_missing_later(cells);
         Ok((published, recording))
     }
 }
 
-/// The publish of the bundle of `commit` for `platform` into `packs` again, as [`Start`] made it
-/// the first time (listed if `list` says so, its calls made again as `retry` says): the bundle
-/// from the cache, and each of its objects the store lacks written; it answers how many it
-/// wrote. Nothing is recorded: the tree is the one recorded the first time.
+/// The publish of the bundles of `commit` for each of `targets` (a cache and a platform) into
+/// `packs` again, as [`Start`] made it the first time (listed if `list` says so, its calls made
+/// again as `retry` says): each bundle from the cache, and each of its objects the store lacks
+/// written; it answers how many it wrote of them all, or the first failure. Nothing is recorded:
+/// the trees are the ones recorded the first time.
 fn again(
-    cache: Cache,
+    targets: Vec<(Cache, String)>,
     commit: &str,
-    platform: String,
     packs: Arc<Packs>,
     (list, retry): (bool, StartRetry),
 ) -> Republish {
     let commit = commit.to_owned();
     Republish::new(move || {
-        let (cache, commit, platform, packs, retry) = (
-            cache.clone(),
+        let (targets, commit, packs, retry) = (
+            targets.clone(),
             commit.clone(),
-            platform.clone(),
             Arc::clone(&packs),
             retry.clone(),
         );
         async move {
-            let (dir, _) = (cache.ensure(&commit, &platform).await).map_err(|e| e.to_string())?;
-            let store: Arc<Packs> = packs;
-            let published = publish(&dir, &commit, &platform, store, list, &retry).await;
-            let published = published.map_err(|e| e.to_string())?;
-            tracing::info!(
-                root = published.root.hash_hex(),
-                written = published.written,
-                held = published.held,
-                "published the kbf base tree again"
-            );
-            Ok(published.written)
+            let mut written = 0;
+            for (cache, platform) in &targets {
+                let ensured = cache.ensure(&commit, platform).await;
+                let (dir, _) = ensured.map_err(|e| e.to_string())?;
+                let store: Arc<Packs> = Arc::clone(&packs);
+                let published = publish(&dir, &commit, platform, store, list, &retry).await;
+                let published = published.map_err(|e| e.to_string())?;
+                tracing::info!(
+                    root = published.root.hash_hex(),
+                    written = published.written,
+                    held = published.held,
+                    platform = platform.as_str(),
+                    "published the kbf base tree again"
+                );
+                written += published.written;
+            }
+            Ok(written)
         }
         .boxed()
     })

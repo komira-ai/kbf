@@ -88,7 +88,11 @@ publishes it itself, at its start, and no workflow or operator writes the store 
 
 **What the start does.** Under `--executor js-agent`, after the pack store's create-only check and
 before the executor is spawned, the frontend takes the bundle of `linux-` and `executor-arch`
-(`x86_64` or `arm64`) from its cache, fetching it as above when the cache lacks it, and checks it against `SHA256SUMS`. It writes each object the store does not
+(`x86_64` or `arm64`) from its cache, fetching it as above when the cache lacks it, and checks it against `SHA256SUMS`;
+a frontend given `executor-arm64-base-image` (the base image of the arm64 Linux actions it then
+serves too, [kbf-modes.md](kbf-modes.md)) does the same, after it, for the `linux-arm64` bundle,
+kept in `<executor-base-tree>/arm64/` (a host with no route to the URL stages that bundle and the
+`SHA256SUMS` there). It writes each object the store does not
 hold to `cas/l/<sha256>` (one length check each, sixteen objects at a time; an object already
 there is held, and a key that another writer takes meanwhile is held too), the root manifest last,
 once every other object is in the store, and logs one line:

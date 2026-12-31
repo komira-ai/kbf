@@ -34,7 +34,10 @@
 //!   or `os`, and a Mac's `os_version`), as `kbf-front` reads it: a Mac action
 //!   becomes a Mac job ([`crate::executor::mac`]); the architecture it names (`ISA`, `Arch`),
 //!   which the run holds against its hosts' ([`crate::executor::arch`]); and whether it asks for
-//!   the FUSE device (`fuse-device=true`, [`crate::executor::fuse`]).
+//!   the FUSE device (`fuse-device=true`, [`crate::executor::fuse`]). On a frontend that serves
+//!   arm64 Linux actions too ([`Front::with_arm64`], `--executor-arm64-base-image`), such an
+//!   action's `container-image` is held to the arm64 base instead, and its tree is written over
+//!   the arm64 base tree; the mint reads the action's facts (remembered) to tell.
 //! - **Two caches, by digest**, so that a warm prepare does no store call (`front_cache.rs`).
 //!   Each is bounded by its entries, the oldest going first. Both live and die with the `Front`
 //!   and the base and kbf images it is pinned to. The action trees remembered are those of an
@@ -336,6 +339,18 @@ pub struct FrontParts {
     pub put_dir: PutDirParts,
 }
 
+/// What a frontend that serves arm64 Linux actions too (`--executor-arm64-base-image`) holds for
+/// them ([`Front::with_arm64`]).
+#[derive(Clone, Debug)]
+pub struct Arm64Base {
+    /// The base environment an arm64 Linux action's `container-image` may name, pinned by
+    /// digest, in place of [`FrontParts::base_image`].
+    pub image: ImageRef,
+    /// The arm64 kbf base tree their action trees are written over: set when the frontend has
+    /// published it, before the executor is started.
+    pub tree: Arc<OnceLock<BaseTree>>,
+}
+
 /// What the frontend writes the action trees of the runs' put directories with.
 pub struct PutDirParts {
     /// The writer of the action trees, over the frontend's CAS and packs.
@@ -438,8 +453,10 @@ pub struct Front {
     kbf_image: ImageRef,
     /// The writer of the action trees, shared with the tasks that write them.
     writer: Arc<TreeWriter>,
-    /// The kbf base tree every action tree is written over.
+    /// The kbf base tree every action tree is written over, but an arm64 Linux action's.
     base: Arc<OnceLock<BaseTree>>,
+    /// The base image and tree of arm64 Linux actions, when this frontend serves them.
+    arm64: Option<Arm64Base>,
     now: fn() -> SystemTime,
     parked: Mutex<BTreeMap<RunId, Parked>>,
     pending: Mutex<BTreeMap<RunId, Pending>>,
@@ -501,6 +518,7 @@ impl Front {
             kbf_image,
             writer: Arc::new(writer),
             base,
+            arm64: None,
             now,
             parked: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
@@ -520,6 +538,13 @@ impl Front {
     #[must_use]
     pub fn with_metrics(self, metrics: Arc<Metrics>) -> Self {
         Self { metrics, ..self }
+    }
+
+    /// These seams serving arm64 Linux actions with `arm64` too: their `container-image` held
+    /// to its image and their trees written over its tree. `None` serves none, as before.
+    #[must_use]
+    pub fn with_arm64(self, arm64: Option<Arm64Base>) -> Self {
+        Self { arm64, ..self }
     }
 
     /// These seams remembering at most `trees` action trees and `facts` actions' facts.
@@ -601,10 +626,11 @@ impl Ingest for Front {
         tree: InputTree,
         decoded: Option<&DecodedAction>,
     ) -> Result<PackKey, MintError> {
+        let base = self.base_for(action, decoded).await?;
         let action = cas_digest(action).map_err(MintError::Refused)?;
         let now = (self.now)();
         let decoded = decoded.map(|decoded| &decoded.action);
-        self.mint_put_dir(run, (&action, decoded), (now, wall), tree)
+        self.mint_put_dir(run, (&action, decoded), (now, wall), (tree, base))
             .await
     }
 
@@ -736,22 +762,22 @@ fn lasts(not_after: u64, now: SystemTime, wall: Duration) -> Result<(), MintErro
 }
 
 impl Front {
-    /// [`Ingest::mint`]: the put directory of the run, and the action tree over the base tree as
-    /// `form` says (its manifests, or its tree list), named and parked for [`Inputs::tree`]; the
-    /// tree's writes go on after the mint answers, parked for [`Ingest::stored`]. A tree its
-    /// Execute started writing ahead of the run ([`Ingest::start_tree`]), or one remembered for
-    /// the action in this form, is not written again: only the directory is minted, and the
-    /// started write is parked as the run's own. The closure reads the Action unless it is
-    /// `decoded`.
+    /// [`Ingest::mint`]: the put directory of the run, and the action tree over the base tree
+    /// `base` holds as `form` says (its manifests, or its tree list), named and parked for
+    /// [`Inputs::tree`]; the tree's writes go on after the mint answers, parked for
+    /// [`Ingest::stored`]. A tree its Execute started writing ahead of the run
+    /// ([`Ingest::start_tree`]), or one remembered for the action in this form, is not written
+    /// again: only the directory is minted, and the started write is parked as the run's own. The
+    /// closure reads the Action unless it is `decoded`.
     async fn mint_put_dir(
         &self,
         run: RunId,
         (action, decoded): (&kbf_types::Digest, Option<&Action>),
         (now, wall): (SystemTime, Duration),
-        form: InputTree,
+        (form, base): (InputTree, Arc<OnceLock<BaseTree>>),
     ) -> Result<PackKey, MintError> {
         // Before anything is read or minted: without the base no tree can be written.
-        if self.base.get().is_none() {
+        if base.get().is_none() {
             return Err(MintError::Unavailable(
                 "the kbf base tree is not published: no action tree can be written".to_owned(),
             ));
@@ -795,8 +821,8 @@ impl Front {
                     self.metrics.step_took(step, form, took);
                 }
                 lasts(prepared.not_after, now, wall)?;
-                let (tree, writes) =
-                    (self.write_tree(prepared.kept, *action, form, now, checked)).await?;
+                let kept = (prepared.kept, base);
+                let (tree, writes) = (self.write_tree(kept, *action, form, now, checked)).await?;
                 (prepared.dir, prepared.not_after, tree, Some(writes))
             }
         };
@@ -813,23 +839,22 @@ impl Front {
         Ok(PackKey::new(dir))
     }
 
-    /// The action tree of `kept`, the closure of `action`, written over the base tree as `form`
-    /// says at `now`: its name (its root manifest's digest in hex, or its tree list's key), as
-    /// soon as the writer has it, and the task that writes it. The task remembers the tree for
-    /// the action once every write of it succeeded, never before. A tree the writer refuses, or
-    /// whose lookups fail, has no name: the answer is the writer's.
+    /// The action tree of `kept`, the closure of `action`, written over the base tree its `base`
+    /// holds as `form` says at `now`: its name (its root manifest's digest in hex, or its tree
+    /// list's key), as soon as the writer has it, and the task that writes it. The task remembers
+    /// the tree for the action once every write of it succeeded, never before. A tree the writer
+    /// refuses, or whose lookups fail, has no name: the answer is the writer's.
     async fn write_tree(
         &self,
-        kept: KeptClosure,
+        (kept, base): (KeptClosure, Arc<OnceLock<BaseTree>>),
         action: kbf_types::Digest,
         form: InputTree,
         now: SystemTime,
         checked: bool,
     ) -> Result<(String, JoinHandle<Result<(), MintError>>), MintError> {
         let started = Instant::now();
-        let (writer, base, trees, checks, metrics) = (
+        let (writer, trees, checks, metrics) = (
             Arc::clone(&self.writer),
-            Arc::clone(&self.base),
             Arc::clone(&self.trees),
             Arc::clone(&self.checked),
             Arc::clone(&self.metrics),

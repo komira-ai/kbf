@@ -37,11 +37,27 @@ use crate::rig::{PROMPT, machine};
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 const KBF_IMAGE: &str =
     "registry.test/kbf@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-const IMAGE: &str = "docker://registry.test/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub const IMAGE: &str = "docker://registry.test/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The base environment of arm64 Linux actions, on a frontend that serves them.
+pub const ARM64_IMAGE: &str = "docker://registry.test/app-arm64@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 
 /// The root manifest of the base tree: one symlink.
 const BASE_ROOT: &[u8] =
     br#"{"v":1,"children":[{"name":"bin","kind":"symlink","target":"usr/bin"}]}"#;
+
+/// The root manifest of the arm64 base tree: one symlink, of another name than the base's.
+const ARM64_BASE_ROOT: &[u8] =
+    br#"{"v":1,"children":[{"name":"lib","kind":"symlink","target":"usr/lib"}]}"#;
+
+/// A base tree of the one symlink of `root`.
+fn base_of(root: &[u8]) -> BaseTree {
+    let facts = BaseFacts {
+        entries: 1,
+        depth: 1,
+    };
+    BaseTree::new(root, facts).expect("a base")
+}
 
 /// Prepares a run as the frontend does: the input closure of the action read from the CAS, and a
 /// put directory minted under the secret the ingest verifies with, good a while past the run's
@@ -131,17 +147,26 @@ pub struct Wired {
 
 impl Wired {
     pub async fn start() -> Self {
+        Self::start_with(false, &[("host-1", "x86_64")]).await
+    }
+
+    /// The executor of a frontend that serves arm64 Linux actions too when `arm64` says so
+    /// (`--executor-arm64-base-image`, [`ARM64_IMAGE`], its arm64 base tree published), over a
+    /// job service whose Linux hosts are `hosts`, each a name and an architecture.
+    pub async fn start_with(arm64: bool, hosts: &[(&str, &str)]) -> Self {
         // The cache lingers before it writes a batch, on the clock: the blobs are stored while
         // it still runs by itself.
         let node = Arc::new(Cache::memory());
         let dir = TestDir::under(env!("CARGO_TARGET_TMPDIR"), "kbf-server-wiring");
         let fake = FakeJobServer::start().await.expect("a loopback port");
-        fake.add_host("host-1", machine(64, "x86_64"));
+        for (name, arch) in hosts {
+            fake.add_host(name, machine(64, arch));
+        }
         let token = dir.path().join("job-token");
         std::fs::write(&token, TOKEN).expect("written");
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("mode");
 
-        let argv = [
+        let mut argv = vec![
             "frontend".to_owned(),
             "--storage=http://127.0.0.1:1".to_owned(),
             "--state-store=postgres:///kbf?host=/run/postgresql".to_owned(),
@@ -165,22 +190,20 @@ impl Wired {
             // host directory of the trees.
             "--executor-input-tree=manifests".to_owned(),
         ];
+        if arm64 {
+            argv.push(format!("--executor-arm64-base-image={ARM64_IMAGE}"));
+        }
         let matches = frontend::command()
             .try_get_matches_from(argv)
             .expect("flags");
         let flags = frontend::parse(&matches).expect("a frontend's flags");
         let mut js = flags.executor.js.expect("js-agent");
         js.config.poll = Duration::from_millis(5);
-        // The base tree the frontend publishes before it starts the executor.
-        let base = BaseTree::new(
-            BASE_ROOT,
-            BaseFacts {
-                entries: 1,
-                depth: 1,
-            },
-        )
-        .expect("a base");
-        js.published.set(base).expect("set once");
+        // The base trees the frontend publishes before it starts the executor.
+        js.published.set(base_of(BASE_ROOT)).expect("set once");
+        if let Some(arm64) = &js.arm64 {
+            arm64.tree.set(base_of(ARM64_BASE_ROOT)).expect("set once");
+        }
 
         // The frontend's seams: packs over an object store, the CAS of a node, the directory mint.
         let objects = Arc::new(MemoryStore::new(Capabilities {
@@ -261,11 +284,33 @@ impl Wired {
         self.preparing.asked.lock().expect("asked").clone()
     }
 
+    /// The root manifest of the action tree `tree` (its digest in hex), as the store holds it.
+    pub async fn manifest(&self, tree: &str) -> String {
+        let key = ObjectKey::new(format!("cas/l/{tree}")).expect("an object key");
+        let len = self.objects.len(&key).await.expect("asked").expect("held");
+        let range = kbf_objstore::ByteRange::new(0, len).expect("a range");
+        let bytes = self.objects.get_range(&key, range).await.expect("read");
+        String::from_utf8(bytes.to_vec()).expect("text")
+    }
+
     /// Does what the host and the task tool do for `job`, a run of `action` under `lease`: the
     /// action exits `exit_code` with no output, its pack is committed in `pack_dir`, the put
     /// directory it was issued, and the job ends well.
     pub async fn runs(
         &self,
+        job: &str,
+        (lease, action): (&str, Digest),
+        pack_dir: &str,
+        exit_code: i32,
+    ) {
+        self.runs_on("host-1", job, (lease, action), pack_dir, exit_code)
+            .await;
+    }
+
+    /// [`Wired::runs`], the job placed on the host `host`.
+    pub async fn runs_on(
+        &self,
+        host: &str,
         job: &str,
         (lease, action): (&str, Digest),
         pack_dir: &str,
@@ -293,7 +338,7 @@ impl Wired {
             .put_new(&object, Bytes::from(pack), None)
             .await
             .expect("written");
-        assert!(self.fake.place(job, "host-1"));
+        assert!(self.fake.place(job, host));
         assert!(self.fake.starting(job));
         assert!(self.fake.run(job));
         assert!(self.fake.finish(job, 0));

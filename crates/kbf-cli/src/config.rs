@@ -318,6 +318,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "executor-allow-plain-http-grant",
             "executor-allow-plain-http-put",
             "executor-arch",
+            "executor-arm64-base-image",
             "executor-base-image",
             "executor-base-tree",
             "executor-base-tree-keep",

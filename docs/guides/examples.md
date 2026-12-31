@@ -221,8 +221,9 @@ Rules for the names and values:
 - `container-image` is the exception: it is read only in exactly that spelling.
   `Container-Image` is ignored, and the action gets the frontend's base image.
 - kbf does not match an action to a worker beyond its system and architecture: an `ISA` or
-  `Arch` naming an architecture the executor's hosts are not (`--executor-arch`; the Macs are
-  arm64) is refused with `INVALID_ARGUMENT`, and an ISA level is read as its architecture only.
+  `Arch` naming an architecture the executor's hosts are not (`--executor-arch`, and arm64 too
+  on a frontend given `--executor-arm64-base-image`; the Macs are arm64) is refused with
+  `INVALID_ARGUMENT`, and an ISA level is read as its architecture only.
   `gpu` is accepted and does nothing. `kbf-book-cpus` and `kbf-book-mem-gib` are read only for a `kbf-lease=vm` action,
   whose VM they size; every other action's job asks for no CPU and no memory, and the job service
   sizes it from the history of the action's build target.
@@ -330,7 +331,10 @@ build:kbf --remote_default_exec_properties=container-image=docker://registry.exa
   tls = false
 ```
 
-A farm whose job hosts are arm64 machines starts the frontend with `--executor-arch=arm64`.
+A farm whose job hosts are arm64 machines starts the frontend with `--executor-arch=arm64`. A
+farm of x86_64 hosts with a pool of arm64 hosts beside them keeps `--executor-arch=x86_64` and
+gives `--executor-arm64-base-image`: one frontend then serves both, an arm64 action on the arm64
+hosts ([platform-properties.md](../platform-properties.md#where-an-action-runs)).
 
 Planned: client-certificate and token variants of `--reapi-auth-policy` on the REAPI
 listener itself; today the bundled proxy supplies bearer and mTLS authentication in front

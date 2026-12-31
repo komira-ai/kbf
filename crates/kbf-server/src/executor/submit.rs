@@ -25,15 +25,15 @@
 //! It names no CPU, memory or disk, so the job service books it what the history of its size
 //! class says, or, for an action whose platform asks for a whole machine
 //! (`kbf-lease=whole_machine`), it needs the whole host and nothing beside it ([`Booking`]); it
-//! is of a Linux host of the configured architecture in a container, for the run's time limit
-//! and the run margin. The time limit is the action's timeout, or for an action that names none
+//! is of a Linux host in a container, of the configured architecture or, for an action that
+//! names arm64 on an executor that serves it, of arm64 ([`crate::executor::arch`]), for the run's
+//! time limit and the run margin. The time limit is the action's timeout, or for an action that names none
 //! a multiple of its class's slowest successful run or, with no such run yet, the longest run
 //! ([`crate::executor::time_limit`]); every job, Linux and Mac, carries it in its
-//! `kbf-time-limit` label. An action whose platform names another architecture (`ISA`, `Arch`) is
-//! refused as the caller's, no capable worker, before its put directory is minted
-//! ([`crate::executor::arch`]), Linux and Mac alike. A whole-host run cannot be a put-directory
-//! job: the job
-//! service gives a whole-host job no layer and no mount, so it is refused as the caller's. An
+//! `kbf-time-limit` label. An action whose platform names an architecture (`ISA`, `Arch`) the
+//! executor does not serve is refused as the caller's, no capable worker, before its put
+//! directory is minted ([`crate::executor::arch`]), Linux and Mac alike. A whole-host run cannot
+//! be a put-directory job: the job service gives a whole-host job no layer and no mount, so it is refused as the caller's. An
 //! executor given no roots refuses every run as the caller's, naming `--task-out-root`. An action
 //! whose platform asks for the FUSE device (`fuse-device=true`) is a job whose constraints also
 //! ask for it (`fuse_device`); a Mac or VM action that asks for it is refused as the caller's
@@ -253,7 +253,7 @@ pub(super) async fn prepare(
         format!("the action's timeout {timeout:?} is over the executor's limit")
     })?;
     pinned(&facts.image)?;
-    arch::check(facts.arch, &facts.system, &ctx.cfg.arch).map_err(Settled::Invalid)?;
+    let host_arch = arch::check(facts.arch, &facts.system, ctx.cfg).map_err(Settled::Invalid)?;
     fuse::check(facts.fuse_device, &facts.system, facts.vm.is_some()).map_err(Settled::Invalid)?;
     let wall = ctx.cfg.wall(timeout);
     if let System::Macos {
@@ -293,6 +293,7 @@ pub(super) async fn prepare(
         form,
         vm: facts.vm.as_ref(),
         fuse_device: facts.fuse_device,
+        arch: host_arch,
     };
     let spec = put_dir_spec(
         ctx,
@@ -440,6 +441,8 @@ struct PutDirJob<'a> {
     vm: Option<&'a VmLease>,
     /// Whether the job asks for the FUSE device ([`crate::executor::fuse`]).
     fuse_device: bool,
+    /// The architecture the job asks its host for ([`arch::check`]).
+    arch: &'a str,
 }
 
 /// What a put-directory job needs, the class it is labelled with, and what it runs in: with a VM,
@@ -512,6 +515,7 @@ fn put_dir_spec(
         needs: Some(needs),
         constraints: Some(Constraints {
             fuse_device: job.fuse_device,
+            arch: job.arch.to_owned(),
             ..ctx.cfg.constraints()
         }),
         wall_limit_seconds: Some(wall_seconds(wall)),

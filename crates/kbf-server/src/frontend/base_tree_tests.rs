@@ -41,7 +41,12 @@ pub(in crate::frontend) struct Bundled {
 /// The bundle of `commit` for `platform`, a tree of `/etc/passwd`, `/usr/bin/tool` and
 /// `/.kbf-tools/kbf-task`: its bytes and what is in it.
 pub(in crate::frontend) fn bundle(commit: &str, platform: &str) -> (Vec<u8>, Bundled) {
-    let files: [&[u8]; 3] = [b"root:x:0:0::/root:/bin/nologin\n", b"tool\n", b"kbf-task"];
+    bundle_with(commit, platform, b"kbf-task")
+}
+
+/// [`bundle`], its task tool the bytes `task`.
+fn bundle_with(commit: &str, platform: &str, task: &[u8]) -> (Vec<u8>, Bundled) {
+    let files: [&[u8]; 3] = [b"root:x:0:0::/root:/bin/nologin\n", b"tool\n", task];
     let mut etc = Dir::new();
     etc.insert("passwd", Node::file(files[0], false));
     let mut bin = Dir::new();
@@ -147,6 +152,7 @@ fn start(dir: &Path, packs: Packs, state: Option<Arc<dyn Store>>) -> Start {
         packs,
         state,
         slot: Arc::new(std::sync::OnceLock::new()),
+        arm64: None,
         list: false,
         republish: Arc::default(),
         retry: retry(),
@@ -606,6 +612,7 @@ fn js_flags(config: crate::executor::Config) -> super::super::JsAgentFlags {
         base_tree_keep: 1,
         base_tree_timeout: Duration::from_secs(5),
         published: Arc::default(),
+        arm64: None,
         republish: Arc::default(),
         put_retry: Duration::from_secs(5),
         manifest_writes: kbf_front::action_tree::MANIFEST_WRITES,
@@ -706,4 +713,131 @@ async fn a_base_tree_the_store_lost_after_the_start_is_written_again_and_the_nex
         "the lost ones alone"
     );
     assert_eq!(rig.counted("kbf_executor_base_tree_absent_total "), 2);
+}
+
+/// Writes into `dir` the release's `linux-x86_64` bundle and a `SHA256SUMS` that lists it, and,
+/// when `arm64` says so, the same into the arm64 cache `dir/arm64/` for its `linux-arm64` bundle
+/// (whose task tool is another, so its tree is another). Gives what each tree holds, x86_64's
+/// first.
+fn both_bundles(dir: &Path, arm64: bool) -> (Bundled, Bundled) {
+    let (x86_64, x86_64_tree) = bundle(COMMIT, "linux-x86_64");
+    let (arm, arm_tree) = bundle_with(COMMIT, "linux-arm64", b"kbf-task arm64");
+    let arm64_dir = dir.join(super::ARM64_CACHE);
+    std::fs::create_dir_all(&arm64_dir).expect("the arm64 cache");
+    let written = std::iter::once((dir.to_owned(), "linux-x86_64", x86_64))
+        .chain(arm64.then_some((arm64_dir, "linux-arm64", arm)));
+    for (dir, platform, bytes) in written {
+        let name = file_name(COMMIT, platform);
+        std::fs::write(dir.join(&name), &bytes).expect("a bundle");
+        let sums = format!("{}  {name}\n", sha(&bytes));
+        std::fs::write(dir.join("SHA256SUMS"), sums).expect("the sums");
+    }
+    (x86_64_tree, arm_tree)
+}
+
+/// A start over the cache `dir` serving arm64 too, its arm64 bundle read from `dir/arm64/`, and
+/// the slot its arm64 tree is set in.
+fn start_arm64(
+    dir: &Path,
+    packs: Packs,
+    state: Option<Arc<dyn Store>>,
+) -> (Start, Arc<std::sync::OnceLock<BaseTree>>) {
+    let mut ready = start(dir, packs, state);
+    let cache = super::super::base_fetch::Cache {
+        dir: dir.join(super::ARM64_CACHE),
+        held: Arc::default(),
+        ..ready.cache.clone()
+    };
+    let slot: Arc<std::sync::OnceLock<BaseTree>> = Arc::default();
+    ready.arm64 = Some((cache, Arc::clone(&slot)));
+    (ready, slot)
+}
+
+/// Asserts that a start that serves arm64 too (`--executor-arm64-base-image`) publishes the
+/// release's bundle of `--executor-arch` and its `linux-arm64` one, from its own cache
+/// (`<DIR>/arm64/`): each tree set in its own slot, each root's objects written and recorded as
+/// its own `job-tree/` row, and a line for each naming its platform; that the tree it answers is
+/// the x86_64 one; that the publish again it sets writes back what the store lost of either
+/// tree; and that it fails, naming the arm64 bundle, once that bundle is gone from its cache.
+/// Catches an arm64 frontend whose arm64 slot is never set (every arm64 run unavailable), set to
+/// the x86_64 tree, or whose arm64 objects the store loses for good.
+#[tokio::test]
+async fn a_start_that_serves_arm64_publishes_and_records_both_trees_and_publishes_both_again() {
+    let dir = scratch_dir("base-tree-arm64");
+    let (x86_64, arm64) = both_bundles(&dir, true);
+    assert_ne!(x86_64.root, arm64.root);
+    let (packs, objects) = packs();
+    let store = state();
+    let lines = capture();
+    let (ready, arm64_slot) = start_arm64(&dir, packs, Some(store.clone()));
+    let (slot, again) = (Arc::clone(&ready.slot), Arc::clone(&ready.republish));
+
+    let published = ready.publish_as(COMMIT, now).await.expect("published");
+
+    assert_eq!(published.root.hash_hex(), x86_64.root);
+    assert_eq!(slot.get(), Some(&published.base));
+    assert!(
+        arm64_slot.get().is_some(),
+        "the arm64 tree is set for the executor"
+    );
+    assert_ne!(arm64_slot.get(), slot.get());
+    for root in [&x86_64.root, &arm64.root] {
+        assert!(
+            objects
+                .len(&key_of(root))
+                .await
+                .expect("a length")
+                .is_some()
+        );
+        assert!(
+            store.get(&job_tree::key(root)).expect("read").is_some(),
+            "{root}"
+        );
+    }
+    let text = lines.text();
+    assert!(text.contains("linux-x86_64"), "{text}");
+    assert!(text.contains("linux-arm64"), "{text}");
+
+    objects.delete(&key_of(&x86_64.root)).await.expect("lost");
+    objects.delete(&key_of(&arm64.root)).await.expect("lost");
+    let republish = again.get().expect("set");
+    let absent = republish.run().await.expect("published again");
+    assert_eq!(absent, 2, "each root was absent");
+    for root in [&x86_64.root, &arm64.root] {
+        assert!(
+            objects
+                .len(&key_of(root))
+                .await
+                .expect("a length")
+                .is_some()
+        );
+    }
+
+    let arm64_dir = dir.join(super::ARM64_CACHE);
+    std::fs::remove_file(arm64_dir.join(file_name(COMMIT, "linux-arm64"))).expect("removed");
+    let why = republish.run().await.expect_err("the arm64 bundle is gone");
+    assert!(why.contains("linux-arm64"), "{why}");
+}
+
+/// Asserts that a start that serves arm64 over a cache with no `linux-arm64` bundle fails the
+/// start naming the flag and the arm64 cache, and sets no arm64 tree, as a missing bundle of
+/// `--executor-arch` does.
+/// Catches a frontend that starts serving arm64 with no arm64 base tree to write its trees over.
+#[tokio::test]
+async fn a_start_that_serves_arm64_without_its_bundle_fails_naming_the_flag() {
+    let dir = scratch_dir("base-tree-arm64-missing");
+    both_bundles(&dir, false);
+    let (ready, arm64_slot) = start_arm64(&dir, packs().0, None);
+
+    let error = ready.publish_as(COMMIT, now).await.expect_err("refused");
+
+    let ServeError::BaseTree(why) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(why.contains(super::ARM64_CACHE), "{why}");
+    assert!(
+        error.to_string().starts_with("--executor-base-tree: "),
+        "{error}"
+    );
+    assert!(arm64_slot.get().is_none());
 }

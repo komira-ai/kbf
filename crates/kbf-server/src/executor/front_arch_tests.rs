@@ -1,11 +1,14 @@
 //! The architecture an action asks for (`ISA`, `Arch` or `arch`), read by the real frontend from
 //! the action's platform and held by the preparation of its run against the hosts the executor's
 //! jobs run on: an action no host of this executor can run is refused before anything of it is
-//! minted or submitted, and one its hosts can run is placed there.
+//! minted or submitted, and one its hosts can run is placed there. An executor that serves arm64
+//! too gives an arm64 Linux action a job of an arm64 host, and every other the job it had before.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use js_proto::v1::{Constraints, ExecMode};
 use kbf_front::ActionLabel;
+use prost::Message as _;
 
 use super::*;
 use crate::executor::metrics::Metrics;
@@ -66,9 +69,19 @@ pub(super) enum In {
 
 /// The run of an action of `platform` (sent `within`) on an executor whose Linux hosts are
 /// `arch`: the job prepared, or the refusal, and how many put directories were minted for it.
-#[allow(deprecated)] // The Command's platform, which older clients send.
 pub(super) async fn run_of(
     arch: &str,
+    platform: &[(&str, &str)],
+    within: In,
+) -> (Result<Prepared, Settled>, usize) {
+    run_with((arch, false), platform, within).await
+}
+
+/// [`run_of`] on an executor that serves arm64 Linux actions too when `arm64` says so
+/// (`--executor-arm64-base-image`).
+#[allow(deprecated)] // The Command's platform, which older clients send.
+pub(super) async fn run_with(
+    (arch, arm64): (&str, bool),
     platform: &[(&str, &str)],
     within: In,
 ) -> (Result<Prepared, Settled>, usize) {
@@ -86,6 +99,7 @@ pub(super) async fn run_of(
     let facts = rig.front.action(&digest, None).await.expect("facts");
     let cfg = Config {
         arch: arch.to_owned(),
+        arm64,
         task_out: Some(PutDirRoots::new("/mnt/ts/put").expect("roots")),
         ..Config::new("front")
     };
@@ -212,4 +226,73 @@ async fn an_x86_64_mac_action_is_refused() {
         ))
     );
     assert_eq!(minted, 0);
+}
+
+/// Asserts that on an executor of x86_64 hosts that serves arm64 too, a Linux action that names
+/// arm64, in any spelling, in the Action's platform or the Command's, is a job that asks for an
+/// arm64 Linux host in a container, with nothing else of its constraints changed, and has its put
+/// directory minted.
+/// Catches an arm64 action still refused, or placed on the x86_64 hosts, by an executor that
+/// serves arm64.
+#[tokio::test]
+async fn an_arm64_action_of_an_executor_that_serves_arm64_asks_for_an_arm64_host() {
+    let cases: [(Pairs, In); 4] = [
+        (&[("OSFamily", "Linux"), ("ISA", "arm-a64")], In::Action),
+        (&[("Arch", "aarch64")], In::Command),
+        (&[("ISA", "armv8.2-a")], In::Action),
+        (&[("arch", "arm64")], In::Command),
+    ];
+    for (platform, within) in cases {
+        let (prepared, minted) = run_with(("x86_64", true), platform, within).await;
+        let constraints = prepared
+            .map(|p| p.spec.constraints)
+            .unwrap_or_else(|refused| panic!("{platform:?}: {refused:?}"));
+        let expected = Constraints {
+            os: "linux".to_owned(),
+            arch: "arm64".to_owned(),
+            exec: ExecMode::Container.into(),
+            ..Constraints::default()
+        };
+        assert_eq!(constraints, Some(expected), "{platform:?} {within:?}");
+        assert_eq!(minted, 1, "{platform:?}");
+    }
+}
+
+/// Asserts that on an executor of x86_64 hosts, a Linux action that names x86_64 (in any of its
+/// spellings) or no architecture is the same job, byte for byte, whether the executor serves
+/// arm64 too or not; and that its constraints are those of before: a Linux x86_64 host in a
+/// container and nothing else.
+/// Catches the arm64 setting changing the job of any action that does not ask for arm64.
+#[tokio::test]
+async fn an_x86_64_or_unnamed_action_is_the_same_job_whether_or_not_arm64_is_served() {
+    let cases: [(Pairs, In); 5] = [
+        (&[], In::Action),
+        (&[("OSFamily", "Linux")], In::Action),
+        (&[("ISA", "x86-64")], In::Action),
+        (&[("Arch", "amd64")], In::Command),
+        (&[("arch", "x86_64")], In::Command),
+    ];
+    let before = Constraints {
+        os: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        exec: ExecMode::Container.into(),
+        ..Constraints::default()
+    };
+    for (platform, within) in cases {
+        let (without, _) = run_with(("x86_64", false), platform, within).await;
+        let (with, minted) = run_with(("x86_64", true), platform, within).await;
+        let without = without.unwrap_or_else(|refused| panic!("{platform:?}: {refused:?}"));
+        let with = with.unwrap_or_else(|refused| panic!("{platform:?}: {refused:?}"));
+        assert_eq!(
+            with.spec.encode_to_vec(),
+            without.spec.encode_to_vec(),
+            "{platform:?} {within:?}"
+        );
+        assert_eq!(
+            with.spec.constraints.as_ref(),
+            Some(&before),
+            "{platform:?}"
+        );
+        assert_eq!(minted, 1, "{platform:?}");
+    }
 }

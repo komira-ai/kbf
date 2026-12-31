@@ -284,7 +284,8 @@ naming no `container-image`.
   or appears twice is `INVALID_ARGUMENT` as well.
 - The executor turns the platform into a request (above). A malformed one, one no kbf host
   can ever run (an `os` other than `linux` or `macos`, or an `ISA` naming neither x86_64 nor
-  arm64), and one that names another architecture than the executor's hosts' are each
+  arm64), and one that names another architecture than the executor's hosts' (arm64 being one
+  of them on a frontend given `--executor-arm64-base-image`) are each
   `INVALID_ARGUMENT` at once: see
   [platform-properties.md](../platform-properties.md#where-an-action-runs).
 - **Matching in placement.** The scheduler offers an action only to a live worker whose

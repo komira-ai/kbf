@@ -67,8 +67,13 @@ pub struct Config {
     /// Which process this is: the value of the `kbf-instance` label on its jobs and the name
     /// of its liveness row, made up at start.
     pub instance: String,
-    /// The CPU architecture a job asks its host for.
+    /// The CPU architecture a Linux job asks its host for when its action names none, or names
+    /// this one (`--executor-arch`).
     pub arch: String,
+    /// Whether a Linux action that names arm64 is served too, as a job that asks for an arm64
+    /// host, on an executor whose [`Config::arch`] is another (`--executor-arm64-base-image`,
+    /// [`crate::executor::arch`]). Off, such an action is refused as before.
+    pub arm64: bool,
     /// The largest time limit a run is given: the longest timeout an action may name (more is
     /// refused), the most an action that names none is given from its class's history, and what
     /// it is given while its class has none ([`crate::executor::time_limit`]). By default the
@@ -174,6 +179,7 @@ impl Config {
             frontend: frontend.to_owned(),
             instance: instance_id(),
             arch: "x86_64".to_owned(),
+            arm64: false,
             max_run: KEY_LIMIT.saturating_sub(RUN_MARGIN),
             run_margin: RUN_MARGIN,
             default_timeout: Duration::from_secs(3000),
@@ -231,9 +237,9 @@ impl Config {
         }
     }
 
-    /// What a Linux job asks of its host beside resources: the system and the architecture,
-    /// in a container. The task tool and its static binary run
-    /// nowhere else.
+    /// What a Linux job asks of its host beside resources: the system and the architecture
+    /// (`--executor-arch`; the job of an arm64 action sets arm64 on these, `submit.rs`), in a
+    /// container. The task tool and its static binary run nowhere else.
     #[must_use]
     pub fn constraints(&self) -> Constraints {
         Constraints {
